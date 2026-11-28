@@ -112,6 +112,16 @@ class ChildProfile(Base):
     is_active = Column(Boolean, default=False)
     created_at = Column(DateTime, server_default=func.now(), default=datetime.utcnow)
 
+class DailyApproval(Base):
+    __tablename__ = "daily_approvals"
+
+    device_id = Column(String, ForeignKey("devices.id"), primary_key=True)
+    day = Column(String(10), primary_key=True)
+    rule_type = Column(String(10), primary_key=True)
+    target_value = Column(String(255), primary_key=True)
+    minutes = Column(Integer, nullable=False)
+
+
 class DailyRollover(Base):
     __tablename__ = "daily_rollover"
     id = Column(Integer, primary_key=True)

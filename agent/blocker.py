@@ -65,6 +65,23 @@ def matches_app_rule(process, rule):
     return bool(name and target) and (name == target or name in APP_ALIASES.get(target, ()))
 
 
+def app_restriction(process, allowed, blocked, default_blocks, quotas):
+    if any(matches_app_rule(process, rule) for rule in blocked):
+        return "BLOCKED_APP", "Ứng dụng nằm trong danh sách chặn."
+    direct = next((rule for rule in allowed if process_key(process) == process_key(rule)), None)
+    if direct:
+        quota = quotas.get(direct)
+    else:
+        quota = next((quota for rule, quota in quotas.items() if matches_app_rule(process, rule)), None)
+    if quota and quota[0] >= quota[1]:
+        return "APP_LIMIT_REACHED", "Ứng dụng đã hết thời gian sử dụng hôm nay."
+    if not any(matches_app_rule(process, rule) for rule in allowed) and any(
+        matches_app_rule(process, rule) for rule in default_blocks
+    ):
+        return "BLOCKED_APP", "Ứng dụng nằm trong danh sách chặn."
+    return None
+
+
 def kill_blocked_process(process_target: str):
     """Close instances of the selected executable by exact name."""
     target = process_key(process_target)

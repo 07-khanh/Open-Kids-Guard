@@ -260,10 +260,18 @@ async function reportContentWarning(sender) {
     const host = hostname(sender.url);
     if (!page?.used || page.id !== sender.tab.id || !host || page.host !== host
         || new URL(page.url).origin === tracking.origin) return false;
+    const platform = host === "youtube.com" || host.endsWith(".youtube.com");
+    if (platform) {
+        const url = new URL(page.url);
+        const video = (url.pathname === "/watch" && url.searchParams.get("v"))
+            || /^\/(?:shorts|live)\/[^/]+\/?$/.test(url.pathname);
+        if (!video) return true;
+    }
     const classified = tracking.policy.classified || [];
-    if (host.endsWith(".edu") || host.endsWith(".edu.vn")
+    if (accessKind(host, tracking.policy) || (!platform && (
+        host.endsWith(".edu") || host.endsWith(".edu.vn")
         || classified.some(domain => host === domain || host.endsWith("." + domain))
-        || accessKind(host, tracking.policy)) return true;
+    ))) return true;
 
     try {
         const response = await backendRequest(tracking, "/web-tracking/content-warning", {

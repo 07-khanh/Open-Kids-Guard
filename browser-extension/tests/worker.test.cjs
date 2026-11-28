@@ -182,38 +182,65 @@ test("only the foreground tab is counted across connection renewals, blur and lo
 
 
 test("metadata warnings send only the domain and skip classified websites", async () => {
-    const browser = fakeBrowser({ targets: [], classified: ["known.example"], track_unrestricted: true });
+    const browser = fakeBrowser({ targets: [], classified: ["known.example", "youtube.com"], track_unrestricted: true });
     await browser.connect();
-    for (const host of ["new.example", "sub.known.example"]) {
-        const url = "https://" + host + "/article";
+    for (const url of [
+        "https://new.example/article", "https://sub.known.example/article",
+        "https://www.youtube.com/results?search_query=example", "https://www.youtube.com/watch?v=video-id",
+    ]) {
         browser.navigate(url);
         const result = await browser.message({ type: "suspected-adult-content" }, {
             url, frameId: 0, tab: { id: 4, active: true },
         });
         assert.equal(result.handled, true);
     }
-    assert.deepEqual(browser.warnings, [{ host: "new.example" }]);
+    assert.deepEqual(browser.warnings, [{ host: "new.example" }, { host: "youtube.com" }]);
     assert.deepEqual(browser.writes, []);
 });
 
-test("the content script reads metadata locally and reports a signal without text", async () => {
-    const pulse = readFileSync(path.join(folder, "pulse.js"), "utf8");
+function contentFixture(url) {
     let tick;
     const sent = [];
-    const document = { hidden: false, title: "Bài học giáo dục giới tính", head: { querySelector: () => null } };
+    const location = new URL(url);
+    const document = {
+        hidden: false, title: "Bài học giáo dục giới tính",
+        querySelectorAll: () => [],
+        head: { querySelectorAll: () => [] },
+    };
+    const pulse = readFileSync(path.join(folder, "pulse.js"), "utf8");
     vm.runInNewContext(pulse, {
-        document, location: { hostname: "new.example" },
+        document, location, URL,
+        getComputedStyle: () => ({ visibility: "visible" }),
         setInterval: callback => { tick = callback; },
         chrome: { runtime: { sendMessage: async message => {
             sent.push(JSON.parse(JSON.stringify(message)));
             return { handled: true };
         } } },
     });
+    return { document, location, sent, tick };
+}
+
+test("visible headings supplement missing metadata and educational context reduces false alarms", async () => {
+    const { document, sent, tick } = contentFixture("https://new.example/article");
+    const heading = { innerText: "Tác hại của video khiêu dâm", getClientRects: () => [1] };
+    document.querySelectorAll = () => [heading];
     await tick();
-    document.head.querySelector = () => ({ content: "Danh mục video khiêu dâm" });
+    heading.innerText = "Danh mục video khiêu dâm";
     await tick();
     await tick();
     assert.deepEqual(sent, [
         { type: "pulse" }, { type: "pulse" }, { type: "suspected-adult-content" }, { type: "pulse" },
+    ]);
+});
+
+test("each new YouTube video is checked after navigation in the same tab", async () => {
+    const { document, location, sent, tick } = contentFixture("https://www.youtube.com/watch?v=first");
+    document.querySelectorAll = () => [{ innerText: "Danh mục video khiêu dâm", getClientRects: () => [1] }];
+    await tick();
+    await tick();
+    location.search = "?v=second";
+    await tick();
+    assert.deepEqual(sent.filter(message => message.type !== "pulse"), [
+        { type: "suspected-adult-content" }, { type: "suspected-adult-content" },
     ]);
 });
