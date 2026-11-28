@@ -188,13 +188,17 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                             showDesktopNotification("📩 Yêu cầu mới từ con!", `Bé vừa xin: "${data.data?.target_detail || ''}"\nLý do: ${data.data?.reason_from_child || ''}`);
                             showToast(`🔔 Bé vừa xin phép: "${data.data.target_detail}" - Lý do: ${data.data.reason_from_child}`, "info");
                             fetchRequests();
-                        } else if (data.type === "ADULT_WEBSITE_BLOCKED") {
+                        } else if (["ADULT_WEBSITE_BLOCKED", "SUSPECTED_ADULT_WEBSITE", "SUSPECTED_PLATFORM_CONTENT"].includes(data.type)) {
                             if (data.first_attempt) {
-                                const text = `${data.child_name || "Máy con"} · Đã chặn ${data.domain}`;
+                                const suspected = data.type !== "ADULT_WEBSITE_BLOCKED";
+                                const text = `${data.child_name || "Máy con"} · ${suspected ? "Nghi ngờ 18+" : "Đã chặn"} ${data.domain}`;
                                 playNotificationSound("alert");
                                 showDesktopNotification("Cảnh báo 18+", text);
                                 showToast(text, "danger");
                             }
+                            fetchAlerts();
+                        } else if (data.type === "UNAPPROVED_ATTEMPT" && data.category === "APP_LIMIT_REACHED") {
+                            showToast(`Đã đóng ${data.app_name} vì hết giờ hôm nay.`, "info");
                             fetchAlerts();
                         } else if (data.type === "UNAPPROVED_ATTEMPT") {
                             playNotificationSound('alert');
@@ -558,7 +562,7 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                             <span class="text-[11px] px-2.5 py-0.5 rounded-full border ${remColor}">
                                 ${item.is_expired ? '🛑 Đã hết giờ (0p)' : item.remaining_formatted}
                             </span>
-                            ${isAdult ? "" : `<button data-argument="${escapeHtml(item.app_name)}" onclick="openLimitModal(this.dataset.argument, ${item.time_limit_minutes})" class="text-blue-600 hover:text-blue-800 text-xs font-semibold px-2 py-1 bg-white border border-blue-200 rounded-lg shadow-xs">
+                            ${isAdult ? "" : `<button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="openLimitModal(this.dataset.argument, ${item.time_limit_minutes}, this.dataset.ruleType)" class="text-blue-600 hover:text-blue-800 text-xs font-semibold px-2 py-1 bg-white border border-blue-200 rounded-lg shadow-xs">
                                 ⚙️ Đặt hạn mức
                             </button>`}
                         </div>
@@ -567,12 +571,12 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                     <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/50">
                         ${isAdult ? "" : `<div class="flex items-center gap-1 text-[11px] text-slate-500">
                             <span>⚡ Tự điền nhanh:</span>
-                            <button data-argument="${escapeHtml(item.app_name)}" onclick="setQuickLimit(this.dataset.argument, 30)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">30p</button>
-                            <button data-argument="${escapeHtml(item.app_name)}" onclick="setQuickLimit(this.dataset.argument, 45)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">45p</button>
-                            <button data-argument="${escapeHtml(item.app_name)}" onclick="setQuickLimit(this.dataset.argument, 60)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">60p</button>
-                            <button data-argument="${escapeHtml(item.app_name)}" onclick="setQuickLimit(this.dataset.argument, 90)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">90p</button>
-                            <button data-argument="${escapeHtml(item.app_name)}" onclick="setQuickLimit(this.dataset.argument, 120)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">120p</button>
-                            <button data-argument="${escapeHtml(item.app_name)}" onclick="setQuickLimit(this.dataset.argument, 0)" class="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-200 rounded text-[10px] font-semibold text-slate-500">Không GH</button>
+                            <button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="setQuickLimit(this.dataset.argument, 30, this.dataset.ruleType)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">30p</button>
+                            <button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="setQuickLimit(this.dataset.argument, 45, this.dataset.ruleType)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">45p</button>
+                            <button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="setQuickLimit(this.dataset.argument, 60, this.dataset.ruleType)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">60p</button>
+                            <button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="setQuickLimit(this.dataset.argument, 90, this.dataset.ruleType)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">90p</button>
+                            <button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="setQuickLimit(this.dataset.argument, 120, this.dataset.ruleType)" class="px-2 py-0.5 bg-white hover:bg-blue-50 hover:text-blue-600 border border-slate-200 rounded text-[10px] font-semibold">120p</button>
+                            <button data-argument="${escapeHtml(item.app_name)}" data-rule-type="${item.rule_type}" onclick="setQuickLimit(this.dataset.argument, 0, this.dataset.ruleType)" class="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-200 rounded text-[10px] font-semibold text-slate-500">Không GH</button>
                         </div>`}
                         <div class="flex items-center gap-2 flex-1 max-w-xs">
                             <div class="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden flex-1">
@@ -586,13 +590,13 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
             });
         }
 
-        async function setQuickLimit(targetName, mins) {
+        async function setQuickLimit(targetName, mins, ruleType) {
             try {
                 const res = await consoleFetch(`${API_BASE}/rules/`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        rule_type: targetName.includes(".") ? "WEBSITE" : "APP",
+                        rule_type: ruleType,
                         target_value: targetName,
                         action: "ALLOW",
                         time_limit_minutes: mins
@@ -608,8 +612,10 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
             }
         }
 
-        function openLimitModal(targetName, currentLimit) {
-            document.getElementById("limitModalTarget").value = targetName;
+        function openLimitModal(targetName, currentLimit, ruleType) {
+            const targetInput = document.getElementById("limitModalTarget");
+            targetInput.value = targetName;
+            targetInput.dataset.ruleType = ruleType;
             document.getElementById("limitModalMinutes").value = currentLimit || 60;
             document.getElementById("limit-modal-target-title").innerText = `Cài đặt giới hạn cho: "${targetName}"`;
             document.getElementById("limit-modal").classList.remove("hidden");
@@ -625,10 +631,10 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
 
         async function submitCustomLimit(e) {
             e.preventDefault();
-            const target = document.getElementById("limitModalTarget").value;
+            const target = document.getElementById("limitModalTarget");
             const mins = parseInt(document.getElementById("limitModalMinutes").value, 10);
             closeLimitModal();
-            await setQuickLimit(target, mins);
+            await setQuickLimit(target.value, mins, target.dataset.ruleType);
         }
 
         let curfewRequestId = 0;
@@ -931,6 +937,12 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                     let catBadge = `<span class="text-[9px] bg-blue-100 text-blue-800 border border-blue-200 font-bold px-1.5 py-0.5 rounded">⚠️ Web Lạ Chưa Phép</span>`;
                     if (a.category === "ADULT_WEBSITE") {
                         catBadge = '<span class="text-[10px] bg-rose-600 text-white font-bold px-1.5 py-0.5 rounded">18+</span>';
+                    } else if (a.category === "SUSPECTED_ADULT_WEBSITE") {
+                        catBadge = '<span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Nghi ngờ 18+</span>';
+                    } else if (a.category === "SUSPECTED_PLATFORM_CONTENT") {
+                        catBadge = '<span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Nghi ngờ trong video</span>';
+                    } else if (a.category === "APP_LIMIT_REACHED") {
+                        catBadge = '<span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Ứng dụng hết giờ</span>';
                     } else if (a.category === "AI_CONTENT_TEXT") {
                         catBadge = `<span class="text-[9px] bg-rose-600 text-white font-bold px-1.5 py-0.5 rounded shadow-xs">Cảnh báo văn bản</span>`;
                     } else if (a.category === "AI_CONTENT_IMAGE") {
@@ -941,6 +953,7 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                         catBadge = `<span class="text-[9px] bg-rose-100 text-rose-800 border border-rose-300 font-bold px-1.5 py-0.5 rounded">🛑 Ứng Dụng Cấm</span>`;
                     }
 
+                    const canBlockDomain = !["ADULT_WEBSITE", "SUSPECTED_PLATFORM_CONTENT", "APP_LIMIT_REACHED"].includes(a.category);
                     return `
                         <div class="p-3.5 bg-rose-50/70 border border-rose-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                             <div class="flex items-center gap-2.5">
@@ -955,11 +968,11 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                                 </div>
                             </div>
                             <div class="flex items-center gap-1.5 self-end sm:self-auto">
-                                ${a.category !== "ADULT_WEBSITE" ? `<button data-argument="${escapeHtml(a.target_value)}" onclick="quickAllowAlert(this.dataset.argument)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs transition">
+                                ${canBlockDomain && a.category !== "SUSPECTED_ADULT_WEBSITE" ? `<button data-argument="${escapeHtml(a.target_value)}" onclick="quickAllowAlert(this.dataset.argument, ${a.is_web})" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs transition">
                                     ✅ Cho phép
-                                </button>
-                                <button data-argument="${escapeHtml(a.target_value)}" onclick="quickBlockAlert(this.dataset.argument)" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold shadow-xs transition">
-                                    ⛔ Chặn
+                                </button>` : ""}
+                                ${canBlockDomain ? `<button data-argument="${escapeHtml(a.target_value)}" onclick="quickBlockAlert(this.dataset.argument, ${a.is_web})" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold shadow-xs transition">
+                                    ${a.category === "SUSPECTED_ADULT_WEBSITE" ? "Chặn tên miền" : "⛔ Chặn"}
                                 </button>
                                 ` : ""}
                                 <button onclick="deleteAlert(${a.id})" class="p-1 text-slate-400 hover:text-rose-600 transition" title="Xóa cảnh báo">
@@ -987,26 +1000,29 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
             } catch (e) {}
         }
 
-        async function quickAllowAlert(target) {
-            await setQuickLimit(target, 45);
+        async function quickAllowAlert(target, isWeb) {
+            await setQuickLimit(target, 45, isWeb ? "WEBSITE" : "APP");
             fetchAlerts();
         }
 
-        async function quickBlockAlert(target) {
+        async function quickBlockAlert(target, isWeb) {
             try {
-                await consoleFetch(`${API_BASE}/rules/`, {
+                const response = await consoleFetch(`${API_BASE}/rules/`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        rule_type: target.includes(".") ? "WEBSITE" : "APP",
+                        rule_type: isWeb ? "WEBSITE" : "APP",
                         target_value: target,
                         action: "BLOCK"
                     })
                 });
+                if (!response.ok) throw new Error("Không thể lưu quy tắc chặn.");
                 showToast(`⛔ Đã đưa "${target}" vào danh sách chặn!`, "info");
                 fetchAlerts();
                 fetchRules();
-            } catch (e) {}
+            } catch (error) {
+                showToast(error.message, "danger");
+            }
         }
 
         async function sendRemoteDeviceCommand(hwid, action, data = {}) {

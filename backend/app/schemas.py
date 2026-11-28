@@ -50,6 +50,7 @@ class RequestActionUpdate(BaseModel):
 # Schemas cho Thống kê thời gian sử dụng & Giới hạn thời gian
 class UsageItemResponse(BaseModel):
     app_name: str
+    rule_type: Literal["APP", "WEBSITE"]
     duration_minutes: int
     duration_formatted: str
     category: str

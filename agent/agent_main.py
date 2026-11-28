@@ -17,7 +17,7 @@ from web_policy import (
 )
 from blocker import (
     enforce_block_policy, kill_blocked_process, block_websites, unblock_websites, unblock_all_websites,
-    lock_system, extract_domain, matches_app_rule,
+    lock_system, extract_domain, matches_app_rule, app_restriction,
 )
 from hwid import get_device_hwid, get_machine_info
 from cloud_sync import load_agent_config, device_headers, pair_with_backend, fetch_parent_config
@@ -127,7 +127,10 @@ BACKEND_HTTP = resolve_backend_url()
 URI = get_ws_url(BACKEND_HTTP)
 
 DEFAULT_BLOCKED_KEYWORDS = {"discord", "youtube", "facebook", "tiktok", "roblox"}
-BLOCKED_KEYWORDS = DEFAULT_BLOCKED_KEYWORDS.copy()
+BLOCKED_APPS = set()
+APP_QUOTAS = {}
+hosts_synced = False
+last_policy_sync = float("-inf")
 BLOCKED_DOMAINS = DEFAULT_BLOCKED_HOSTS | ADULT_BLOCK_DOMAINS
 
 # Danh sách ứng dụng/web được phụ huynh cho phép
@@ -135,7 +138,8 @@ ALLOWED_TARGETS = set()
 
 def sync_allowed_rules():
     """Apply the latest complete rule set and keep the current policy if the server is offline."""
-    global ALLOWED_TARGETS, BLOCKED_DOMAINS, BLOCKED_KEYWORDS
+    global ALLOWED_TARGETS, BLOCKED_DOMAINS, BLOCKED_APPS, APP_QUOTAS, hosts_synced, last_policy_sync
+    last_policy_sync = time.monotonic()
     try:
         req = urllib.request.Request(f"{BACKEND_HTTP}/rules/", headers=device_headers(DEVICE_CONFIG))
         with urllib.request.urlopen(req, timeout=2) as response:
@@ -149,6 +153,7 @@ def sync_allowed_rules():
     allowed_targets = set()
     allowed_domains = set()
     blocked_apps = set()
+    quotas = {}
     for rule in rules:
         if rule["rule_type"] == "WEBSITE":
             host = normalize_host(rule["target_value"])
@@ -157,15 +162,20 @@ def sync_allowed_rules():
         elif target := extract_domain(rule["target_value"]):
             if rule["action"] == "ALLOW":
                 allowed_targets.add(target)
+                limit = rule.get("time_limit_minutes", 0) or 0
+                if limit:
+                    quotas[target] = (rule.get("used_seconds", 0), limit * 60)
             elif rule["action"] == "BLOCK":
                 blocked_apps.add(target)
 
-    unblock_websites((BLOCKED_DOMAINS | allowed_domains) - blocked_domains)
-    block_websites(blocked_domains)
+    if not hosts_synced or BLOCKED_DOMAINS != blocked_domains:
+        unblock_websites((BLOCKED_DOMAINS | allowed_domains) - blocked_domains)
+        block_websites(blocked_domains)
+        hosts_synced = True
     ALLOWED_TARGETS = allowed_targets
     BLOCKED_DOMAINS = blocked_domains
-    BLOCKED_KEYWORDS = DEFAULT_BLOCKED_KEYWORDS | blocked_apps
-    print(f"🔄 [AGENT] Đã đồng bộ {len(ALLOWED_TARGETS)} mục được phép.")
+    BLOCKED_APPS = blocked_apps
+    APP_QUOTAS = quotas
     return True
 
 
@@ -192,47 +202,42 @@ async def monitor_apps_task():
     previous_app = None
     previous_sample = time.monotonic()
     while True:
-        foreground_app = get_foreground_app()
+        if time.monotonic() - last_policy_sync >= 30:
+            sync_allowed_rules()
+
+        foreground_app = tracked_app(get_foreground_app())
         now = time.monotonic()
-        metadata_list = get_active_app_metadata()
-        blocked = set()
-        
-        for app in metadata_list:
-            app_name = app.get("app_name", "")
-            if not app_name or any(matches_app_rule(app_name, rule) for rule in ALLOWED_TARGETS):
-                continue
-
-            if any(matches_app_rule(app_name, rule) for rule in BLOCKED_KEYWORDS):
-                if not kill_blocked_process(app_name):
-                    continue
-                enforce_block_policy(app_name, "Ứng dụng nằm trong quy tắc chặn.", "Phụ huynh")
-                blocked.add(app_name.lower())
-
-                # Ghi nhận cảnh báo về máy chủ Backend
-                try:
-                    alert_payload = json.dumps({
-                        "target_value": app_name,
-                        "reason": "Ứng dụng nằm trong danh sách chặn.",
-                        "category": "BLOCKED_APP",
-                        "is_web": False
-                    }).encode("utf-8")
-                    req = urllib.request.Request(
-                        f"{BACKEND_HTTP}/alerts/",
-                        data=alert_payload,
-                        headers={"Content-Type": "application/json", **device_headers(DEVICE_CONFIG)},
-                        method="POST"
-                    )
-                    urllib.request.urlopen(req, timeout=1)
-                except Exception:
-                    pass
-
-        foreground_app = tracked_app(foreground_app)
-        if foreground_app and foreground_app.lower() in blocked:
-            foreground_app = None
         seconds = elapsed_foreground_seconds(previous_app, foreground_app, now - previous_sample, poll_interval)
         previous_app, previous_sample = foreground_app, now
         if seconds:
             send_telemetry(foreground_app, duration_sec=seconds)
+            for target, (used, limit) in APP_QUOTAS.items():
+                if matches_app_rule(foreground_app, target):
+                    APP_QUOTAS[target] = (used + seconds, limit)
+
+        for app in get_active_app_metadata():
+            app_name = app.get("app_name", "")
+            restriction = app_restriction(app_name, ALLOWED_TARGETS, BLOCKED_APPS, DEFAULT_BLOCKED_KEYWORDS, APP_QUOTAS)
+            if not restriction or not kill_blocked_process(app_name):
+                continue
+            if app_name == previous_app:
+                previous_app = None
+            category, reason = restriction
+            enforce_block_policy(app_name, reason, "Phụ huynh")
+
+            try:
+                alert_payload = json.dumps({
+                    "target_value": app_name, "reason": reason, "category": category, "is_web": False,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"{BACKEND_HTTP}/alerts/",
+                    data=alert_payload,
+                    headers={"Content-Type": "application/json", **device_headers(DEVICE_CONFIG)},
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=1)
+            except (OSError, ValueError):
+                pass
 
         await asyncio.sleep(poll_interval)
 

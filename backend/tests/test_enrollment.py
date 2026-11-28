@@ -528,3 +528,98 @@ def test_free_browsing_blocks_adult_domains_and_enforces_website_limits(parent_c
             assert policy["adult"] == ["updated-filter.test"]
     finally:
         engine.dispose()
+
+
+
+def test_suspected_content_warns_without_blocking_until_parent_decides(parent_credentials):
+    with (
+        TestClient(main.app, headers=basic(parent_credentials)) as parent,
+        TestClient(main.app) as agent,
+        TestClient(main.app) as child,
+    ):
+        profile, credential = enroll(parent, agent, "Metadata test", "mmt-metadata-test")
+        device_id, token = credential.split(".")
+        assert child.post("/children/login", headers={
+            "Authorization": f"Bearer {device_id}.{security.dashboard_key(token)}",
+        }, json={"child_id": profile["id"], "pin": "2580"}).status_code == 200
+        web_token = child.get("/web-tracking/session").json()["token"]
+        headers = {"Authorization": f"Bearer {web_token}"}
+        host = "unclassified-metadata.example"
+        route = "/web-tracking/content-warning"
+        assert agent.post(route, json={"host": host}).status_code == 401
+        for target in ("oj.vnoi.info", host, host, "www.youtube.com"):
+            assert child.post(route, headers=headers, json={"host": target}).status_code == 200
+        warnings = [a for a in parent.get("/alerts/").json() if a["category"] == "SUSPECTED_ADULT_WEBSITE"]
+        assert [(item["target_value"], item["attempt_count"]) for item in warnings] == [(host, 2)]
+        platform = [a for a in parent.get("/alerts/").json() if a["category"] == "SUSPECTED_PLATFORM_CONTENT"]
+        assert [item["target_value"] for item in platform] == ["youtube.com"]
+        assert host not in child.get("/web-tracking/policy", headers=headers).json()["blocked"]
+        assert parent.post("/rules/", json={
+            "rule_type": "WEBSITE", "target_value": host, "action": "BLOCK",
+        }).status_code == 201
+        assert host in child.get("/web-tracking/policy", headers=headers).json()["blocked"]
+
+
+
+def test_approvals_expire_at_household_midnight_and_app_aliases_share_usage(parent_credentials, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    from app.services import curfew
+
+    utc_now = datetime.now(timezone.utc)
+    midnight = (utc_now.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")) + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0,
+    )
+    instant = midnight - timedelta(seconds=1)
+
+    def clock(timezone_name):
+        return instant.astimezone(ZoneInfo(timezone_name))
+
+    monkeypatch.setattr(main, "curfew_clock", clock)
+    monkeypatch.setattr(curfew, "curfew_clock", clock)
+    with (
+        TestClient(main.app, headers=basic(parent_credentials)) as parent,
+        TestClient(main.app) as agent,
+    ):
+        assert parent.post("/curfew/", json={
+            "bedtime": "00:00", "wakeup_time": "00:00", "timezone": "Asia/Ho_Chi_Minh",
+        }).status_code == 200
+        profile, _ = enroll(parent, agent, "Daily approvals", "mmt-daily-approvals")
+        web = {"target": "daily-demo.example", "rule_type": "WEBSITE"}
+        app = {"target": "WinWord.exe", "rule_type": "APP"}
+        for target, rule_type, action in [
+            ("daily-demo.example", "WEBSITE", "ASK"), ("word", "APP", "ALLOW"),
+        ]:
+            assert parent.post("/rules/", json={
+                "target_value": target, "rule_type": rule_type, "action": action, "time_limit_minutes": 1,
+            }).status_code == 201
+
+        for request_type, target in [
+            ("TIME_EXTENSION", ""), ("PERMISSION_WEB", "daily-demo.example"),
+            ("WEB_TIME_EXTENSION", "daily-demo.example"),
+        ]:
+            pending = agent.post("/requests/", json={
+                "request_type": request_type, "target_detail": target, "requested_minutes": 15,
+            })
+            assert pending.status_code == 201
+            url = f"/requests/{pending.json()['id']}"
+            assert parent.patch(url, json={"status": "APPROVED"}).status_code == 200
+            assert parent.patch(url, json={"status": "APPROVED"}).status_code == 409
+
+        assert agent.get("/usage-stats/").json()["daily_limit_minutes"] == 135
+        assert agent.post("/check-permission/", json=web).json()["time_limit_minutes"] == 16
+        assert agent.post("/telemetry/", json={"app_name": "winword.exe", "duration_seconds": 60}).status_code == 201
+        rules = agent.get("/rules/").json()
+        word = next(rule for rule in rules if rule["target_value"] == "word")
+        assert word["used_seconds"] == 60
+        assert word["is_expired"]
+        assert agent.post("/check-permission/", json=app).json()["is_expired"]
+
+        instant = midnight
+        stats = agent.get("/usage-stats/").json()
+        assert stats["daily_limit_minutes"] == 120
+        assert stats["extension_label"] is None
+        assert agent.post("/check-permission/", json=web).json()["requires_permission"]
+        assert agent.post("/check-permission/", json=app).json()["allowed"]
+        assert parent.delete(f"/children/{profile['id']}").status_code == 200

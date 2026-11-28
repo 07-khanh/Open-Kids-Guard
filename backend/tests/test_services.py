@@ -108,3 +108,14 @@ def test_adult_policy_matches_hostname_labels_without_reading_page_paths():
     assert "hihisex.men" in blocked_hosts_for_agent([])
     assert not is_adult_host(normalize_host("https://hihisex.men.example/"))
     assert not is_adult_host(normalize_host("https://school.example/lesson-about-porn"))
+
+
+
+def test_application_quota_blocks_only_the_matching_app_at_the_limit():
+    from agent.blocker import app_restriction
+
+    assert app_restriction("WinWord.exe", {"word"}, set(), set(), {"word": (59, 60)}) is None
+    assert app_restriction("WinWord.exe", {"word"}, set(), set(), {"word": (60, 60)})[0] == "APP_LIMIT_REACHED"
+    assert app_restriction("PowerPoint.exe", {"word"}, set(), set(), {"word": (60, 60)}) is None
+    assert app_restriction("WinWord.exe", {"word", "winword"}, set(), set(), {"word": (60, 60)}) is None
+    assert app_restriction("WinWord.exe", {"word"}, {"word"}, set(), {"word": (60, 60)})[0] == "BLOCKED_APP"

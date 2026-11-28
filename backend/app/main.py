@@ -2,6 +2,7 @@ import os
 import logging
 import asyncio
 import time
+import re
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -17,6 +18,7 @@ from . import database, models, schemas, security
 from fastapi.middleware.cors import CORSMiddleware
 
 from .services.classification import (
+    WEB_CATEGORIES,
     extract_target_name,
     is_system_process,
     classify_item
@@ -32,6 +34,7 @@ from .services.curfew import (
 )
 from .services.realtime import manager
 from agent.ai_filter.text_analyzer import AITextAnalyzer
+from agent.blocker import matches_app_rule, process_key
 from agent.web_policy import additional_adult_hosts, is_adult_host, normalize_host
 
 
@@ -189,6 +192,8 @@ def perform_daily_reset(db: Session, today_str: Optional[str] = None, *, automat
         db.rollback()
         return False
     clear_usage(db, cutoff if automatic else None)
+    if automatic:
+        db.query(models.DailyApproval).filter(models.DailyApproval.day < today_str).delete()
     pending = db.query(models.ChildRequest).filter(models.ChildRequest.status == "PENDING")
     if automatic:
         pending = pending.filter(models.ChildRequest.created_at < cutoff)
@@ -262,7 +267,7 @@ async def authorize_request(request: Request, call_next):
         return await call_next(request)
     if (method, path) in {
         ("GET", "/web-tracking/policy"), ("POST", "/web-tracking/usage"),
-        ("POST", "/web-tracking/alert"),
+        ("POST", "/web-tracking/alert"), ("POST", "/web-tracking/content-warning"),
     }:
         request.state.device = security.resolve_device(request, web_tracking=True)
         if request.state.device:
@@ -554,6 +559,7 @@ async def save_onboarding_setup(config: schemas.OnboardingSetupRequest, db: Sess
 
     # Xóa và nạp lại quy tắc Web & App
     db.query(models.AppWebRule).delete()
+    db.query(models.DailyApproval).filter(models.DailyApproval.rule_type != "DAILY").delete()
     for site in config.allowed_sites:
         clean = extract_target_name(site)
         if clean:
@@ -592,13 +598,55 @@ def owned_rows(query, model, device):
     return query.filter(model.device_id == device.id) if device else query
 
 
-def effective_web_rules(db, device):
+def approval_day(db):
+    return curfew_clock(household_timezone(db)).date().isoformat()
+
+
+def daily_limit_for_device(db, device, profile=None):
+    if profile is None and device:
+        profile = db.get(models.ChildProfile, device.child_profile_id)
+    base = (profile.daily_limit_minutes or 120) if profile else 120
+    grant = db.get(models.DailyApproval, (device.id, approval_day(db), "DAILY", "")) if device else None
+    return base + grant.minutes if grant else base
+
+
+def effective_rules(db, device, rule_type):
     rules = {}
-    for rule in device_rules(db, device).filter(models.AppWebRule.rule_type == "WEBSITE"):
-        host = normalize_host(rule.target_value)
-        if host:
-            rules.setdefault(host, rule)
+    normalize = normalize_host if rule_type == "WEBSITE" else process_key
+    for rule in device_rules(db, device).filter(models.AppWebRule.rule_type == rule_type):
+        target = normalize(rule.target_value)
+        if target:
+            rules.setdefault(target, rule)
+    if device:
+        grants = db.query(models.DailyApproval).filter_by(
+            device_id=device.id, day=approval_day(db), rule_type=rule_type,
+        )
+        for grant in grants:
+            existing = rules.get(grant.target_value)
+            if existing and existing.action == "BLOCK":
+                continue
+            rules[grant.target_value] = models.AppWebRule(
+                id=f"daily:{device.id}:{rule_type}:{grant.target_value}", device_id=device.id,
+                rule_type=rule_type, target_value=grant.target_value, action="ALLOW",
+                time_limit_minutes=grant.minutes, used_minutes=0,
+            )
     return rules
+
+
+def effective_web_rules(db, device):
+    return effective_rules(db, device, "WEBSITE")
+
+
+def app_rule_for_name(name, rules):
+    matching = [rule for rule in rules.values() if matches_app_rule(name, rule.target_value)]
+    blocked = next((rule for rule in matching if rule.action == "BLOCK"), None)
+    if blocked:
+        return blocked
+    return rules.get(process_key(name)) or (matching[0] if matching else None)
+
+
+def app_rule_usage(target, usage):
+    return sum(seconds for name, seconds in usage.items() if matches_app_rule(name, target))
 
 
 def web_rule_for_host(host, rules):
@@ -636,6 +684,7 @@ def browser_web_policy(db, device):
     policy = {
         "targets": [], "blocked": [], "ask": [], "expired": [],
         "remaining": {}, "expired_usage": {}, "track_unrestricted": True, "adult": sorted(additional_adult_hosts()),
+        "classified": sorted(set().union(*WEB_CATEGORIES.values())),
     }
     for host, rule in rules.items():
         effective = web_rule_for_host(host, rules)
@@ -653,8 +702,7 @@ def browser_web_policy(db, device):
                 if remaining is not None:
                     policy["remaining"][host] = remaining
 
-    profile = db.get(models.ChildProfile, device.child_profile_id)
-    daily_limit = (profile.daily_limit_minutes or 120) if profile else 120
+    daily_limit = daily_limit_for_device(db, device)
     daily_remaining = max(0, daily_limit * 60 - sum(usage.values()))
     policy["daily_remaining"] = daily_remaining
     policy["daily_used_seconds"] = sum(usage.values())
@@ -691,8 +739,7 @@ def record_web_usage(data: schemas.WebUsageCreate, request: Request, db: Session
 
     usage = web_usage_seconds(db, device)
     remaining = remaining_web_seconds(rule, usage.get(host, 0))
-    profile = db.get(models.ChildProfile, device.child_profile_id)
-    daily_limit = (profile.daily_limit_minutes or 120) if profile else 120
+    daily_limit = daily_limit_for_device(db, device)
     daily_remaining = max(0, daily_limit * 60 - sum(usage.values()))
     counted_seconds = min(data.duration_seconds, daily_remaining, remaining if remaining is not None else data.duration_seconds)
     if counted_seconds:
@@ -721,18 +768,39 @@ async def record_adult_website_attempt(data: schemas.WebHost, request: Request, 
     return {"status": "success"}
 
 
+@app.post("/web-tracking/content-warning")
+async def record_content_warning(data: schemas.WebHost, request: Request, db: Session = Depends(database.get_db)):
+    host = normalize_host(data.host)
+    if not host:
+        raise HTTPException(422, "Tên miền không hợp lệ.")
+    device = client_device(request)
+    rule = web_rule_for_host(host, effective_web_rules(db, device))
+    tag = classify_item(host, is_web=True)["tag"]
+    platform = host == "youtube.com" or host.endswith(".youtube.com")
+    if tag != "ADULT" and (platform or tag == "OTHER") and (not rule or rule.action != "BLOCK"):
+        category = "SUSPECTED_PLATFORM_CONTENT" if platform else "SUSPECTED_ADULT_WEBSITE"
+        await log_website_alert(host, device, db, category=category)
+    return {"status": "success"}
+
+
 async def log_adult_website_attempt(host, device, db):
+    await log_website_alert(host, device, db)
+
+
+async def log_website_alert(host, device, db, *, category="ADULT_WEBSITE"):
+    suspected = category != "ADULT_WEBSITE"
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     alert = db.query(models.AlertLog).filter_by(
-        device_id=device.id, target_value=host, category="ADULT_WEBSITE"
+        device_id=device.id, target_value=host, category=category
     ).filter(models.AlertLog.timestamp >= now - timedelta(minutes=5)).order_by(
         models.AlertLog.timestamp.desc()
     ).first()
     first_attempt = alert is None
     if first_attempt:
         alert = models.AlertLog(
-            device_id=device.id, target_value=host, category="ADULT_WEBSITE",
-            reason="Tiện ích đã chặn tên miền 18+.", is_web=True, timestamp=now,
+            device_id=device.id, target_value=host, category=category,
+            reason=("Tiêu đề, mô tả hoặc đề mục của trang có dấu hiệu nội dung 18+." if suspected
+                    else "Tiện ích đã chặn tên miền 18+."), is_web=True, timestamp=now,
         )
         db.add(alert)
     else:
@@ -742,7 +810,7 @@ async def log_adult_website_attempt(host, device, db):
 
     profile = db.get(models.ChildProfile, device.child_profile_id)
     await manager.send_to_device("parent_dashboard", {
-        "type": "ADULT_WEBSITE_BLOCKED", "domain": host,
+        "type": category if suspected else "ADULT_WEBSITE_BLOCKED", "domain": host,
         "child_name": profile.name if profile else None,
         "first_attempt": first_attempt,
     })
@@ -814,8 +882,7 @@ async def check_permission(payload: schemas.CheckPermissionRequest, request: Req
         }
 
     # 2. Kiểm tra hạn mức chung hôm nay của trẻ
-    active_child = db.get(models.ChildProfile, device.child_profile_id) if device else None
-    child_limit = active_child.daily_limit_minutes if active_child and active_child.daily_limit_minutes else 120
+    child_limit = daily_limit_for_device(db, device)
     sums = db.query(func.sum(models.MinimalTelemetryLog.duration_seconds))
     telemetry = todays_usage(db, device, sums, curfew.timezone)
     db_total_sec = telemetry.scalar() or 0
@@ -833,10 +900,7 @@ async def check_permission(payload: schemas.CheckPermissionRequest, request: Req
     if is_web:
         matched_rule = web_rule_for_host(target, effective_web_rules(db, device))
     else:
-        matched_rule = device_rules(db, device).filter(
-            models.AppWebRule.rule_type == "APP",
-            func.lower(models.AppWebRule.target_value) == target.lower(),
-        ).first()
+        matched_rule = app_rule_for_name(target, effective_rules(db, device, "APP"))
 
     if matched_rule:
         if matched_rule.action == "ASK":
@@ -853,9 +917,8 @@ async def check_permission(payload: schemas.CheckPermissionRequest, request: Req
             }
         
         limit_m = matched_rule.time_limit_minutes if matched_rule.time_limit_minutes is not None else 60
-        used_seconds = telemetry.filter(func.lower(models.MinimalTelemetryLog.app_name).in_([
-            target.lower(), f"www.{target.lower()}",
-        ])).scalar() or 0
+        usage = web_usage_seconds(db, device, curfew.timezone)
+        used_seconds = usage.get(target, 0) if is_web else app_rule_usage(matched_rule.target_value, usage)
         used_m = used_seconds // 60
         if limit_m > 0 and used_m >= limit_m:
             return {
@@ -979,81 +1042,59 @@ async def update_child_request(
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
 
-    if req.status != "PENDING":
+    claimed = db.query(models.ChildRequest).filter_by(id=request_id, status="PENDING").update(
+        {"status": action.status}, synchronize_session=False,
+    )
+    if not claimed:
         raise HTTPException(409, "Yêu cầu này đã được xử lý hoặc hết hạn.")
-    req.status = action.status
     if action.parent_feedback is not None:
         req.parent_feedback = action.parent_feedback
-    
-    clean_target = extract_target_name(req.target_detail)
-    limit_mins = 30
-    if "Xin:" in req.target_detail:
-        try:
-            part = req.target_detail.split("Xin:")[1].split("phút")[0].strip()
-            limit_mins = int(part)
-        except Exception:
-            pass
-    elif "thêm" in req.target_detail:
-        try:
-            import re
-            m = re.search(r'(\d+)\s*phút', req.target_detail)
-            if m:
-                limit_mins = int(m.group(1))
-        except Exception:
-            pass
 
+    clean_target = extract_target_name(req.target_detail)
+    match = re.search(r"(?:Xin:\s*|thêm\s+)([0-9]{1,4})\s*phút", req.target_detail or "")
+    limit_mins = min(1440, max(1, int(match[1]))) if match else 30
     device = db.get(models.Device, req.device_id) if req.device_id else None
     if action.status == "APPROVED":
-        if req.request_type == "WEB_TIME_EXTENSION":
-            host = normalize_host(clean_target)
-            rule = web_rule_for_host(host, effective_web_rules(db, device))
-            if not host or is_adult_host(host) or not rule or rule.action != "ALLOW" or not rule.time_limit_minutes:
-                raise HTTPException(409, "Trang web này không có hạn mức để gia hạn.")
-            used_seconds = web_usage_seconds(db, device).get(host, 0)
-            limit = max(rule.time_limit_minutes, (used_seconds + 59) // 60) + limit_mins
-            if rule.device_id == req.device_id:
-                rule.time_limit_minutes = limit
-            else:
-                db.add(models.AppWebRule(
-                    device_id=req.device_id, rule_type="WEBSITE", target_value=host,
-                    action="ALLOW", time_limit_minutes=limit, used_minutes=0,
-                ))
-        elif "TIME" in req.request_type:
-            # Thêm thời gian vào hồ sơ con đang hoạt động
-            active_child = db.get(models.ChildProfile, device.child_profile_id) if device else None
-            if active_child:
-                active_child.daily_limit_minutes = (active_child.daily_limit_minutes or 120) + limit_mins
-            
-        elif any(k in req.request_type for k in ["PERMISSION", "UNLOCK"]):
-            rule_type = "WEBSITE" if any(w in req.request_type for w in ["WEB", "WEBSITE"]) else "APP"
-            
-            if rule_type == "WEBSITE":
-                clean_target = normalize_host(clean_target)
-                if not clean_target or is_adult_host(clean_target):
-                    raise HTTPException(403, "Tên miền không hợp lệ hoặc thuộc nhóm nội dung 18+ bị chặn.")
-            if rule_type == "WEBSITE":
-                previous = web_rule_for_host(clean_target, effective_web_rules(db, device))
-                if previous and previous.action == "ASK" and previous.time_limit_minutes:
-                    limit_mins = min(limit_mins, previous.time_limit_minutes)
-            existing = db.query(models.AppWebRule).filter(
-                func.lower(models.AppWebRule.target_value) == clean_target.lower(),
-                models.AppWebRule.device_id == req.device_id,
-            ).first()
-            if existing:
-                existing.action = "ALLOW"
-                existing.time_limit_minutes = (
-                    limit_mins if rule_type == "WEBSITE" else max(existing.time_limit_minutes or 60, limit_mins)
-                )
-            else:
-                new_rule = models.AppWebRule(
-                    device_id=req.device_id,
-                    rule_type=rule_type,
-                    target_value=clean_target,
-                    action="ALLOW",
-                    time_limit_minutes=limit_mins,
-                    used_minutes=0
-                )
-                db.add(new_rule)
+        if not device:
+            raise HTTPException(409, "Yêu cầu không gắn với máy con.")
+        day = approval_day(db)
+        if req.created_at and req.created_at < usage_day_start(household_timezone(db), date.fromisoformat(day)):
+            raise HTTPException(409, "Yêu cầu của ngày trước đã hết hiệu lực.")
+        kind = req.request_type
+        if kind == "TIME_EXTENSION":
+            grant_type, target, minutes = "DAILY", "", limit_mins
+        elif kind == "WEB_TIME_EXTENSION" or kind in {
+            "PERMISSION_WEB", "PERMISSION_WEBSITE", "UNLOCK_WEB", "UNLOCK_WEBSITE",
+        }:
+            target = normalize_host(clean_target)
+            if not target or is_adult_host(target):
+                raise HTTPException(403, "Tên miền không hợp lệ hoặc thuộc bộ lọc 18+.")
+            rule = web_rule_for_host(target, effective_web_rules(db, device))
+            if rule and rule.action == "BLOCK":
+                raise HTTPException(409, "Hãy gỡ quy tắc chặn trước khi cấp quyền cho trang này.")
+            grant_type, minutes = "WEBSITE", limit_mins
+            if kind == "WEB_TIME_EXTENSION":
+                if not rule or rule.action != "ALLOW" or not rule.time_limit_minutes:
+                    raise HTTPException(409, "Trang web này không có hạn mức để gia hạn.")
+                used_seconds = web_usage_seconds(db, device).get(target, 0)
+                minutes += max(rule.time_limit_minutes, (used_seconds + 59) // 60)
+            elif rule and rule.action == "ASK" and rule.time_limit_minutes:
+                minutes = min(minutes, rule.time_limit_minutes)
+        elif kind in {"PERMISSION_APP", "UNLOCK_APP"} and clean_target:
+            grant_type, target, minutes = "APP", process_key(clean_target), limit_mins
+            rule = app_rule_for_name(clean_target, effective_rules(db, device, "APP"))
+            if rule and rule.action == "BLOCK":
+                raise HTTPException(409, "Hãy gỡ quy tắc chặn trước khi cấp quyền cho ứng dụng này.")
+        else:
+            raise HTTPException(422, "Loại yêu cầu hoặc mục xin phép không hợp lệ.")
+
+        grant = sqlite_insert(models.DailyApproval).values(
+            device_id=device.id, day=day, rule_type=grant_type, target_value=target, minutes=minutes,
+        )
+        db.execute(grant.on_conflict_do_update(
+            index_elements=["device_id", "day", "rule_type", "target_value"],
+            set_={"minutes": models.DailyApproval.minutes + minutes if grant_type == "DAILY" else minutes},
+        ))
 
     db.commit()
     db.refresh(req)
@@ -1093,13 +1134,14 @@ def get_rules(request: Request, db: Session = Depends(database.get_db)):
         db.commit()
 
     device = client_device(request)
-    rules = device_rules(db, device).all()
+    website_rules = effective_web_rules(db, device) if device else {}
+    rules = ([*website_rules.values(), *effective_rules(db, device, "APP").values()]
+             if device else device_rules(db, device).all())
     usage = {}
     if device:
         for target, seconds in web_usage_seconds(db, device).items():
             key = target.lower().removeprefix("www.")
             usage[key] = usage.get(key, 0) + seconds
-    website_rules = effective_web_rules(db, device) if device else {}
     seen = set()
     results = []
     for r in rules:
@@ -1109,7 +1151,12 @@ def get_rules(request: Request, db: Session = Depends(database.get_db)):
             continue
         seen.add((r.rule_type, target))
         limit_m = r.time_limit_minutes if r.time_limit_minutes is not None else 60
-        used_seconds = usage.get(target, 0) if device else (r.used_minutes or 0) * 60
+        if not device:
+            used_seconds = (r.used_minutes or 0) * 60
+        elif is_web:
+            used_seconds = usage.get(target, 0)
+        else:
+            used_seconds = app_rule_usage(target, usage)
         used_m = used_seconds // 60
         rem_m, rem_str, expired = format_remaining(limit_m, used_m)
         matched_web_rule = web_rule_for_host(target, website_rules) if is_web else None
@@ -1132,7 +1179,7 @@ def get_rules(request: Request, db: Session = Depends(database.get_db)):
     return results
 
 @app.post("/rules/", status_code=201, response_model=schemas.AppWebRuleResponse)
-def create_rule(rule_data: schemas.AppWebRuleCreate, db: Session = Depends(database.get_db)):
+async def create_rule(rule_data: schemas.AppWebRuleCreate, db: Session = Depends(database.get_db)):
     """Phụ huynh thêm quy tắc và cài đặt giới hạn thời gian."""
     is_web = rule_data.rule_type == "WEBSITE"
     clean_val = normalize_host(rule_data.target_value) if is_web else extract_target_name(rule_data.target_value)
@@ -1147,6 +1194,9 @@ def create_rule(rule_data: schemas.AppWebRuleCreate, db: Session = Depends(datab
         func.lower(models.AppWebRule.target_value) == clean_val.lower(),
     )
     existing = matching.filter(models.AppWebRule.device_id.is_(None)).first()
+    db.query(models.DailyApproval).filter_by(
+        rule_type=rule_data.rule_type, target_value=clean_val if is_web else process_key(clean_val),
+    ).delete()
     if is_web:
         matching.filter(models.AppWebRule.device_id.is_not(None)).update({
             "action": rule_data.action or "ALLOW",
@@ -1159,6 +1209,7 @@ def create_rule(rule_data: schemas.AppWebRuleCreate, db: Session = Depends(datab
             existing.time_limit_minutes = rule_data.time_limit_minutes
         db.commit()
         db.refresh(existing)
+        await manager.broadcast_json({"type": "RULES_UPDATED"})
         rem_m, rem_str, expired = format_remaining(existing.time_limit_minutes, existing.used_minutes or 0)
         return schemas.AppWebRuleResponse(
             id=existing.id,
@@ -1183,7 +1234,8 @@ def create_rule(rule_data: schemas.AppWebRuleCreate, db: Session = Depends(datab
     db.add(new_rule)
     db.commit()
     db.refresh(new_rule)
-    
+    await manager.broadcast_json({"type": "RULES_UPDATED"})
+
     rem_m, rem_str, expired = format_remaining(new_rule.time_limit_minutes, 0)
     return schemas.AppWebRuleResponse(
         id=new_rule.id,
@@ -1227,13 +1279,19 @@ async def update_rule_limit(rule_id: str, limit_data: schemas.SetLimitRequest, d
     }
 
 @app.delete("/rules/{rule_id}")
-def delete_rule(rule_id: str, db: Session = Depends(database.get_db)):
+async def delete_rule(rule_id: str, db: Session = Depends(database.get_db)):
     """Xóa / thu hồi quy tắc."""
     rule = db.query(models.AppWebRule).filter(models.AppWebRule.id == rule_id).first()
     if not rule:
         raise HTTPException(status_code=404, detail="Rule không tồn tại")
+    target = normalize_host(rule.target_value) if rule.rule_type == "WEBSITE" else process_key(rule.target_value)
+    approvals = db.query(models.DailyApproval).filter_by(rule_type=rule.rule_type, target_value=target)
+    if rule.device_id:
+        approvals = approvals.filter_by(device_id=rule.device_id)
+    approvals.delete()
     db.delete(rule)
     db.commit()
+    await manager.broadcast_json({"type": "RULES_UPDATED"})
     return {"status": "success", "message": "Đã xóa quy tắc thành công"}
 
 # ==========================================
@@ -1261,6 +1319,7 @@ async def reset_usage_time(db: Session = Depends(database.get_db)):
 async def reset_rules(db: Session = Depends(database.get_db)):
     """Reset các quy tắc Web & App về mặc định ban đầu."""
     db.query(models.AppWebRule).delete()
+    db.query(models.DailyApproval).filter(models.DailyApproval.rule_type != "DAILY").delete()
     default_rules = [
         models.AppWebRule(rule_type="WEBSITE", target_value="youtube.com", action="ASK", time_limit_minutes=30, used_minutes=0),
         models.AppWebRule(rule_type="WEBSITE", target_value="discord.com", action="ASK", time_limit_minutes=20, used_minutes=0),
@@ -1293,6 +1352,7 @@ async def reset_all_system(db: Session = Depends(database.get_db)):
     """Khôi phục cài đặt gốc toàn diện cho hệ thống."""
     db.query(models.MinimalTelemetryLog).delete()
     db.query(models.AppWebRule).delete()
+    db.query(models.DailyApproval).delete()
     default_rules = [
         models.AppWebRule(rule_type="WEBSITE", target_value="youtube.com", action="ASK", time_limit_minutes=30, used_minutes=0),
         models.AppWebRule(rule_type="WEBSITE", target_value="discord.com", action="ASK", time_limit_minutes=20, used_minutes=0),
@@ -1351,10 +1411,7 @@ def get_usage_stats(request: Request, child_id: Optional[int] = None, db: Sessio
     total_actual_sec = sum(real_usage_sec_map.values()) or 0
     total_minutes = total_actual_sec // 60
 
-    app_rules = device_rules(db, device).filter(models.AppWebRule.rule_type == "APP").all()
-    app_limits = {}
-    for rule in app_rules:
-        app_limits.setdefault(rule.target_value.lower(), rule.time_limit_minutes)
+    app_rules = effective_rules(db, device, "APP")
     website_rules = effective_web_rules(db, device)
 
     items: List[schemas.UsageItemResponse] = []
@@ -1378,12 +1435,10 @@ def get_usage_stats(request: Request, child_id: Optional[int] = None, db: Sessio
             rule = web_rule_for_host(name, website_rules)
             limit_m = (rule.time_limit_minutes or 0) if rule else 0
         else:
-            limit_m = info["default_limit"]
-            for rule_name, configured_limit in app_limits.items():
-                if rule_name in name or name in rule_name:
-                    if configured_limit is not None:
-                        limit_m = configured_limit
-                    break
+            app_rule = app_rule_for_name(name, app_rules)
+            limit_m = (app_rule.time_limit_minutes or 0) if app_rule and app_rule.action == "ALLOW" else 0
+            if limit_m:
+                minutes = app_rule_usage(app_rule.target_value, real_usage_sec_map) // 60
 
         rem_m, rem_str, is_exp = format_remaining(limit_m, minutes)
         if tag == "ADULT":
@@ -1395,7 +1450,8 @@ def get_usage_stats(request: Request, child_id: Optional[int] = None, db: Sessio
 
         items.append(schemas.UsageItemResponse(
             app_name=name,
-            duration_minutes=minutes,
+            rule_type="WEBSITE" if name in web_hosts or tag == "ADULT" else "APP",
+            duration_minutes=seconds // 60,
             duration_formatted=format_usage_duration(seconds),
             category=cat,
             tag=tag,
@@ -1410,14 +1466,16 @@ def get_usage_stats(request: Request, child_id: Optional[int] = None, db: Sessio
 
     active_child = selected_child
     child_name = active_child.name if active_child else "Chưa có hồ sơ"
-    child_daily_limit = active_child.daily_limit_minutes if active_child and active_child.daily_limit_minutes else 120
+    child_daily_limit = daily_limit_for_device(db, device, active_child)
     child_remaining_seconds = max(0, (child_daily_limit * 60) - total_actual_sec)
     child_remaining = max(0, child_daily_limit - total_minutes)
 
     last_approved_ext = owned_rows(db.query(models.ChildRequest), models.ChildRequest, device).filter(
         models.ChildRequest.request_type == "TIME_EXTENSION",
         models.ChildRequest.status == "APPROVED"
-    ).order_by(models.ChildRequest.id.desc()).first()
+    ).order_by(models.ChildRequest.id.desc()).first() if (
+        device and db.get(models.DailyApproval, (device.id, approval_day(db), "DAILY", ""))
+    ) else None
     ext_label = last_approved_ext.target_detail if last_approved_ext else None
 
     return schemas.UsageStatsResponse(
@@ -1543,7 +1601,7 @@ async def delete_child(child_id: int, db: Session = Depends(database.get_db)):
     device = db.query(models.Device).filter_by(child_profile_id=child_id).first()
     hwid = device.device_hwid if device else None
     if device:
-        for model in (models.TimeLimit, models.AppWebRule, models.MinimalTelemetryLog, models.ChildRequest):
+        for model in (models.TimeLimit, models.AppWebRule, models.MinimalTelemetryLog, models.ChildRequest, models.DailyApproval):
             db.query(model).filter_by(device_id=device.id).delete()
         db.delete(device)
     db.delete(profile)
