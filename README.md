@@ -16,10 +16,10 @@ MMT giúp phụ huynh quản lý thời gian sử dụng máy tính của trẻ 
 
 Cài **Python 3.11 trở lên** và Git trên hai máy. Trên Windows, kiểm tra lệnh `python --version` chạy được trong terminal. Trên Linux, cần có `python3`, mô-đun `venv` và quyền `sudo` trên máy con. Khi dùng trong gia đình, hai máy cần kết nối cùng mạng LAN để Agent có thể truy cập Backend.
 
-Lấy nhánh `version1` trên cả hai máy.
+Lấy nhánh `main` trên cả hai máy.
 
 ```bash
-git clone --branch version1 https://github.com/huynhyesen/MMT-Project.git
+git clone --branch main https://github.com/huynhyesen/MMT-Project.git
 cd MMT-Project
 ```
 
@@ -94,7 +94,7 @@ Các lượt duyệt mở web/app và cộng giờ được cấp trong ngày hi
 
 ## Cập nhật và khôi phục
 
-- Khi cập nhật, tắt Backend và Agent rồi sao lưu `backend/app.db` trên máy phụ huynh. Trong thư mục dự án đang ở nhánh `version1`, chạy `git pull --ff-only origin version1` trên hai máy. Khởi động lại Backend và Agent, sau đó bấm **Tải lại** trên thẻ tiện ích Chrome/Edge.
+- Khi cập nhật, tắt Backend và Agent rồi sao lưu `backend/app.db` trên máy phụ huynh. Trong thư mục dự án đang ở nhánh `main`, chạy `git pull --ff-only origin main` trên hai máy. Khởi động lại Backend và Agent, sau đó bấm **Tải lại** trên thẻ tiện ích Chrome/Edge.
 - Nếu dùng bản clone mới và muốn giữ hồ sơ cũ, chép bản sao `backend/app.db` vào đúng đường dẫn ở bản clone mới trước lần chạy đầu tiên. Agent cũ chưa có thông tin xác thực của phiên bản này cần ghép lại qua **Hồ sơ trẻ → Đổi máy**.
 - `GoChan_MayCon.bat` và `GoChan_MayCon.sh` dùng để khôi phục khi mục chặn MMT còn sót trong file `hosts` sau khi Agent đã tắt, chẳng hạn sau một lần tắt máy đột ngột. Agent tự dọn các mục này khi thoát bình thường. Việc chạy công cụ khôi phục chỉ tác động đến lớp chặn qua `hosts`.
 
