@@ -136,8 +136,9 @@ def heartbeat(db, device, payload):
         raise HTTPException(403, 'Heartbeat binding mismatch')
     if str(payload.period_id) != period:
         raise HTTPException(409, {'expected_period_id': period})
-    if payload.acknowledgements or payload.last_command_sequence:
-        raise HTTPException(422, 'Command delivery is not enabled in this server milestone')
+    from . import commands
+    for acknowledgement in payload.acknowledgements:
+        commands.acknowledge(db, device, acknowledgement)
     # Cumulative per-device observation, separate from attributed F3 intervals.
     # Event upload never increments this counter a second time.
     usage = db.get(m.HeartbeatUsage, (device.id, period))
@@ -151,6 +152,9 @@ def heartbeat(db, device, payload):
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
         m.Device.child_id == device.child_id, m.HeartbeatUsage.period_id == period).scalar()
     limit = policy.daily_quotas.weekend_seconds if day.weekday() >= 5 else policy.daily_quotas.weekday_seconds
+    limit += db.query(func.coalesce(func.sum(m.QuotaGrant.seconds), 0)).filter_by(
+        child_id=device.child_id, period_id=period).scalar()
     return HeartbeatResponse(device_id=device.id, child_id=device.child_id, server_time=stamp(),
         latest_policy_version=record.version, quota=QuotaSnapshot(period_id=period, day=day,
-        limit_seconds=limit, used_seconds=used, remaining_seconds=max(0, limit-used)))
+        limit_seconds=limit, used_seconds=used, remaining_seconds=max(0, limit-used)),
+        commands=commands.pending(db, device))

@@ -1,5 +1,13 @@
 # MMT protocol v1 — Milestone 1 contract freeze
 
+**Implementation update:** the explicitly authorized Milestone 5 agent integration
+now consumes these contracts through the versioned `/api/v1` server and the
+authenticated loopback service. See [agent service integration](../../agent/SERVICE.md)
+for implemented paths, IPC observation/operation extensions, offline behavior,
+provisioning, tests and Windows acceptance still required. The text below records
+the original contract-freeze scope; its “future” statements are historical and
+do not replace that implementation status.
+
 These side-effect-free Pydantic contracts are the canonical target for subsequent
 milestones, not a claim that the legacy API, database, Windows service, DNS proxy,
 or IPC server already implements them. Import from `shared.contracts` submodules.

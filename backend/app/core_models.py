@@ -135,3 +135,23 @@ class HeartbeatUsage(Base):
     device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
     period_id = Column(String, primary_key=True)
     used_seconds = Column(Integer, nullable=False)
+
+
+class PendingCommand(Base):
+    __tablename__ = 'v1_commands'
+    __table_args__ = (UniqueConstraint('device_id', 'sequence'),)
+    id = Column(String, primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
+    sequence = Column(Integer, nullable=False)
+    document = Column(Text, nullable=False)
+    status = Column(String, nullable=False, default='pending')
+    acknowledgement = Column(Text)
+    wipe_digest = Column(String)
+
+
+class QuotaGrant(Base):
+    __tablename__ = 'v1_quota_grants'
+    command_id = Column(String, ForeignKey('v1_commands.id'), primary_key=True)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
+    period_id = Column(String, nullable=False)
+    seconds = Column(Integer, nullable=False)

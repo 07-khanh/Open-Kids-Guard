@@ -21,7 +21,8 @@ class VisibilityUnavailable(RuntimeError):
 
 class EnforcementWorker:
     def __init__(self, *, policy, counter, store, session, processes, activity_sink,
-                 security_sink, tray, emergency_hashes=frozenset()):
+                 security_sink, tray, emergency_hashes=frozenset(), restrictions_active=lambda: True,
+                 foreground=lambda: None):
         """policy must already be verified against provisioned keys/device binding.
 
         tray exposes visible(), recover(), and notice(AppDecision); notice must
@@ -39,6 +40,10 @@ class EnforcementWorker:
         self.apps = AppEnforcer(policy.app_rules, emergency_hashes=emergency_hashes)
         self._expired_notice = False
         self._stopped = False
+        self.restrictions_active = restrictions_active
+        self.foreground = foreground
+        self._foreground = None
+        self._fraction = 0
 
     def event(self, kind, subject="mmt-agent.exe"):
         self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
@@ -49,6 +54,7 @@ class EnforcementWorker:
         if not self.tray.visible():
             raise VisibilityUnavailable("visible companion required")
         observation = self.session.observe()
+        previous_used, previous_period = self.counter.state.used_seconds, self.counter.state.period
         result = self.counter.tick(monotonic=monotonic, wall_time=wall_time, observation=observation)
         self.store.save(self.counter.state)
         if fault := result.clock_fault:
@@ -58,11 +64,24 @@ class EnforcementWorker:
                 type=fault.kind, reason_code=fault.kind,
                 previous_wall_time=fault.previous, observed_wall_time=fault.observed,
                 elapsed_monotonic_sec=fault.elapsed))
-        if self.counter.state.trusted_time >= self.policy.expires_at:
+        if not self.restrictions_active() or self.counter.state.trusted_time >= self.policy.expires_at:
             if not self._expired_notice:
                 self.tray.notice(AppDecision("mmt-agent.exe", "Chính sách hết hạn: đã tạm ngưng hạn chế"))
                 self._expired_notice = True
             return result
+        name = self.foreground() if observation.unlocked and observation.idle_seconds < 300 else None
+        if name != self._foreground or previous_period != self.counter.state.period:
+            self._fraction = 0
+            if name:
+                self.event('app_start', name)
+        elif name:
+            self._fraction += max(0, self.counter.state.used_seconds - previous_used)
+            if seconds := int(self._fraction):
+                self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
+                    device_id=self.policy.device_id, child_id=self.policy.child_id,
+                    type='app_stop', subject=name, duration_sec=seconds, policy_id=self.policy.policy_id))
+                self._fraction -= seconds
+        self._foreground = name
         for seconds in result.warnings:
             self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))
             self.event("quota_warning")
@@ -82,6 +101,7 @@ class EnforcementWorker:
     def scan_apps(self):
         def permitted():
             return (not self._stopped and self.tray.visible() and
+                    self.restrictions_active() and
                     self.counter.state.trusted_time < self.policy.expires_at)
         if permitted():
             self.apps.scan(self.processes(), blocked=lambda name: self.event("blocked_app", name),

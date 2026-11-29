@@ -1,8 +1,10 @@
 """Versioned server APIs; workflows and security live in services."""
 import json
+import asyncio
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from shared.contracts.commands import HeartbeatRequest, HeartbeatResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from shared.contracts.commands import HeartbeatRequest, HeartbeatResponse, CommandAcknowledgement
+from shared.contracts.ipc import ChildAppeal
 from shared.contracts.events import ActivityBatch, BatchReceipt, AuditSnapshot
 from shared.contracts.policy import Policy, SignedPolicyEnvelope
 from .. import core_models as m, core_schemas as s
@@ -162,3 +164,157 @@ def accounts(account=Depends(auth.principal), db=Depends(auth.transaction)):
     if account.role != 'admin':
         raise HTTPException(403, 'Administrator required')
     return [{'id': a.id, 'username': a.username, 'role': a.role} for a in db.query(m.Account).order_by(m.Account.id)]
+
+
+@router.post('/devices/{device_id}/commands')
+def issue_command(device_id: UUID, payload: s.NewCommand, request: Request,
+                  account=Depends(auth.parent), db=Depends(auth.transaction)):
+    from ..services import commands
+    return commands.create(db, account, service.device_query(db, account, device_id, write=True),
+                           payload.action, source_ip(request))
+
+
+@router.get('/devices/{device_id}/commands')
+def command_states(device_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
+    from ..services import commands
+    device = service.device_query(db, account, device_id)
+    commands.pending(db, device)
+    return [{'command': json.loads(row.document), 'status': row.status} for row in db.query(
+        m.PendingCommand).filter_by(device_id=device.id).order_by(m.PendingCommand.sequence)]
+
+
+@router.post('/commands/ack', status_code=204)
+def command_ack(payload: CommandAcknowledgement,
+                device=Depends(auth.agent), db=Depends(auth.transaction)):
+    from ..services import commands
+    commands.acknowledge(db, device, payload)
+
+
+@router.websocket('/commands')
+async def command_socket(socket: WebSocket):
+    from ..services import commands
+    from .. import database
+    from sqlalchemy import text
+
+    def read_pending():
+        with database.SessionLocal() as db:
+            db.execute(text('BEGIN IMMEDIATE'))
+            device = commands.authenticate(db, socket.headers.get('authorization'))
+            rows = [c.model_dump(mode='json') for c in commands.pending(db, device)]
+            db.commit()
+            return rows
+
+    try:
+        if socket.headers.get('origin') is not None:
+            await socket.close(code=1008)
+            return
+        await asyncio.to_thread(read_pending)  # authenticate before accepting
+        await socket.accept()
+        while True:
+            for command in await asyncio.to_thread(read_pending):
+                await socket.send_json(command)
+            # Retry unacknowledged commands; tokens/revocation checked each pass.
+            await asyncio.sleep(0.25)
+    except HTTPException:
+        await socket.close(code=1008)
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+@router.get('/agent/transparency/{kind}')
+def agent_transparency(kind: str, offset: int = 0, device=Depends(auth.agent), db=Depends(auth.transaction)):
+    if kind not in {'events', 'audit', 'requests'} or offset < 0:
+        raise HTTPException(422, 'Invalid transparency page')
+    if kind == 'events':
+        return [json.loads(row.canonical) for row in db.query(m.Activity).filter_by(
+            child_id=device.child_id).order_by(m.Activity.ts, m.Activity.delivery_id).offset(offset).limit(100)]
+    if kind == 'audit':
+        return [json.loads(row.document) for row in db.query(m.AuditRecord).filter_by(
+            parent_id=device.parent_id, child_id=device.child_id).order_by(m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(100)]
+    return [{'request_id': row.id, 'reason': row.reason, 'feedback': row.feedback} for row in db.query(
+        m.ChildRequest).filter_by(child_id=device.child_id).order_by(m.ChildRequest.id).offset(offset).limit(100)]
+
+
+@router.post('/agent/appeals')
+def agent_appeal(payload: ChildAppeal,
+                 device=Depends(auth.agent), db=Depends(auth.transaction)):
+    reason = payload.label + (': ' + payload.subject if payload.subject else '')
+    existing = db.get(m.ChildRequest, str(payload.request_id))
+    if existing and (existing.child_id != device.child_id or existing.reason != reason):
+        raise HTTPException(409, 'Request ID conflict')
+    if not existing:
+        db.add(m.ChildRequest(id=str(payload.request_id), child_id=device.child_id, reason=reason))
+    return {'request_id': payload.request_id, 'status': 'queued'}
+
+
+@router.get('/children/{child_id}/requests')
+def child_requests(child_id: UUID, offset: int = 0, account=Depends(auth.principal), db=Depends(auth.transaction)):
+    child = auth.owned_child(db, account, child_id)
+    if offset < 0:
+        raise HTTPException(422, 'Invalid pagination')
+    return [{'request_id': row.id, 'reason': row.reason, 'feedback': row.feedback} for row in db.query(
+        m.ChildRequest).filter_by(child_id=child.id).order_by(m.ChildRequest.id).offset(offset).limit(100)]
+
+
+@router.patch('/children/{child_id}/requests/{request_id}')
+def reply_to_child(child_id: UUID, request_id: UUID, payload: s.RequestFeedback,
+                   account=Depends(auth.parent), db=Depends(auth.transaction)):
+    child = auth.owned_child(db, account, child_id, write=True)
+    record = db.query(m.ChildRequest).filter_by(id=str(request_id), child_id=child.id).first()
+    if record is None:
+        raise HTTPException(404, 'Request not found')
+    record.feedback = payload.feedback
+    return {'request_id': record.id, 'feedback': record.feedback}
+
+
+@router.get('/agent/status')
+def agent_status(device=Depends(auth.agent), db=Depends(auth.transaction)):
+    return {'server_time': service.stamp(), 'device_id': device.id, 'child_id': device.child_id}
+
+
+@router.post('/agent/usage', status_code=204)
+def cumulative_usage(payload: list[s.UsageObservation], device=Depends(auth.agent), db=Depends(auth.transaction)):
+    from uuid import uuid5, NAMESPACE_URL
+    from zoneinfo import ZoneInfo
+    record = service.latest_policy(db, device.id)
+    if record is None or len(payload) > 31:
+        raise HTTPException(422, 'Invalid usage reconciliation')
+    policy = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
+    today = service.stamp().astimezone(ZoneInfo(policy.timezone)).date()
+    for item in payload:
+        if item.day > today:
+            raise HTTPException(422, 'Future usage day')
+        period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{device.child_id}:{item.day.isoformat()}'))
+        usage = db.get(m.HeartbeatUsage, (device.id, period))
+        if usage is None:
+            db.add(m.HeartbeatUsage(device_id=device.id, period_id=period, used_seconds=item.used_seconds))
+            db.flush()
+        else:
+            usage.used_seconds = max(usage.used_seconds, item.used_seconds)
+
+
+@router.post('/commands/{command_id}/wipe-ticket')
+def wipe_ticket(command_id: UUID, device=Depends(auth.agent), db=Depends(auth.transaction)):
+    import secrets
+    row = db.query(m.PendingCommand).filter_by(id=str(command_id), device_id=device.id).first()
+    if row is None or json.loads(row.document)['action'] != 'wipe_local_data':
+        raise HTTPException(404, 'Wipe not found')
+    ticket = secrets.token_urlsafe(32)
+    row.wipe_digest = auth.digest(ticket)
+    return {'wipe_token': ticket}
+
+
+@router.post('/commands/wipe-ack', status_code=204)
+def wipe_ack(payload: CommandAcknowledgement, request: Request, db=Depends(auth.transaction)):
+    from ..services import commands
+    import secrets
+    row = db.get(m.PendingCommand, str(payload.command_id))
+    scheme, _, token = request.headers.get('authorization', '').partition(' ')
+    if (row is None or scheme != 'Bearer' or not row.wipe_digest or
+            not secrets.compare_digest(row.wipe_digest, auth.digest(token)) or
+            row.device_id != str(payload.device_id) or json.loads(row.document)['action'] != 'wipe_local_data'):
+        raise HTTPException(401, 'Wipe acknowledgement capability required')
+    # Narrow authority works after normal device credentials are revoked. It
+    # permits only this receipt, never event upload/reporting/refresh/enrollment.
+    device = db.get(m.Device, row.device_id)
+    commands.acknowledge(db, device, payload)

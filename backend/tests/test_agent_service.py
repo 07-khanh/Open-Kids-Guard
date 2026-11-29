@@ -1,0 +1,664 @@
+"""Milestone 5 integration: real API/SQLite, TLS sockets and injected desktop."""
+import asyncio
+import base64
+import copy
+import hashlib
+import ipaddress
+import json
+import ssl
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from agent.local_cache import LocalCache, QueuePressure, SQLiteCounterStore
+from agent.loopback import CompanionBridge, Observation, create_ipc
+from agent.secure_transport import SecureTransport, PinMismatch
+from agent.service_cli import DevelopmentProtection
+from agent.service_platform import issue_session
+from agent.service_runtime import AgentService
+from agent.sync_engine import SyncEngine, CommandProcessor
+from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
+from agent.trusted_clock import TrustedClock
+from shared.contracts.events import ActivityEvent
+from shared.contracts.policy import Policy, DomainCategory, sign_policy, PolicyVerificationError
+
+# Use the isolated mounted-server fixture rather than a second mock server schema.
+from test_server_core import server, login, enroll, publish, bearer
+
+
+NOW = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+    value = LocalCache(tmp_path / 'local', DevelopmentProtection(tmp_path / 'local'))
+    yield value
+    value.close()
+
+
+def signed_policy():
+    key = Ed25519PrivateKey.generate()
+    policy = Policy(policy_id=uuid4(), parent_id=uuid4(), child_id=uuid4(), device_id=uuid4(),
+        policy_version=1, key_id='lab', issued_at=NOW, expires_at=NOW + timedelta(days=7),
+        daily_quotas={'weekday_seconds': 5400, 'weekend_seconds': 7200}, weekly_schedule='1' * 336,
+        category_rules=[{'category': c, 'action': 'allow'} for c in DomainCategory],
+        nt6_allowlist={'school_portals': ['school.example']}, safesearch=[
+            {'provider': 'google', 'query_domains': ['google.com'], 'cname': 'forcesafesearch.google.com'},
+            {'provider': 'bing', 'query_domains': ['bing.com'], 'cname': 'strict.bing.com'}])
+    return sign_policy(policy, key), key
+
+
+def setup_engine(cache, transport=None):
+    elapsed = [0.0]
+    clock = TrustedClock(cache, elapsed=lambda: elapsed[0], boot_id='test-boot')
+    clock.reconcile(NOW)
+    envelope, key = signed_policy()
+    policy = envelope.policy
+    identity = {name: str(getattr(policy, name)) for name in ('device_id', 'child_id', 'parent_id')}
+    counter = TimeEnforcer.provision(TimePolicy(5400, 7200, '1' * 336), NOW,
+        monotonic=0, observation=SessionObservation(True, 0))
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'), monotonic=lambda: elapsed[0])
+    effects = []
+    async def changed(command, status):
+        effects.append((command.action, status))
+    engine = SyncEngine(cache=cache, clock=clock, transport=transport, identity=identity,
+        keys={'lab': key.public_key()}, counter=counter, bridge=bridge,
+        on_policy=lambda _: None, on_command=changed)
+    engine.accept_policy(envelope.model_dump(mode='json'))
+    return engine, elapsed, effects, key
+
+
+def command(engine, action, sequence=1):
+    value = dict(command_id=str(uuid4()), device_id=engine.identity['device_id'],
+        child_id=engine.identity['child_id'], sequence=sequence, action=action,
+        issued_at=NOW.isoformat(), expires_at=(NOW + timedelta(minutes=5)).isoformat())
+    if action == 'add_15m':
+        value['period_id'] = str(engine.period_id())
+    if action == 'wipe_local_data':
+        value['deletion_id'] = str(uuid4())
+    return value
+
+
+def test_runtime_rejects_tampering_rollback_and_equal_version_conflict(cache):
+    engine, _, _, key = setup_engine(cache)
+    original = cache.get('policy')
+    forged = copy.deepcopy(original)
+    forged['policy']['weekly_schedule'] = '0' * 336
+    with pytest.raises(PolicyVerificationError):
+        engine.accept_policy(forged)
+    conflict = sign_policy(engine.policy.model_copy(update={'weekly_schedule': '0' * 336}), key)
+    with pytest.raises(ValueError, match='conflicting'):
+        engine.accept_policy(conflict.model_dump(mode='json'))
+    newer = sign_policy(engine.policy.model_copy(update={'policy_version': 2}), key)
+    engine.accept_policy(newer.model_dump(mode='json'))
+    with pytest.raises(PolicyVerificationError, match='rollback'):
+        engine.accept_policy(original)
+    assert cache.get('policy')['policy']['policy_version'] == 2
+
+
+def test_seven_day_expiry_survives_restart_wall_changes_and_ambiguous_reboot(cache):
+    engine, elapsed, _, _ = setup_engine(cache)
+    elapsed[0] = 7 * 86400 - 1
+    assert not engine.clock.expired(engine.policy)
+    engine.clock.save()
+    restarted = TrustedClock(cache, elapsed=lambda: elapsed[0], boot_id='test-boot')
+    assert not restarted.expired(engine.policy)
+    elapsed[0] += 1
+    assert restarted.expired(engine.policy)
+    assert engine.clock.now() == engine.policy.expires_at
+    rebooted = TrustedClock(cache, elapsed=lambda: 1, boot_id='new-boot')
+    assert rebooted.expired(engine.policy)
+
+
+def test_local_cache_encrypts_payloads_and_pressure_preserves_existing_records(cache):
+    cache.put('tokens', {'access_token': 'private-access-token'})
+    cache.enqueue('appeal', {'reason': 'private-appeal'})
+    values = b''.join(row[0] for row in cache.db.execute('SELECT value FROM state'))
+    values += b''.join(row[0] for row in cache.db.execute('SELECT value FROM outbox'))
+    assert b'private-access-token' not in values and b'private-appeal' not in values
+    cache.max_bytes = 1
+    with pytest.raises(QueuePressure):
+        cache.enqueue('activity', {'subject': 'new.exe'})
+    assert cache.get('tokens')['access_token'] == 'private-access-token'
+    assert cache.rows('appeal')[0][1]['reason'] == 'private-appeal'
+    assert cache.get('queue_pressure') is True
+
+
+def test_idempotent_commands_order_expiry_and_grant_survive_restart(cache):
+    async def exercise():
+        engine, _, effects, _ = setup_engine(cache)
+        engine.commands.visible = lambda: True
+        unlock = command(engine, 'unlock', 9)
+        await engine.commands.apply(unlock)
+        await engine.commands.apply(command(engine, 'lock_now', 8))
+        assert not cache.get('command_state')['manual_lock']
+        assert effects == [('unlock', 'applied')]
+        grant = command(engine, 'add_15m', 2)
+        first = await engine.commands.apply(grant)
+        # New processor instance simulates service restart against the same DB.
+        processor = CommandProcessor(cache, engine.clock, device_id=engine.identity['device_id'],
+            child_id=engine.identity['child_id'], period_id=engine.period_id,
+            changed=engine.commands.changed, visible=lambda: True)
+        assert await processor.apply(grant) == first
+        assert len(cache.get('command_state')['grants']) == 1
+        old = command(engine, 'lock_now', 10)
+        old['expires_at'] = (NOW - timedelta(seconds=1)).isoformat()
+        old['issued_at'] = (NOW - timedelta(minutes=1)).isoformat()
+        assert (await processor.apply(old)).status == 'expired'
+        wrong = command(engine, 'unlock', 11)
+        wrong['device_id'] = str(uuid4())
+        with pytest.raises(ValueError, match='binding'):
+            await processor.apply(wrong)
+    asyncio.run(exercise())
+
+
+def test_shared_quota_baseline_never_becomes_local_usage(cache):
+    engine, _, _, _ = setup_engine(cache)
+    engine.counter.state.used_seconds = 120
+    cache.put('quota', {'period_id': str(engine.period_id()), 'remaining_seconds': 300, 'local_baseline': 100})
+    assert engine.remaining() == 280
+    assert engine.counter.state.used_seconds == 120
+    engine.counter.state.used_seconds += 400
+    assert engine.remaining() == 0
+    # Retry/restart cannot reset the last confirmed shared remainder.
+    assert cache.get('quota')['remaining_seconds'] == 300
+
+
+def ipc_headers(bridge):
+    return {'Authorization': 'Bearer ' + bridge.session.token.get_secret_value(),
+        'X-MMT-Session-ID': str(bridge.session.session_id),
+        'X-MMT-Windows-Session-ID': str(bridge.session.windows_session_id)}
+
+
+def test_loopback_token_origin_host_peer_and_session_binding(cache):
+    engine, elapsed, _, _ = setup_engine(cache)
+    bridge = engine.bridge
+    with TestClient(create_ipc(bridge), base_url='http://127.0.0.1:8765', client=('127.0.0.1', 4567)) as client:
+        headers = ipc_headers(bridge)
+        body = dict(session_id=str(bridge.session.session_id), ts=NOW.isoformat(), icon_visible=True,
+                    unlocked=True, idle_seconds=1)
+        assert client.post('/v1/tray/heartbeat', json=body).status_code == 403
+        assert client.post('/v1/tray/heartbeat', headers=headers, json=body).status_code == 200
+        assert bridge.visible()
+        for changed in ({'Authorization': 'Bearer invalid'}, {'Origin': 'https://evil.example'},
+                        {'Host': 'evil.example'}, {'X-MMT-Windows-Session-ID': '2'},
+                        {'X-MMT-Session-ID': str(uuid4())}):
+            assert client.post('/v1/tray/heartbeat', headers={**headers, **changed}, json=body).status_code == 403
+        body['session_id'] = str(uuid4())
+        assert client.post('/v1/tray/heartbeat', headers=headers, json=body).status_code == 403
+        elapsed[0] = 7
+        assert not bridge.visible()
+        bridge.stop()
+        assert client.get('/v1/tray/remaining-time', headers=headers).status_code == 403
+    with TestClient(create_ipc(bridge), base_url='http://127.0.0.1:8765', client=('10.1.1.2', 4567)) as client:
+        assert client.get('/v1/tray/remaining-time', headers=headers).status_code == 403
+
+
+def test_explanation_ack_required_and_appeals_are_durable_without_unlock(cache):
+    from concurrent.futures import ThreadPoolExecutor
+    from agent.app_enforcer import AppDecision
+    engine, _, _, _ = setup_engine(cache)
+    bridge = engine.bridge
+    bridge.last_seen, bridge.icon_visible = 0, True
+    bridge.appeal_sink = lambda appeal: cache.enqueue('appeal', appeal.model_dump(mode='json'), appeal.request_id)
+    with TestClient(create_ipc(bridge), base_url='http://127.0.0.1:8765', client=('127.0.0.1', 1234)) as client:
+        headers = ipc_headers(bridge)
+        with ThreadPoolExecutor() as pool:
+            pending = pool.submit(bridge.notice, AppDecision('game.exe', 'Quy tắc của phụ huynh'))
+            deadline = time.monotonic() + 1
+            while not bridge.messages and time.monotonic() < deadline:
+                time.sleep(0.001)
+            message = client.get('/v1/tray/operations', headers=headers).json()
+            assert message['reason'] and message['author']
+            assert not pending.done()
+            assert client.post('/v1/tray/display-receipt', headers=headers,
+                json={'message_id': message['message_id'], 'displayed': True}).status_code == 204
+            pending.result(timeout=1)
+        appeal = dict(request_id=str(uuid4()), session_id=str(bridge.session.session_id), kind='request_more_time')
+        assert client.post('/v1/tray/appeals', headers=headers, json=appeal).status_code == 200
+        assert client.post('/v1/tray/appeals', headers=headers, json=appeal).status_code == 200
+        assert len(cache.rows('appeal')) == 1
+        assert not cache.get('command_state', {}).get('manual_lock')
+
+
+class ServerTransport:
+    def __init__(self, client):
+        self.client, self.lose_receipt, self.calls = client, False, []
+
+    async def request(self, method, path, *, token=None, json=None):
+        response = self.client.request(method, '/api/v1/' + path,
+            headers={'Authorization': 'Bearer ' + token} if token else {}, json=json)
+        response.raise_for_status()
+        self.calls.append((method, path, json))
+        if path == 'events/batch' and self.lose_receipt:
+            self.lose_receipt = False
+            raise httpx.ReadTimeout('simulated lost committed response')
+        return None if response.status_code == 204 else response.json()
+
+    async def close(self):
+        pass
+
+
+def test_offline_batch_retry_reconnect_quota_and_transparency(server, cache):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    from app.crypto import signing_key
+    from app import core_models as m
+    async def exercise():
+        engine, _, _, _ = setup_engine(cache)
+        cache.put('policy', None)
+        engine.identity = dict(parent_id=ids['parent'], child_id=ids['child'], device_id=tokens['device_id'])
+        engine.keys = {'sign-v1': signing_key().public_key()}
+        engine.clock.uncertain = True  # replace the synthetic fixture anchor
+        engine.clock.reconcile(datetime.now(timezone.utc))
+        engine.transport = ServerTransport(client)
+        engine.accept_policy(envelope)
+        policy = engine.policy
+        engine.counter = TimeEnforcer.provision(TimePolicy(5400, 7200, '1'*336), engine.clock.now(),
+            monotonic=0, observation=SessionObservation(True, 0))
+        engine.counter.state.used_seconds = 45
+        cache.put('tokens', tokens)
+        event = ActivityEvent(ts=engine.clock.now(), device_id=policy.device_id, child_id=policy.child_id,
+            type='app_stop', subject='notepad.exe', duration_sec=45, policy_id=policy.policy_id)
+        delivery_id = cache.activity(event)
+        engine.transport.lose_receipt = True
+        with pytest.raises(httpx.ReadTimeout):
+            await engine.upload()
+        assert cache.rows('activity')[0][0] == delivery_id
+        await engine.upload()
+        assert not cache.rows('activity')
+        await engine.cycle()
+        assert engine.remaining() == 5355
+        await engine.cycle()
+        with sessions() as db:
+            assert db.query(m.Activity).count() == 1
+            assert db.query(m.HeartbeatUsage).one().used_seconds == 45
+        assert engine.bridge.transparency['events'][0]['subject'] == 'notepad.exe'
+    asyncio.run(exercise())
+
+
+def test_websocket_urgent_command_and_heartbeat_share_durable_queue(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    publish(client, ids, tokens, headers)
+    from app import core_models as m
+    from app.services import core as service
+    from shared.contracts.commands import CommandAcknowledgement
+    issued = client.post(f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers,
+                         json={'action': 'lock_now'})
+    assert issued.status_code == 200
+    start = time.monotonic()
+    with client.websocket_connect('/api/v1/commands', headers=bearer(tokens)) as ws:
+        command = ws.receive_json()
+        assert command['command_id'] == issued.json()['command_id']
+        assert time.monotonic() - start < 5
+        ack = CommandAcknowledgement(command_id=command['command_id'], device_id=tokens['device_id'],
+            sequence=command['sequence'], ts=service.stamp(), status='applied')
+        assert client.post('/api/v1/commands/ack', headers=bearer(tokens), json=ack.model_dump(mode='json')).status_code == 204
+    with sessions() as db:
+        assert db.get(m.PendingCommand, command['command_id']).status == 'applied'
+    # Cross-owner parent cannot issue commands against this device.
+    foreign = login(client, 'other')
+    assert client.post(f"/api/v1/devices/{tokens['device_id']}/commands", headers=foreign,
+                       json={'action': 'unlock'}).status_code == 404
+
+
+def test_native_components_cancel_and_restore_when_tray_liveness_is_lost(cache):
+    async def exercise():
+        engine, elapsed, _, key = setup_engine(cache)
+        cache.put('counter', engine.counter.state.dump())
+        bridge = engine.bridge
+        alive = [True]
+        bridge.visible = lambda: alive[0]
+        bridge.notice = lambda _: None
+        restored = []
+        settings = SimpleNamespace(restore=lambda: restored.append(True), apply=lambda: None)
+        service = AgentService(cache=cache, clock=engine.clock, transport=ServerTransport(None),
+            identity=engine.identity, keys={'lab': key.public_key()}, bridge=bridge, processes=lambda: [],
+            dns_upstream=lambda _: None, settings=None, dns_port=0, recovery_seconds=0.01)
+        async def idle():
+            await asyncio.Future()
+        service.engine.heartbeat_loop = service.engine.websocket_loop = service.engine.outbox_loop = idle
+        task = asyncio.create_task(service.run(serve_ipc=False))
+        deadline = time.monotonic() + 2
+        while (service.dns is None or service.dns.tcp is None) and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert service.dns.tcp is not None
+        # Attach a restoration spy after starting the unprivileged ephemeral DNS
+        # listener; production SettingsTransaction is tested in DNS acceptance.
+        service.dns.settings = settings
+        alive[0] = False
+        with pytest.raises((ExceptionGroup, RuntimeError)):
+            await asyncio.wait_for(task, 3)
+        assert service.stopping and bridge.stopped and service.worker._stopped
+        assert service.dns.tcp is None and service.dns.udp is None
+        assert restored
+    asyncio.run(exercise())
+
+
+def test_real_tls_pins_checked_before_http_or_websocket_credentials(tmp_path):
+    from websockets.asyncio.server import serve
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, 'localhost')])
+    certificate = x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key()).serial_number(
+        x509.random_serial_number()).not_valid_before(datetime.now(timezone.utc)-timedelta(minutes=1)).not_valid_after(
+        datetime.now(timezone.utc)+timedelta(days=1)).add_extension(
+        x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False).sign(key, hashes.SHA256())
+    cert_path, key_path = tmp_path / 'cert.pem', tmp_path / 'key.pem'
+    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption()))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert_path, key_path)
+    spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    pin = 'sha256/' + base64.b64encode(hashlib.sha256(spki).digest()).decode()
+    bad_pin = 'sha256/' + base64.b64encode(b'x'*32).decode()
+
+    async def exercise():
+        seen = []
+        async def http(reader, writer):
+            data = await reader.read(16384)
+            seen.append(data)
+            if data:
+                writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}')
+                await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        listener = await asyncio.start_server(http, '127.0.0.1', 0, ssl=context)
+        port = listener.sockets[0].getsockname()[1]
+        good = SecureTransport(f'https://127.0.0.1:{port}', cafile=str(cert_path), pins=[pin])
+        bad = SecureTransport(f'https://127.0.0.1:{port}', cafile=str(cert_path), pins=[bad_pin])
+        try:
+            with pytest.raises(PinMismatch):
+                await bad.request('GET', 'policy', token='must-never-be-sent')
+            await good.request('GET', 'policy', token='allowed-token')
+            assert all(b'must-never-be-sent' not in data for data in seen)
+            assert any(b'allowed-token' in data for data in seen)
+        finally:
+            await good.close()
+            await bad.close()
+            listener.close()
+            await listener.wait_closed()
+        ws_seen = []
+        async def handle(socket):
+            ws_seen.append(socket.request.headers.get('Authorization'))
+            await socket.send('{"action":"lock_now"}')
+        async with serve(handle, '127.0.0.1', 0, ssl=context) as listener:
+            port = listener.sockets[0].getsockname()[1]
+            good = SecureTransport(f'https://127.0.0.1:{port}', cafile=str(cert_path), pins=[pin])
+            bad = SecureTransport(f'https://127.0.0.1:{port}', cafile=str(cert_path), pins=[bad_pin])
+            try:
+                with pytest.raises(PinMismatch):
+                    async with bad.commands('must-never-be-sent'):
+                        pass
+                async with good.commands('allowed-token') as socket:
+                    assert json.loads(await socket.recv())['action'] == 'lock_now'
+                assert ws_seen == ['Bearer allowed-token']
+            finally:
+                await good.close()
+                await bad.close()
+    asyncio.run(exercise())
+
+
+def enrolled_engine(cache, client, ids, tokens, envelope):
+    from app.crypto import signing_key
+    clock = TrustedClock(cache, elapsed=time.monotonic, boot_id='test')
+    clock.reconcile(datetime.now(timezone.utc))
+    policy = Policy.model_validate(envelope['policy'])
+    counter = TimeEnforcer.provision(TimePolicy(5400, 7200, '1' * 336), clock.now(),
+        monotonic=time.monotonic(), observation=SessionObservation(True, 0))
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'))
+    bridge.visible = lambda: True
+    async def changed(command, status):
+        pass
+    engine = SyncEngine(cache=cache, clock=clock, transport=ServerTransport(client),
+        identity=dict(parent_id=ids['parent'], child_id=ids['child'], device_id=tokens['device_id']),
+        keys={'sign-v1': signing_key().public_key()}, counter=counter, bridge=bridge,
+        on_policy=lambda _: None, on_command=changed)
+    cache.put('tokens', tokens)
+    engine.accept_policy(envelope)
+    return engine
+
+
+def test_two_device_offline_usage_reconciles_once_and_grant_is_shared(server, cache, tmp_path):
+    client, sessions, ids = server
+    headers = login(client)
+    first_tokens, _ = enroll(client, ids, headers)
+    first_policy = publish(client, ids, first_tokens, headers)
+    second_tokens, _ = enroll(client, ids, headers)
+    second_policy = publish(client, ids, second_tokens, headers)
+    other_dir = tmp_path / 'second'
+    other = LocalCache(other_dir, DevelopmentProtection(other_dir))
+    async def exercise():
+        first = enrolled_engine(cache, client, ids, first_tokens, first_policy)
+        second = enrolled_engine(other, client, ids, second_tokens, second_policy)
+        first.counter.state.used_seconds = 60
+        second.counter.state.used_seconds = 100
+        await first.cycle()
+        await second.cycle()
+        await first.cycle()
+        assert first.remaining() == second.remaining() == 5240
+        first.online = second.online = False
+        first.counter.state.used_seconds += 10
+        second.counter.state.used_seconds += 20
+        assert first.remaining() == 5230 and second.remaining() == 5220
+        await first.cycle()
+        await second.cycle()
+        await first.cycle()
+        assert first.remaining() == second.remaining() == 5210
+        issued = client.post(f"/api/v1/devices/{first_tokens['device_id']}/commands", headers=headers,
+                             json={'action': 'add_15m'}).json()
+        await first.deliver(issued)
+        await first.deliver(issued)
+        await first.cycle()
+        await second.cycle()
+        assert first.remaining() == second.remaining() == 6110
+        from app import core_models as m
+        with sessions() as db:
+            assert db.query(m.QuotaGrant).count() == 1
+            assert sum(r.used_seconds for r in db.query(m.HeartbeatUsage)) == 190
+    try:
+        asyncio.run(exercise())
+    finally:
+        other.close()
+
+
+def test_wipe_erases_child_cache_retains_dns_recovery_and_only_scoped_ack(server, cache):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    cache.put('dns_settings', {'original': 'lab-adapter'})
+    cache.enqueue('activity', {'private': 'child-record'})
+    issued = client.post(f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers,
+                         json={'action': 'wipe_local_data'}).json()
+    asyncio.run(engine.deliver(issued))
+    assert engine.wiped and cache.get('wiped')['ack']['status'] == 'applied'
+    assert cache.get('tokens') is None and cache.get('policy') is None
+    assert cache.get('counter') is None and not cache.rows('activity')
+    assert cache.get('dns_settings') == {'original': 'lab-adapter'}
+    assert 'wipe_token' not in cache.get('wiped')
+    with pytest.raises(ValueError, match='resurrection'):
+        cache.put('counter', {'used_seconds': 0})
+    with pytest.raises(ValueError, match='queued'):
+        cache.enqueue('activity', {'subject': 'late.exe'})
+    from app import core_models as m
+    with sessions() as db:
+        assert db.get(m.PendingCommand, issued['command_id']).status == 'applied'
+
+
+def test_refresh_rotates_once_without_exposing_credentials_to_ipc(server, cache, monkeypatch):
+    from app.services import core_auth as auth
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    instant = auth.now()
+    monkeypatch.setattr(auth, 'now', lambda: instant + 901)
+    assert asyncio.run(engine.request('GET', 'agent/status'))['device_id'] == tokens['device_id']
+    replacement = cache.get('tokens')
+    assert replacement['access_token'] != tokens['access_token']
+    assert replacement['refresh_token'] != tokens['refresh_token']
+    assert cache.get('refresh_pending') is False
+    engine.bridge.remaining = dict(session_id=str(engine.bridge.session.session_id), child_id=ids['child'],
+        remaining_seconds=100, source='offline_local', locked=False)
+    with TestClient(create_ipc(engine.bridge), base_url='http://127.0.0.1:8765', client=('127.0.0.1', 1234)) as ipc:
+        response = ipc.get('/v1/tray/remaining-time', headers=ipc_headers(engine.bridge))
+        assert response.status_code == 200
+        assert 'token' not in response.text and replacement['access_token'] not in response.text
+
+
+def test_no_enforcement_or_dns_before_visible_startup(cache):
+    async def exercise():
+        engine, _, _, key = setup_engine(cache)
+        cache.put('counter', engine.counter.state.dump())
+        closed = []
+        class Transport:
+            async def close(self):
+                closed.append(True)
+        service = AgentService(cache=cache, clock=engine.clock, transport=Transport(),
+            identity=engine.identity, keys={'lab': key.public_key()}, bridge=engine.bridge,
+            processes=lambda: pytest.fail('hidden collection'), dns_upstream=None,
+            dns_port=0, recovery_seconds=0)
+        with pytest.raises(RuntimeError, match='did not become visible'):
+            await service.run(serve_ipc=False)
+        assert service.worker is None and service.dns is None and closed
+    asyncio.run(exercise())
+
+
+def test_runtime_fail_open_suspends_app_time_and_dns_but_keeps_nt6(cache):
+    from agent.enforcement_worker import EnforcementWorker
+    from agent.domain_filter import DomainFilter
+    from agent.dns_proxy import DNSProxy
+    from agent.local_cache import SQLiteCounterStore
+    import dns.message
+    import dns.rrset
+    engine, elapsed, _, _ = setup_engine(cache)
+    engine.counter.state.used_seconds = 5400
+    calls, notices = [], []
+    bridge = SimpleNamespace(visible=lambda: True, notice=notices.append,
+        observe=lambda: SessionObservation(True, 0), lock=lambda: calls.append('lock'))
+    worker = EnforcementWorker(policy=engine.policy, counter=engine.counter, store=SQLiteCounterStore(cache),
+        session=bridge, processes=lambda: calls.append('scan') or [], activity_sink=cache.activity,
+        security_sink=lambda _: None, tray=bridge, restrictions_active=lambda: not engine.clock.expired(engine.policy))
+    elapsed[0] = 7 * 86400
+    worker.step(monotonic=1, wall_time=NOW + timedelta(seconds=1))
+    assert not calls and len(notices) == 1
+    domain_filter = DomainFilter(engine.policy, school_portals=['school.example'], used_seconds=lambda *args: 0)
+    assert domain_filter.decision('111.vn').exempt and domain_filter.decision('school.example').exempt
+    async def exercise():
+        async def forward(query):
+            response = dns.message.make_response(query)
+            response.answer.append(dns.rrset.from_text(query.question[0].name, 60, 'IN', 'A', '192.0.2.1'))
+            return response
+        async def sink(value):
+            pass
+        proxy = DNSProxy(domain_filter, upstream=forward, activity_sink=sink, tray=bridge,
+            trusted_now=engine.clock.now, fault_sink=sink, port=0,
+            restrictions_active=lambda: not engine.clock.expired(engine.policy))
+        result = await proxy.resolve(dns.message.make_query('111.vn', 'A'))
+        assert result.answer and result.rcode() == 0
+    asyncio.run(exercise())
+
+
+def test_foreground_intervals_use_exact_f3_and_never_change_overall_counter(tmp_path):
+    from test_agent_enforcement import worker, MONDAY
+    instance, events, _, _, _ = worker(tmp_path, quota=180)
+    instance.foreground = lambda: 'notepad.exe'
+    for second in range(1, 5):
+        instance.step(monotonic=second, wall_time=MONDAY + timedelta(seconds=second), scan_apps=False)
+    attributed = [e for e in events if e.type == 'app_stop']
+    assert sum(e.duration_sec for e in attributed) == 3
+    assert instance.counter.state.used_seconds == 4
+    assert events[0].type == 'app_start'
+    assert all(set(e.model_dump()) == {'ts','device_id','child_id','type','subject','duration_sec','policy_id'} for e in events)
+
+
+def test_urgent_commands_and_shared_grant_are_not_blocked_by_outbox(cache):
+    async def exercise():
+        from shared.contracts.commands import HeartbeatResponse, QuotaSnapshot
+        started, release = asyncio.Event(), asyncio.Event()
+        engine, _, effects, _ = setup_engine(cache)
+        engine.commands.visible = lambda: True
+        cache.put('tokens', {'access_token': 'test-access', 'refresh_token': 'test-refresh'})
+        event = ActivityEvent(ts=NOW, device_id=engine.identity['device_id'], child_id=engine.identity['child_id'],
+            type='app_stop', subject='notepad.exe', duration_sec=1, policy_id=engine.policy.policy_id)
+        cache.activity(event)
+        class Transport:
+            async def request(self, method, path, *, token=None, json=None):
+                if path == 'events/batch':
+                    started.set()
+                    await release.wait()
+                    return {'batch_id': json['batch_id'], 'receipts': [dict(
+                        idempotency_key=e['idempotency_key'], status='accepted') for e in json['events']]}
+                if path == 'heartbeat':
+                    return HeartbeatResponse(device_id=engine.identity['device_id'], child_id=engine.identity['child_id'],
+                        server_time=NOW, latest_policy_version=1, quota=QuotaSnapshot(period_id=engine.period_id(),
+                            day=NOW.date(), limit_seconds=6300, used_seconds=0, remaining_seconds=6300)).model_dump(mode='json')
+                return None
+        engine.transport = Transport()
+        uploading = asyncio.create_task(engine.upload())
+        await asyncio.wait_for(started.wait(), 1)
+        try:
+            assert (await asyncio.wait_for(engine.deliver(command(engine, 'lock_now')), 1)).status == 'applied'
+            assert effects == [('lock_now', 'applied')]
+            assert not release.is_set()
+            assert (await asyncio.wait_for(engine.deliver(command(engine, 'add_15m', 2)), 1)).status == 'applied'
+            assert engine.remaining() == 6300
+        finally:
+            release.set()
+            await uploading
+    asyncio.run(exercise())
+
+
+def test_appeal_feedback_is_owned_encrypted_and_child_reads_same_record(server):
+    from app import core_models as m
+    from sqlalchemy import text
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    appeal = dict(request_id=str(uuid4()), session_id=str(uuid4()), kind='appeal_block',
+                  target_type='domain', subject='school.example')
+    assert client.post('/api/v1/agent/appeals', headers=bearer(tokens), json=appeal).status_code == 200
+    path = f"/api/v1/children/{ids['child']}/requests/{appeal['request_id']}"
+    feedback = 'Mẹ đã nhận yêu cầu, mình cùng kiểm tra nhé.'
+    assert client.patch(path, headers=headers, json={'feedback': feedback}).status_code == 200
+    rows = client.get(f"/api/v1/children/{ids['child']}/requests").json()
+    assert client.get('/api/v1/agent/transparency/requests', headers=bearer(tokens)).json() == rows
+    with sessions() as db:
+        raw = db.execute(text('SELECT feedback FROM v1_requests')).scalar()
+        assert feedback not in raw
+    foreign = login(client, 'other')
+    assert client.patch(path, headers=foreign, json={'feedback': 'forged'}).status_code == 404
+
+
+def test_wipe_receipt_capability_is_atomic_before_stopping_components(cache):
+    async def exercise():
+        engine, _, _, _ = setup_engine(cache)
+        cache.put('tokens', {'access_token': 'old-device-secret'})
+        observed = []
+        async def stopped(command, status):
+            # Simulate the lifecycle callback just before an abrupt process stop.
+            observed.append(cache.get('wiped'))
+            assert cache.get('tokens') is None
+        engine.commands.changed = stopped
+        ack = await engine.commands.apply(command(engine, 'wipe_local_data'), wipe_token='narrow-receipt-only')
+        assert ack.status == 'applied'
+        assert observed[0]['wipe_token'] == 'narrow-receipt-only'
+        assert cache.get('wiped')['ack']['command_id'] == str(ack.command_id)
+    asyncio.run(exercise())

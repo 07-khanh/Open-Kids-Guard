@@ -1,0 +1,174 @@
+"""OGK-Agent lifecycle. Only verified policies reach the composed enforcers."""
+import asyncio
+import time
+from datetime import datetime, timezone
+
+from agent.app_enforcer import AppDecision
+from agent.dns_proxy import DNSProxy, Upstream
+from agent.domain_filter import DomainFilter
+from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
+from agent.local_cache import SQLiteCounterStore
+from agent.loopback import create_ipc
+from agent.sync_engine import SyncEngine
+from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
+from shared.contracts.ipc import RemainingTime
+from shared.contracts.policy import SignedPolicyEnvelope
+
+
+class AgentService:
+    def __init__(self, *, cache, clock, transport, identity, keys, bridge,
+                 processes, dns_upstream, settings=None, dns_port=53, session_check=lambda: True,
+                 recovery_seconds=15):
+        self.cache, self.clock, self.transport = cache, clock, transport
+        self.bridge, self.processes, self.settings = bridge, processes, settings
+        self.dns_upstream, self.dns_port, self.session_check = dns_upstream, dns_port, session_check
+        self.recovery_seconds = recovery_seconds
+        self.stop_event, self.policy_changed = asyncio.Event(), asyncio.Event()
+        self.stopping = False
+        self.desktop_operation = asyncio.Lock()
+        self.worker = self.dns = None
+        self.store = SQLiteCounterStore(cache)
+        saved = cache.get('policy')
+        if saved is None:
+            raise ValueError('provision a signed initial policy and trusted time before service start')
+        policy = SignedPolicyEnvelope.model_validate(saved).policy
+        time_policy = TimePolicy(policy.daily_quotas.weekday_seconds, policy.daily_quotas.weekend_seconds,
+                                 policy.weekly_schedule, policy.timezone)
+        state = self.store.load()  # Missing state must not mint fresh quota.
+        self.counter = TimeEnforcer(time_policy, state, monotonic=time.monotonic(),
+                                    observation=SessionObservation(False, 300))
+        self.engine = SyncEngine(cache=cache, clock=clock, transport=transport, identity=identity,
+            keys=keys, counter=self.counter, bridge=bridge, on_policy=self.on_policy, on_command=self.on_command)
+        self.engine.accept_policy(saved, cached=True)
+        self.counter.remaining_override = self.engine.remaining
+        self.bridge.appeal_sink = lambda appeal: cache.enqueue('appeal', appeal.model_dump(mode='json'), appeal.request_id)
+        for kind in self.bridge.transparency:
+            self.bridge.transparency[kind] = cache.get('transparency:' + kind, [])
+        self.ipc_app = create_ipc(bridge)
+
+    def active(self):
+        return not self.stopping and not self.cache.get('wiped') and not self.clock.expired(self.engine.policy)
+
+    def on_policy(self, policy):
+        self.bridge.policy_id, self.bridge.timezone = policy.policy_id, policy.timezone
+        self.policy_changed.set()
+
+    async def on_command(self, command, status):
+        if status != 'applied':
+            return
+        if command.action == 'wipe_local_data':
+            self.stopping = True
+            self.bridge.stop()
+        elif command.action == 'lock_now' and self.active():
+            await self.manual_lock()
+
+    async def manual_lock(self):
+        async with self.desktop_operation:
+            if self.active() and self.bridge.visible() and self.bridge.observe().unlocked:
+                await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe', 'Phụ huynh yêu cầu nghỉ ngay'))
+                await asyncio.to_thread(self.bridge.lock)
+
+    async def fault(self, code):
+        self.cache.enqueue('security', {'type': code})
+
+    async def activity(self, event):
+        self.cache.activity(event)
+
+    async def components(self):
+        """Restart enforcers on verified policy change; stop old hash scans first."""
+        while not self.stopping:
+            self.policy_changed.clear()
+            policy = self.engine.policy
+            self.counter.policy = TimePolicy(policy.daily_quotas.weekday_seconds,
+                policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
+            self.worker = EnforcementWorker(policy=policy, counter=self.counter, store=self.store,
+                session=self.bridge, processes=self.processes, activity_sink=self.cache.activity,
+                security_sink=lambda value: self.cache.enqueue('security', value.model_dump(mode='json')),
+                tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app)
+            domain_filter = DomainFilter(policy, school_portals=policy.nt6_allowlist.school_portals,
+                                        used_seconds=lambda category, domain: 0)
+            self.dns = DNSProxy(domain_filter, upstream=self.dns_upstream,
+                activity_sink=self.activity, tray=self.bridge, trusted_now=self.clock.now,
+                fault_sink=self.fault, settings=self.settings, port=self.dns_port,
+                restrictions_active=self.active, visibility_recovery_seconds=self.recovery_seconds)
+            # TaskGroup propagates any collection, DNS or visibility failure;
+            # finally waits for listener closure and resolver restoration.
+            async with asyncio.TaskGroup() as group:
+                enforcement = group.create_task(self.worker.run())
+                dns_task = group.create_task(self.dns.run())
+                await self.policy_changed.wait()
+                enforcement.cancel()
+                dns_task.cancel()
+
+    async def supervise(self):
+        missing_since = None
+        while not self.stopping:
+            now = time.monotonic()
+            if not await asyncio.to_thread(self.session_check):
+                raise VisibilityUnavailable('interactive session changed; rotate credentials on restart')
+            if not self.bridge.visible():
+                missing_since = missing_since if missing_since is not None else now
+                if now - missing_since >= self.recovery_seconds:
+                    raise VisibilityUnavailable('companion heartbeat missing for fifteen seconds')
+            else:
+                missing_since = None
+            expired = self.clock.expired(self.engine.policy)
+            self.bridge.remaining = RemainingTime(session_id=self.bridge.session.session_id,
+                child_id=self.engine.identity['child_id'], remaining_seconds=int(self.engine.remaining()),
+                source='expired_fail_open' if expired else 'online_shared' if self.engine.online else 'offline_local',
+                locked=not expired and self.cache.get('command_state', {}).get('manual_lock', False))
+            if self.bridge.visible() and self.active() and self.cache.get('command_state', {}).get('manual_lock'):
+                if self.bridge.observe().unlocked:
+                    await self.manual_lock()
+            self.clock.save()
+            await asyncio.sleep(0.5)
+
+    async def run(self, *, serve_ipc=True):
+        import uvicorn
+        server = uvicorn.Server(uvicorn.Config(self.ipc_app, host='127.0.0.1', port=8765,
+            access_log=False, proxy_headers=False, log_level='warning')) if serve_ipc else None
+        tasks = []
+        try:
+            if self.settings:
+                await asyncio.to_thread(self.settings.restore)
+            if server:
+                tasks.append(asyncio.create_task(server.serve()))
+            # Pre-login/startup never enables enforcers before a genuine icon
+            # heartbeat. The same bounded recovery applies at startup and later.
+            deadline = time.monotonic() + self.recovery_seconds
+            while not self.bridge.visible():
+                if time.monotonic() >= deadline or self.stop_event.is_set():
+                    raise VisibilityUnavailable('companion did not become visible')
+                if tasks and tasks[0].done():
+                    await tasks[0]
+                    raise RuntimeError('IPC listener stopped')
+                await asyncio.sleep(0.1)
+            await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe', 'OGK-Agent đã khởi động. Em có thể xem hoạt động và quy tắc.'))
+            tasks.extend(asyncio.create_task(coro) for coro in (
+                self.components(), self.supervise(), self.engine.heartbeat_loop(),
+                self.engine.outbox_loop(), self.engine.websocket_loop()))
+            stop = asyncio.create_task(self.stop_event.wait())
+            tasks.append(stop)
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                try:
+                    await task
+                except Exception:
+                    if not self.engine.wiped:
+                        raise
+        finally:
+            self.stopping = True
+            if self.worker:
+                self.worker._stopped = True
+            self.bridge.stop()
+            if server:
+                server.should_exit = True
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if self.settings:
+                await asyncio.to_thread(self.settings.restore)
+            if not self.cache.get('wiped'):
+                self.store.save(self.counter.state)
+                self.clock.save()
+            await self.transport.close()

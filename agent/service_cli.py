@@ -1,0 +1,158 @@
+"""Source runner and parent-controlled provisioning for OGK-Agent."""
+import argparse
+import asyncio
+import base64
+import json
+import os
+import signal
+import time
+from datetime import datetime
+from pathlib import Path
+from uuid import UUID
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from agent.dns_proxy import Upstream
+from agent.dns_settings import SettingsTransaction, WindowsDNSDriver
+from agent.local_cache import LocalCache, SQLiteJournal
+from agent.loopback import CompanionBridge
+from agent.platform_adapters import WindowsProtectedFiles, WindowsProcesses
+from agent.secure_transport import SecureTransport
+from agent.service_platform import (active_session, boot_clock, data_directory,
+    issue_session, WindowsHandoff, launch_companion)
+from agent.service_runtime import AgentService
+from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
+from agent.trusted_clock import TrustedClock
+from shared.contracts.policy import SignedPolicyEnvelope, verify_policy
+
+
+class DevelopmentProtection:
+    """Explicit env-provided wrapping key for diagnostics, never a DPAPI fallback."""
+    def __init__(self, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o700)
+        self.cipher = AESGCM(base64.b64decode(os.environ['OGK_DEVELOPMENT_KEY'], validate=True))
+
+    def protect(self, value):
+        nonce = os.urandom(12)
+        return nonce + self.cipher.encrypt(nonce, value, b'ogk-development-key')
+
+    def unprotect(self, value):
+        return self.cipher.decrypt(value[:12], value[12:], b'ogk-development-key')
+
+
+def provision(cache, clock, config, keys, path):
+    if cache.get('policy') or cache.get('wiped'):
+        raise RuntimeError('already provisioned; no implicit reset or re-enrollment')
+    value = json.loads(path.read_text(encoding='utf-8'))
+    envelope = SignedPolicyEnvelope.model_validate(value['policy'])
+    instant = datetime.fromisoformat(value['trusted_time'].replace('Z', '+00:00'))
+    identity = config['identity']
+    policy = verify_policy(envelope, keys, now=instant,
+        expected_parent_id=UUID(identity['parent_id']), expected_child_id=UUID(identity['child_id']),
+        expected_device_id=UUID(identity['device_id']), minimum_version=0)
+    tokens = value['tokens']
+    if any(str(tokens[k]) != identity[k] for k in ('device_id', 'child_id')):
+        raise ValueError('token enrollment binding mismatch')
+    if not all(isinstance(tokens.get(k), str) and len(tokens[k]) >= 32 for k in ('access_token', 'refresh_token')):
+        raise ValueError('device credentials required')
+    counter = TimeEnforcer.provision(TimePolicy(policy.daily_quotas.weekday_seconds,
+        policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone),
+        instant, monotonic=time.monotonic(), observation=SessionObservation(False, 300))
+    cache.put_many({'tokens': tokens, 'policy': envelope.model_dump(mode='json'), 'counter': counter.state.dump()})
+    clock.reconcile(instant)
+
+
+async def run(config_path, *, directory=None, diagnostic=False, service_mode=False):
+    directory = Path(directory) if directory else data_directory()
+    if os.name != 'nt' and not diagnostic:
+        raise OSError('native enforcement requires Windows; use --diagnostic elsewhere')
+    config = json.loads(Path(config_path).read_text(encoding='utf-8'))
+    keys = {name: Ed25519PublicKey.from_public_bytes(base64.b64decode(value, validate=True))
+            for name, value in config['signing_keys'].items()}
+    protection = DevelopmentProtection(directory) if diagnostic else WindowsProtectedFiles(directory)
+    cache = LocalCache(directory, protection)
+    elapsed, boot_id = boot_clock()
+    clock = TrustedClock(cache, elapsed=elapsed, boot_id=boot_id)
+    transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
+    handoff = process = bridge = None
+    try:
+        if cache.get('wiped'):
+            if os.name == 'nt' and cache.get('dns_settings') is not None:
+                await asyncio.to_thread(SettingsTransaction(WindowsDNSDriver(config['interface_indexes']),
+                                        SQLiteJournal(cache)).restore)
+            tombstone = cache.get('wiped')
+            if tombstone.get('wipe_token'):
+                await transport.request('POST', 'commands/wipe-ack', token=tombstone['wipe_token'], json=tombstone['ack'])
+                tombstone.pop('wipe_token')
+                cache.put('wiped', tombstone)
+            return
+        if not cache.get('policy'):
+            # SCM provisioning runs as SYSTEM, binding DPAPI to the service
+            # account rather than to the installing administrator.
+            provision(cache, clock, config, keys, Path(config['provision_file']))
+        if diagnostic:
+            session = issue_session(1, 'S-1-5-21-1')
+            path = directory / 'diagnostic-session.json'
+            path.write_text(json.dumps({**session.model_dump(mode='json'), 'token': session.token.get_secret_value()}))
+            path.chmod(0o600)
+            print(f'Diagnostic companion: python -m agent.child_tray --diagnostic --handoff {path}')
+            check, processes, settings = lambda: True, lambda: [], None
+        else:
+            while True:
+                try:
+                    session_id, sid = await asyncio.to_thread(active_session)
+                    break
+                except RuntimeError:
+                    await asyncio.sleep(1)  # pre-login: no observation/enforcement
+            session = issue_session(session_id, sid)
+            handoff = WindowsHandoff(directory.parent / 'OGK-Agent-IPC' / str(session_id), session)
+            process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
+                working_directory=Path(__file__).resolve().parents[1], python_executable=config['python_executable'])
+            check = lambda: active_session() == (session_id, sid)
+            processes = WindowsProcesses(session_id)
+            settings = SettingsTransaction(WindowsDNSDriver(config['interface_indexes']), SQLiteJournal(cache))
+        bridge = CompanionBridge(session)
+        if handoff:
+            bridge.on_pickup = handoff.pickup
+        service = AgentService(cache=cache, clock=clock, transport=transport, identity=config['identity'], keys=keys,
+            bridge=bridge, processes=processes, dns_upstream=Upstream(config['dns_upstream']),
+            settings=settings, dns_port=0 if diagnostic else 53, session_check=check)
+        if not service_mode:
+            loop = asyncio.get_running_loop()
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.add_signal_handler(signum, service.stop_event.set)
+                except NotImplementedError:
+                    pass
+        await service.run()
+    finally:
+        if bridge:
+            bridge.stop()
+        if handoff:
+            handoff.close()
+        if process:
+            process.Close()
+        if diagnostic:
+            (directory / 'diagnostic-session.json').unlink(missing_ok=True)
+        await transport.close()
+        cache.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Visible OGK-Agent service runner')
+    parser.add_argument('--config', type=Path, required=True)
+    parser.add_argument('--data-dir', type=Path)
+    parser.add_argument('--diagnostic', action='store_true', help='No native lock/process enforcement; visible companion required')
+    args = parser.parse_args()
+    if os.name != 'nt':
+        os.umask(0o077)
+    try:
+        asyncio.run(run(args.config, directory=args.data_dir, diagnostic=args.diagnostic))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()

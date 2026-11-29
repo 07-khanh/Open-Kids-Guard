@@ -85,6 +85,7 @@ class TimeEnforcer:
         self._wall = None
         self._rollback = False
         self._reboot_reported = state.rollover_trusted
+        self.remaining_override = None
 
     @classmethod
     def provision(cls, policy, trusted_time, *, monotonic, observation):
@@ -152,6 +153,8 @@ class TimeEnforcer:
         quota_day = datetime.fromisoformat(self.state.period).weekday()
         quota = self.policy.weekend_seconds if quota_day >= 5 else self.policy.weekday_seconds
         remaining = max(0, quota - self.state.used_seconds)
+        if self.remaining_override is not None:
+            remaining = max(0, self.remaining_override())
         warnings = tuple(t for t in (600, 300, 60) if 0 < remaining <= t <= quota and t not in self.state.warned)
         self.state.warned.update(warnings)
         slot = local.weekday() * 48 + local.hour * 2 + local.minute // 30

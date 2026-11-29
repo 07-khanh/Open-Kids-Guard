@@ -9,3 +9,6 @@ tzdata>=2025.2
 cryptography>=50.0.2
 dnspython==2.8.0
 publicsuffix2==2.20191221
+httpx==0.28.1
+httpcore==1.0.9
+pywin32>=308; sys_platform == 'win32'

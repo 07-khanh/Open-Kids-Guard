@@ -63,7 +63,8 @@ class Upstream:
 class DNSProxy:
     def __init__(self, domain_filter, *, upstream, activity_sink, tray, trusted_now,
                  fault_sink, settings=None, port=53, timeout=5, cache_size=2048,
-                 monotonic=time.monotonic, max_inflight=100):
+                 monotonic=time.monotonic, max_inflight=100, restrictions_active=lambda: True,
+                 visibility_recovery_seconds=0):
         self.filter, self.upstream = domain_filter, upstream
         self.activity_sink, self.tray = activity_sink, tray
         self.trusted_now, self.fault_sink = trusted_now, fault_sink
@@ -76,6 +77,8 @@ class DNSProxy:
         self.failed = asyncio.Event()
         self._closing = False
         self._expiry_notified = False
+        self.restrictions_active = restrictions_active
+        self.visibility_recovery_seconds = visibility_recovery_seconds
 
     def expire_cache(self):
         now = self.monotonic()
@@ -151,10 +154,14 @@ class DNSProxy:
             response.set_rcode(dns.rcode.REFUSED)
             return response
         if not await asyncio.to_thread(self.tray.visible):
+            if self.visibility_recovery_seconds:
+                # Suspend filtering AND collection while the host restores
+                # resolver settings and attempts bounded Explorer recovery.
+                return await self.forward(query)
             self.failed.set()
             raise RuntimeError("visible companion required")
         # The trusted clock comes from the time-enforcement host, not wall time.
-        active = self.trusted_now() < self.filter.policy.expires_at
+        active = self.restrictions_active() and self.trusted_now() < self.filter.policy.expires_at
         if active:
             self._expiry_notified = False
             await self.emit("domain_query", name)
@@ -299,7 +306,16 @@ class DNSProxy:
                     await asyncio.wait_for(self.failed.wait(), timeout=1)
                 except TimeoutError:
                     if not await asyncio.to_thread(self.tray.visible):
-                        self.failed.set()
+                        if self.visibility_recovery_seconds:
+                            await self.close()
+                            deadline = self.monotonic() + self.visibility_recovery_seconds
+                            while not await asyncio.to_thread(self.tray.visible):
+                                if self.monotonic() >= deadline:
+                                    raise RuntimeError('companion recovery deadline exceeded')
+                                await asyncio.sleep(0.25)
+                            await self.start()
+                        else:
+                            self.failed.set()
                     self.expire_cache()
             raise RuntimeError("DNS listener or visible output failed")
         except asyncio.CancelledError:

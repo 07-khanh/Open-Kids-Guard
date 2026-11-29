@@ -1,5 +1,11 @@
 # MMT Project
 
+> **OGK-Agent service integration:** the current agent entry point uses the
+> provisioned HTTPS service/tray architecture. See [agent/SERVICE.md](./agent/SERVICE.md)
+> for setup, diagnostics, scope and Windows acceptance gates. The older interactive
+> agent launcher/pairing instructions below describe the legacy application and
+> do not install or launch the new service.
+
 MMT giúp phụ huynh quản lý thời gian sử dụng máy tính của trẻ trên Windows và Linux. Mỗi hồ sơ trẻ ghép với một máy. Phụ huynh đặt giới hạn và duyệt yêu cầu trên dashboard web, còn Agent trên máy con áp dụng các quy tắc.
 
 ## Chức năng
