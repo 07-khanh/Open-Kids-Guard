@@ -295,6 +295,28 @@ def test_worker_refuses_hidden_companion_and_persistence_failure(tmp_path):
     assert not locks and not events
 
 
+def test_visibility_recovery_stops_after_fifteen_seconds_without_collecting(tmp_path, monkeypatch):
+    import asyncio
+    from agent import enforcement_worker
+
+    instance, events, security, _, locks = worker(tmp_path)
+    now = [0]
+    recoveries = []
+    instance.tray.visible = lambda: False
+    instance.tray.recover = lambda: recoveries.append(now[0])
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(enforcement_worker, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(enforcement_worker, "asyncio", SimpleNamespace(to_thread=asyncio.to_thread, sleep=sleep))
+    with pytest.raises(VisibilityUnavailable, match="fifteen seconds"):
+        asyncio.run(instance._time_loop())
+    assert recoveries == list(range(15))
+    assert not events and not security and not locks
+    assert instance.counter.state.used_seconds == 0
+
+
 def test_expired_policy_suspends_restrictions_with_notice(tmp_path):
     instance, events, _, notices, locks = worker(tmp_path, quota=0)
     instance.policy.expires_at = MONDAY

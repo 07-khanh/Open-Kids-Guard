@@ -1,6 +1,14 @@
 import platform
 import os
 import psutil
+from urllib.parse import urlsplit
+
+if __package__ in (None, ""):  # Historical source cleanup launcher.
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agent.domain_filter import hostname, matches, PERMANENT_SAFE
 
 # Cấu hình IP chuyển hướng cho cả IPv4 và IPv6
 REDIRECT_IP_V4 = "127.0.0.1"
@@ -17,31 +25,36 @@ HOSTS_PATH = os.environ.get("MMT_HOSTS_PATH") or (
     r"C:\Windows\System32\drivers\etc\hosts" if platform.system() == "Windows" else "/etc/hosts"
 )
 
+# Preserve the legacy installation school destination. Real school/rescue
+# destinations must come from parent-controlled provisioning, never allow rules.
+NT6_DOMAINS = PERMANENT_SAFE | frozenset({"schoolportal.edu.vn"})
+
+
 def extract_domain(target: str) -> str:
-    """Trích xuất tên miền sạch từ chuỗi URL bất kỳ."""
-    if not target:
+    """Normalize URL hostnames; reject invalid names and hosts-file injection."""
+    if not isinstance(target, str) or not target or any(c.isspace() for c in target):
         return ""
-    t = target.split("[")[0].strip().lower()
-    if "://" in t:
-        t = t.split("://")[1]
-    t = t.split("/")[0].split("?")[0].split(":")[0]
-    if t.startswith("www."):
-        t = t[4:]
-    return t
+    try:
+        parsed = urlsplit(target if "://" in target else "//" + target)
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        return hostname(parsed.hostname or "").removeprefix("www.")
+    except (ValueError, UnicodeError):
+        return ""
 
-def enforce_block_policy(target_name: str, reason: str, author: str):
-    """
-    Thực thi NT4 & NT6: Kiểm tra whitelist và hiển thị thông báo an toàn.
-    """
-    whitelist = ["111.vn", "schoolportal.edu.vn", "emergency", "khanacademy.org", "wikipedia.org", "duolingo.com"]
-    if any(item in target_name.lower() for item in whitelist):
+
+def emergency_exempt(target: str, *, school_portals=(), emergency_domains=()) -> bool:
+    domain = extract_domain(target)
+    safe = NT6_DOMAINS | frozenset(hostname(d) for d in (*school_portals, *emergency_domains))
+    return bool(domain) and any(matches(domain, destination) for destination in safe)
+
+
+def enforce_block_policy(target_name: str, reason: str, author: str, *,
+                         school_portals=(), emergency_domains=()):
+    """Immutable NT6 exemptions precede all ordinary rules."""
+    if emergency_exempt(target_name, school_portals=school_portals, emergency_domains=emergency_domains):
         return True
-
-    print("\n" + "="*50)
-    print(f"[THÔNG BÁO TỪ HỆ THỐNG AN TOÀN - NT4]")
-    print(f"• Mục bị chặn: {target_name}")
-    print(f"• Lý do: {reason}")
-    print("="*50 + "\n")
+    print(f"[NT4] {target_name}: {reason} — {author}")
     return False
 
 PROTECTED_PROCESSES = {
@@ -104,7 +117,7 @@ def kill_blocked_process(process_target: str):
     return killed
 
 
-def block_websites(website_list: list):
+def block_websites(website_list: list, *, school_portals=(), emergency_domains=()):
     """
     Thêm các trang web bị cấm vào file hosts để chặn truy cập (bao gồm IPv4 và IPv6).
     Tự động đánh dấu tag # MMT_BLOCK để dọn dẹp sạch khi tắt app.
@@ -113,7 +126,7 @@ def block_websites(website_list: list):
     clean_domains = set()
     for website in website_list:
         domain = extract_domain(website)
-        if domain:
+        if domain and not emergency_exempt(domain, school_portals=school_portals, emergency_domains=emergency_domains):
             clean_domains.add(domain)
             MANAGED_DOMAINS.add(domain)
 
@@ -123,12 +136,13 @@ def block_websites(website_list: list):
     try:
         if not os.path.exists(HOSTS_PATH):
             return
-        with open(HOSTS_PATH, "r", encoding="utf-8", errors="ignore") as file:
+        with open(HOSTS_PATH, "r", encoding="utf-8", errors="surrogateescape", newline="") as file:
             content = file.read()
             
         entries_to_add = []
         for domain in clean_domains:
-            if f" {domain}" not in content:
+            if domain not in {host for line in content.splitlines()
+                              for host in line.partition("#")[0].lower().split()[1:]}:
                 entries_to_add.append(f"{REDIRECT_IP_V4} {domain} {MMT_TAG}")
                 entries_to_add.append(f"{REDIRECT_IP_V4} www.{domain} {MMT_TAG}")
                 entries_to_add.append(f"{REDIRECT_IP_V6} {domain} {MMT_TAG}")
@@ -142,6 +156,14 @@ def block_websites(website_list: list):
         print(f"⚠️ [HOSTS] Không đủ quyền chỉnh sửa file {HOSTS_PATH}. Cần quyền Root/Sudo để ghi hosts trực tiếp.")
     except Exception as e:
         print(f"⚠️ [HOSTS] Không thể cập nhật file hosts: {e}")
+
+def owned_hosts_line(line: str) -> bool:
+    """Only an exact trailing ownership tag on a loopback mapping is ours."""
+    mapping, separator, comment = line.partition("#")
+    parts = mapping.split()
+    return (bool(separator) and "# " + comment.strip() == MMT_TAG
+            and len(parts) >= 2 and parts[0] in {REDIRECT_IP_V4, REDIRECT_IP_V6})
+
 
 def unblock_websites(website_list: list):
     """
@@ -160,7 +182,7 @@ def unblock_websites(website_list: list):
     try:
         if not os.path.exists(HOSTS_PATH):
             return
-        with open(HOSTS_PATH, "r", encoding="utf-8", errors="ignore") as file:
+        with open(HOSTS_PATH, "r", encoding="utf-8", errors="surrogateescape", newline="") as file:
             lines = file.readlines()
             
         modified = False
@@ -168,13 +190,13 @@ def unblock_websites(website_list: list):
         for line in lines:
             hosts, _, comment = line.partition("#")
             parts = hosts.lower().split()
-            if f"#{comment}".strip() == MMT_TAG and any(d in parts[1:] for d in clean_domains):
+            if owned_hosts_line(line) and any(d in parts[1:] for d in clean_domains):
                 modified = True
                 continue
             new_lines.append(line)
 
         if modified:
-            with open(HOSTS_PATH, "w", encoding="utf-8") as file:
+            with open(HOSTS_PATH, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
                 file.writelines(new_lines)
             print(f"✅ [HOSTS] Đã gỡ chặn file hosts cho: {', '.join(clean_domains)}")
     except PermissionError:
@@ -184,47 +206,25 @@ def unblock_websites(website_list: list):
 
 def unblock_all_websites() -> bool:
     """
-    Xóa toàn bộ các quy tắc chặn của MMT khỏi file hosts khi tắt ứng dụng trên máy con.
-    Đảm bảo trả lại trạng thái mạng nguyên bản, không chặn bất kỳ trang nào.
+    Remove only explicitly owned loopback mappings; preserve all other bytes.
     """
     global MANAGED_DOMAINS
     try:
         if not os.path.exists(HOSTS_PATH):
             return False
-        with open(HOSTS_PATH, "r", encoding="utf-8", errors="ignore") as file:
+        with open(HOSTS_PATH, "r", encoding="utf-8", errors="surrogateescape", newline="") as file:
             lines = file.readlines()
 
         modified = False
         new_lines = []
-        system_hosts = {"localhost", "broadcasthost", "ip6-localhost", "ip6-loopback", "local"}
-
         for line in lines:
-            line_str = line.strip()
-
-            # 1. Bỏ qua thẻ MMT_TAG hoặc chú thích MMT
-            if MMT_TAG in line or "MMT PARENTAL CONTROL" in line or "END MMT BLOCK" in line:
+            if owned_hosts_line(line):
                 modified = True
-                continue
-
-            # 2. Xóa các dòng trỏ về 127.0.0.1 / ::1 / 0.0.0.0 đối với các tên miền do MMT quản lý
-            parts = [p.lower() for p in line_str.split()]
-            if len(parts) >= 2 and parts[0] in (REDIRECT_IP_V4, REDIRECT_IP_V6, "127.0.0.1", "::1", "0.0.0.0"):
-                target_host = parts[1]
-                clean_target = extract_domain(target_host)
-                if clean_target not in system_hosts:
-                    if any(clean_target == d or clean_target.endswith("." + d) for d in MANAGED_DOMAINS):
-                        modified = True
-                        continue
-
-            new_lines.append(line)
+            else:
+                new_lines.append(line)
 
         if modified:
-            # Dọn bớt khoảng trắng liên tiếp ở cuối
-            while new_lines and not new_lines[-1].strip():
-                new_lines.pop()
-            new_lines.append("\n")
-
-            with open(HOSTS_PATH, "w", encoding="utf-8") as file:
+            with open(HOSTS_PATH, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
                 file.writelines(new_lines)
             print("✅ [HOSTS] Đã xóa sạch toàn bộ danh sách chặn trong file hosts khi tắt app!")
             return True
