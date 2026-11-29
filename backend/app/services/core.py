@@ -1,0 +1,156 @@
+"""Server protocol workflows. No imports from routers or the app entry point."""
+import json
+import secrets
+from datetime import datetime, timezone
+from uuid import uuid4
+from fastapi import HTTPException
+from shared.contracts.events import AuditLog, AuditSnapshot
+from shared.contracts.identity import Principal
+from shared.contracts.policy import sign_policy, SignedPolicyEnvelope
+from .. import core_models as m
+from ..crypto import signing_key
+from .core_auth import digest, now
+
+
+def stamp():
+    return datetime.now(timezone.utc)
+
+
+def audit(db, account, child, ip, action, before=None, after=None):
+    actor = Principal(principal_id=account.id, role=account.role,
+                      parent_id=account.id if account.role == 'parent' else account.parent_id,
+                      child_id=account.child_id)
+    record = AuditLog(audit_id=uuid4(), ts=stamp(), actor=actor, source_ip=ip,
+                      parent_id=child.parent_id, child_id=child.id, action=action,
+                      before=before, after=after)
+    db.add(m.AuditRecord(id=str(record.audit_id), parent_id=child.parent_id,
+                         child_id=child.id, ts=record.ts.timestamp(), document=record.model_dump_json()))
+
+
+def create_pairing(db, child, device=None):
+    # Store a digest: a DB dump must not expose redeemable pairing codes.
+    code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(8))
+    db.add(m.Pairing(digest=digest(code), parent_id=child.parent_id,
+                     child_id=child.id, device_id=device.id if device else None, expires=now() + 600))
+    return {'code': code, 'expires_in': 600}
+
+
+def pair(db, data, ip):
+    from .core_auth import issue_tokens
+    pairing = db.query(m.Pairing).filter_by(digest=digest(data.code)).filter(m.Pairing.expires > now()).first()
+    if pairing is None:
+        raise HTTPException(401, 'Invalid or expired pairing code')
+    child = db.query(m.Child).filter_by(id=pairing.child_id, parent_id=pairing.parent_id).first()
+    if child is None:
+        raise HTTPException(401, 'Pairing profile unavailable')
+    if pairing.device_id:
+        device = db.query(m.Device).filter_by(id=pairing.device_id, child_id=child.id, parent_id=child.parent_id).first()
+        if device is None:
+            raise HTTPException(401, 'Pairing device unavailable')
+        device.fingerprint, device.revoked = data.fingerprint, 0
+    else:
+        device = m.Device(child_id=child.id, parent_id=child.parent_id, fingerprint=data.fingerprint)
+        db.add(device)
+    db.flush()
+    db.delete(pairing)
+    audit(db, db.get(m.Account, child.parent_id), child, ip, 'device_enrolled',
+          after=AuditSnapshot(device_id=device.id, enabled=True))
+    return issue_tokens(db, device)
+
+
+def device_query(db, account, device_id, write=False):
+    from .core_auth import children_query
+    allowed = children_query(db, account, write).with_entities(m.Child.id)
+    device = db.query(m.Device).filter(m.Device.id == str(device_id),
+        m.Device.child_id.in_(allowed), m.Device.revoked == 0).first()
+    if device is None:
+        raise HTTPException(404, 'Device not found')
+    return device
+
+
+def latest_policy(db, device_id):
+    return db.query(m.PolicyRecord).filter_by(device_id=device_id).order_by(m.PolicyRecord.version.desc()).first()
+
+
+def publish_policy(db, account, device, policy, ip):
+    old = latest_policy(db, device.id)
+    if (str(policy.parent_id), str(policy.child_id), str(policy.device_id)) != (device.parent_id, device.child_id, device.id):
+        raise HTTPException(422, 'Policy binding mismatch')
+    if policy.policy_version != (old.version + 1 if old else 1):
+        raise HTTPException(409, 'Policy version must increase by one')
+    if abs((policy.issued_at - stamp()).total_seconds()) > 60:
+        raise HTTPException(422, 'Policy issue time must be current')
+    import os
+    if policy.key_id != os.environ.get('MMT_SIGNING_KEY_ID', 'sign-v1'):
+        raise HTTPException(422, 'Unconfigured signing key ID')
+    if db.get(m.PolicyRecord, str(policy.policy_id)):
+        raise HTTPException(409, 'Policy ID already exists')
+    envelope = sign_policy(policy, signing_key())
+    db.add(m.PolicyRecord(id=str(policy.policy_id), device_id=device.id,
+                          version=policy.policy_version, envelope=envelope.model_dump_json()))
+    child = db.get(m.Child, device.child_id)
+    audit(db, account, child, ip, 'policy_changed',
+          before=AuditSnapshot(policy=SignedPolicyEnvelope.model_validate_json(old.envelope).policy) if old else None,
+          after=AuditSnapshot(policy=policy))
+    return envelope
+
+
+def upload(db, device, batch):
+    if (str(batch.device_id), str(batch.child_id)) != (device.id, device.child_id):
+        raise HTTPException(403, 'Batch binding mismatch')
+    receipts = []
+    for item in batch.events:
+        event = item.event
+        policy = db.query(m.PolicyRecord).filter_by(id=str(event.policy_id), device_id=device.id).first()
+        if policy is None:
+            raise HTTPException(422, 'Unknown device policy')
+        canonical = json.dumps(event.model_dump(mode='json'), sort_keys=True, separators=(',', ':'))
+        existing = db.get(m.Activity, str(item.idempotency_key))
+        status = 'accepted'
+        if existing:
+            status = 'duplicate' if existing.canonical == canonical and existing.device_id == device.id else 'conflict'
+        else:
+            db.add(m.Activity(delivery_id=str(item.idempotency_key), device_id=device.id, child_id=device.child_id,
+                              ts=event.ts.timestamp(), type=event.type.value, subject=event.subject,
+                              duration_sec=event.duration_sec, policy_id=str(event.policy_id), canonical=canonical))
+        receipts.append({'idempotency_key': item.idempotency_key, 'status': status})
+    return {'batch_id': batch.batch_id, 'receipts': receipts}
+
+
+def quota_period(child_id, timezone_name):
+    from uuid import uuid5, NAMESPACE_URL
+    from zoneinfo import ZoneInfo
+    day = stamp().astimezone(ZoneInfo(timezone_name)).date()
+    return str(uuid5(NAMESPACE_URL, f'mmt-quota:{child_id}:{day.isoformat()}')), day
+
+
+def heartbeat(db, device, payload):
+    from shared.contracts.commands import HeartbeatResponse, QuotaSnapshot
+    from sqlalchemy import func
+    record = latest_policy(db, device.id)
+    if record is None:
+        raise HTTPException(409, 'Publish a policy before heartbeats')
+    policy = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
+    period, day = quota_period(device.child_id, policy.timezone)
+    if (str(payload.device_id), str(payload.child_id)) != (device.id, device.child_id):
+        raise HTTPException(403, 'Heartbeat binding mismatch')
+    if str(payload.period_id) != period:
+        raise HTTPException(409, {'expected_period_id': period})
+    if payload.acknowledgements or payload.last_command_sequence:
+        raise HTTPException(422, 'Command delivery is not enabled in this server milestone')
+    # Cumulative per-device observation, separate from attributed F3 intervals.
+    # Event upload never increments this counter a second time.
+    usage = db.get(m.HeartbeatUsage, (device.id, period))
+    if usage is None:
+        db.add(m.HeartbeatUsage(device_id=device.id, period_id=period, used_seconds=payload.local_used_seconds))
+    else:
+        usage.used_seconds = max(usage.used_seconds, payload.local_used_seconds)
+    device.last_seen = now()
+    db.flush()
+    used = db.query(func.coalesce(func.sum(m.HeartbeatUsage.used_seconds), 0)).join(
+        m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
+        m.Device.child_id == device.child_id, m.HeartbeatUsage.period_id == period).scalar()
+    limit = policy.daily_quotas.weekend_seconds if day.weekday() >= 5 else policy.daily_quotas.weekday_seconds
+    return HeartbeatResponse(device_id=device.id, child_id=device.child_id, server_time=stamp(),
+        latest_policy_version=record.version, quota=QuotaSnapshot(period_id=period, day=day,
+        limit_seconds=limit, used_seconds=used, remaining_seconds=max(0, limit-used)))

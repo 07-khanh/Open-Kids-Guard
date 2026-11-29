@@ -3,6 +3,7 @@ from sqlalchemy.sql import func
 from datetime import datetime
 import uuid
 from .database import Base
+from . import core_models  # Register the clean v1 tables in the shared metadata.
 
 class User(Base):
     __tablename__ = "users"

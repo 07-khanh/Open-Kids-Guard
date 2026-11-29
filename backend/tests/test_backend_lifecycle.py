@@ -40,6 +40,7 @@ def test_discovery_failure_remains_best_effort(monkeypatch):
 
 def test_lifespan_performs_initial_reset_and_awaits_worker_cancellation(monkeypatch):
     lifecycle = importlib.import_module("app.lifespan")
+    monkeypatch.setattr(lifecycle.security, 'core_provisioned', lambda: False)
     database_session = object()
     initial_resets = []
 

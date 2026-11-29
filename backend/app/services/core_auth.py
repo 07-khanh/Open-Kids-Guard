@@ -1,0 +1,154 @@
+"""Durable credentials, transactional lockout and query-scoped authorization."""
+import hashlib
+import secrets
+import time
+from fastapi import Depends, HTTPException, Request
+from passlib.hash import argon2
+from sqlalchemy import text
+from .. import database, core_models as m
+
+COOKIE = 'mmt_session'
+PASSWORD = argon2.using(type='ID', memory_cost=65536, time_cost=3, parallelism=2)
+# A fixed hash is only a timing equalizer; it never authenticates an account.
+DUMMY_HASH = PASSWORD.hash(secrets.token_urlsafe(32))
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def hash_password(value):
+    if not 10 <= len(value) <= 1024:
+        raise ValueError('Passwords require 10–1024 characters')
+    return PASSWORD.hash(value)
+
+
+def now():
+    return time.time()
+
+
+def transaction(db=Depends(database.get_db)):
+    # SQLite serializes read-modify-write transitions: lockout, single-use
+    # pairing/refresh, policy versions and deduplication cannot race.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
+def login(db, username, password, ip):
+    instant = now()
+    rate = db.get(m.LoginRate, ip)
+    if rate is None:
+        rate = m.LoginRate(ip=ip, window=instant, attempts=0)
+        db.add(rate)
+    if instant - rate.window >= 900:
+        rate.window, rate.attempts = instant, 0
+    rate.attempts += 1
+    account = db.query(m.Account).filter_by(username=username).first()
+    if rate.attempts > 20:
+        db.commit()
+        raise HTTPException(429, 'IP login limit; retry after fifteen minutes')
+    if account and account.locked_until > instant:
+        db.commit()
+        raise HTTPException(429, 'Account temporarily locked')
+    valid = PASSWORD.verify(password, account.password_hash if account else DUMMY_HASH)
+    if not valid or account is None:
+        if account:
+            if account.locked_until:
+                account.failures, account.locked_until = 0, 0
+            account.failures += 1
+            if account.failures >= 5:
+                account.locked_until = instant + 900
+        db.commit()  # Failure evidence must survive the HTTP exception.
+        raise HTTPException(401, 'Invalid credentials')
+    account.failures, account.locked_until = 0, 0
+    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    db.add(m.Session(digest=digest(token), account_id=account.id,
+                     csrf_digest=digest(csrf), expires=instant + 43200))
+    return token, csrf
+
+
+def principal(request: Request, db=Depends(transaction)):
+    session = db.query(m.Session).filter(m.Session.digest == digest(request.cookies.get(COOKIE, '')),
+                                        m.Session.expires > now()).first()
+    if session is None:
+        raise HTTPException(401, 'Session required')
+    account = db.get(m.Account, session.account_id)
+    if account is None:
+        raise HTTPException(401, 'Account unavailable')
+    if account.role == 'child-view' and (not session.device_id or not db.query(m.Device).filter_by(
+            id=session.device_id, child_id=account.child_id, parent_id=account.parent_id, revoked=0).first()):
+        raise HTTPException(401, 'Child device session revoked')
+    if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+        supplied = request.headers.get('x-csrf-token', '')
+        origin = request.headers.get('origin')
+        if (not supplied or not secrets.compare_digest(digest(supplied), session.csrf_digest)
+                or (origin and origin != f'{request.url.scheme}://{request.url.netloc}')):
+            raise HTTPException(403, 'CSRF verification failed')
+    request.state.core_session = session
+    return account
+
+
+def parent(account=Depends(principal)):
+    if account.role != 'parent':
+        raise HTTPException(403, 'Parent required')
+    return account
+
+
+def children_query(db, account, write=False):
+    query = db.query(m.Child).filter(m.Child.parent_id == (account.id if account.role == 'parent' else account.parent_id))
+    if account.role == 'child-view' and not write:
+        return query.filter(m.Child.id == account.child_id)
+    if account.role != 'parent':
+        raise HTTPException(403, 'No activity access')
+    return query
+
+
+def owned_child(db, account, child_id, write=False):
+    child = children_query(db, account, write).filter(m.Child.id == str(child_id)).first()
+    if child is None:
+        raise HTTPException(404, 'Child not found')
+    return child
+
+
+def agent(request: Request, db=Depends(transaction)):
+    scheme, _, token = request.headers.get('authorization', '').partition(' ')
+    record = db.query(m.DeviceToken).filter_by(digest=digest(token), kind='access', revoked=0).filter(
+        m.DeviceToken.expires > now()).first() if scheme.lower() == 'bearer' else None
+    device = db.query(m.Device).filter_by(id=record.device_id, revoked=0).first() if record else None
+    if device is None:
+        raise HTTPException(401, 'Valid device access token required')
+    return device
+
+
+def issue_tokens(db, device, family=None):
+    family = family or secrets.token_hex(16)
+    result = {'device_id': device.id, 'child_id': device.child_id, 'access_expires_in': 900,
+              'refresh_expires_in': 2592000, 'token_type': 'Bearer'}
+    for kind, ttl in [('access', 900), ('refresh', 2592000)]:
+        token = secrets.token_urlsafe(32)
+        db.add(m.DeviceToken(digest=digest(token), device_id=device.id, family=family,
+                             kind=kind, expires=now() + ttl))
+        result[kind + '_token'] = token
+    return result
+
+
+def rotate(db, token):
+    record = db.get(m.DeviceToken, digest(token))
+    if record is None or record.kind != 'refresh':
+        raise HTTPException(401, 'Invalid refresh token')
+    if record.used:
+        db.query(m.DeviceToken).filter_by(family=record.family).update({'revoked': 1})
+        db.commit()
+        raise HTTPException(401, 'Refresh reuse; token family revoked')
+    device = db.query(m.Device).filter_by(id=record.device_id, revoked=0).first()
+    if record.revoked or record.expires <= now() or device is None:
+        raise HTTPException(401, 'Expired or revoked refresh token')
+    record.used = 1
+    db.query(m.DeviceToken).filter_by(family=record.family, kind='access').update({'revoked': 1})
+    return issue_tokens(db, device, record.family)

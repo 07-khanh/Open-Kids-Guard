@@ -1,0 +1,137 @@
+"""Clean v1 schema. Legacy tables remain separate and are never migrated into it."""
+import uuid
+from sqlalchemy import Column, String, Integer, Float, ForeignKey, Text, UniqueConstraint, ForeignKeyConstraint, CheckConstraint
+from .database import Base
+from .crypto import EncryptedText
+
+
+def identifier():
+    return str(uuid.uuid4())
+
+
+class Household(Base):
+    __tablename__ = 'v1_households'
+    id = Column(String, primary_key=True, default=identifier)
+    timezone = Column(String, nullable=False, default='Asia/Ho_Chi_Minh')
+
+
+class Account(Base):
+    __tablename__ = 'v1_accounts'
+    __table_args__ = (
+        UniqueConstraint('household_id'),
+        CheckConstraint("(role = 'parent' AND household_id IS NOT NULL AND parent_id IS NULL AND child_id IS NULL) OR "
+                        "(role = 'child-view' AND parent_id IS NOT NULL AND child_id IS NOT NULL AND household_id IS NULL) OR "
+                        "(role = 'admin' AND household_id IS NULL AND parent_id IS NULL AND child_id IS NULL)"),
+        ForeignKeyConstraint(['child_id', 'parent_id'], ['v1_children.id', 'v1_children.parent_id']),
+    )
+    id = Column(String, primary_key=True, default=identifier)
+    username = Column(String, unique=True, nullable=False)
+    password_hash = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    household_id = Column(String, ForeignKey('v1_households.id'))
+    parent_id = Column(String, ForeignKey('v1_accounts.id'))
+    child_id = Column(String, ForeignKey('v1_children.id'))
+    failures = Column(Integer, nullable=False, default=0)
+    locked_until = Column(Float, nullable=False, default=0)
+
+
+class Child(Base):
+    __tablename__ = 'v1_children'
+    __table_args__ = (UniqueConstraint('id', 'parent_id'),)
+    id = Column(String, primary_key=True, default=identifier)
+    parent_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False, index=True)
+    name = Column(EncryptedText, nullable=False)
+
+
+class Device(Base):
+    __tablename__ = 'v1_devices'
+    __table_args__ = (ForeignKeyConstraint(['child_id', 'parent_id'], ['v1_children.id', 'v1_children.parent_id']),)
+    id = Column(String, primary_key=True, default=identifier)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
+    parent_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False, index=True)
+    fingerprint = Column(String)
+    revoked = Column(Integer, nullable=False, default=0)
+    last_seen = Column(Float)
+
+
+class LoginRate(Base):
+    __tablename__ = 'v1_login_rates'
+    ip = Column(String, primary_key=True)
+    window = Column(Float, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+
+
+class Session(Base):
+    __tablename__ = 'v1_sessions'
+    digest = Column(String, primary_key=True)
+    account_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False)
+    csrf_digest = Column(String, nullable=False)
+    expires = Column(Float, nullable=False)
+    device_id = Column(String, ForeignKey('v1_devices.id'))
+
+
+class Pairing(Base):
+    __tablename__ = 'v1_pairings'
+    __table_args__ = (ForeignKeyConstraint(['child_id', 'parent_id'], ['v1_children.id', 'v1_children.parent_id']),)
+    digest = Column(String, primary_key=True)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False)
+    parent_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False)
+    device_id = Column(String, ForeignKey('v1_devices.id'))
+    expires = Column(Float, nullable=False)
+
+
+class DeviceToken(Base):
+    __tablename__ = 'v1_device_tokens'
+    digest = Column(String, primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
+    family = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False)
+    expires = Column(Float, nullable=False)
+    used = Column(Integer, nullable=False, default=0)
+    revoked = Column(Integer, nullable=False, default=0)
+
+
+class PolicyRecord(Base):
+    __tablename__ = 'v1_policies'
+    __table_args__ = (UniqueConstraint('device_id', 'version'),)
+    id = Column(String, primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    envelope = Column(Text, nullable=False)
+
+
+class AuditRecord(Base):
+    __tablename__ = 'v1_audit'
+    id = Column(String, primary_key=True, default=identifier)
+    parent_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False, index=True)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
+    ts = Column(Float, nullable=False, index=True)
+    document = Column(Text, nullable=False)
+
+
+class Activity(Base):
+    __tablename__ = 'v1_activity'
+    delivery_id = Column(String, primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
+    ts = Column(Float, nullable=False, index=True)
+    type = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    duration_sec = Column(Integer, nullable=False)
+    policy_id = Column(String, ForeignKey('v1_policies.id'), nullable=False)
+    canonical = Column(Text, nullable=False)
+
+
+class ChildRequest(Base):
+    __tablename__ = 'v1_requests'
+    id = Column(String, primary_key=True, default=identifier)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False)
+    reason = Column(EncryptedText, nullable=False)
+    feedback = Column(EncryptedText)
+
+
+class HeartbeatUsage(Base):
+    __tablename__ = 'v1_heartbeat_usage'
+    device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
+    period_id = Column(String, primary_key=True)
+    used_seconds = Column(Integer, nullable=False)

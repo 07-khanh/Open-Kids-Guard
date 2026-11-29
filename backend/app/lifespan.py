@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from . import database
+from . import database, security
 from .services import resets
 
 
@@ -21,6 +21,9 @@ async def daily_rollover_worker():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if security.core_provisioned():
+        yield
+        return
     with database.SessionLocal() as db:
         resets.perform_daily_reset(db, automatic=True)
     rollover_task = asyncio.create_task(daily_rollover_worker())

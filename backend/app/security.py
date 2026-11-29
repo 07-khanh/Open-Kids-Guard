@@ -16,6 +16,12 @@ PARENT_COOKIE = "mmt_parent"
 CHILD_COOKIE = "mmt_child"
 
 
+def core_provisioned():
+    from .core_models import Account
+    with database.SessionLocal() as db:
+        return db.query(Account.id).first() is not None
+
+
 def _sign(secret, purpose):
     return hmac.new(secret.encode(), purpose.encode(), "sha256").hexdigest()
 
@@ -61,6 +67,8 @@ def _valid_session(token, secret, purpose):
 
 
 def parent_session(connection: HTTPConnection):
+    if core_provisioned():
+        return None
     password = os.getenv("MMT_PARENT_PASSWORD", "")
     if not password:
         return None
@@ -97,6 +105,8 @@ def web_tracking_token(device):
 
 
 def resolve_device(connection: HTTPConnection, *, enrollment=False, agent_only=False, child_only=False, web_tracking=False):
+    if core_provisioned():
+        return None
     scheme, _, bearer = connection.headers.get("authorization", "").partition(" ")
     child_id, _, _ = connection.cookies.get(CHILD_COOKIE, "").partition(".")
     device_id, _, key = bearer.partition(".") if scheme.lower() == "bearer" else ("", "", "")

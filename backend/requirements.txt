@@ -25,3 +25,6 @@ uvicorn==0.54.0
 websockets==17.4
 tzdata==2025.2
 cryptography==50.0.2
+passlib[argon2]==1.7.4
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0

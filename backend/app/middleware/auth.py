@@ -17,6 +17,13 @@ DEVICE_API = {
 async def authorize_request(request: Request, call_next):
     path = request.url.path.rstrip("/") or "/"
     method = request.method
+    if path == '/api/v1' or path.startswith('/api/v1/'):
+        return await call_next(request)
+    if security.core_provisioned():
+        if path in {'/', '/parent', '/child'} or path.startswith(('/assets/', '/parent/', '/child/')):
+            if method in {'GET', 'HEAD'}:
+                return await call_next(request)
+        return JSONResponse({'detail': 'Legacy API retired; use /api/v1'}, status_code=410)
     if method == "OPTIONS":
         return await call_next(request)
     if (method, path) in {

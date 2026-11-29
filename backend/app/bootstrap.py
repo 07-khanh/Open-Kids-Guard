@@ -105,7 +105,8 @@ def auto_migrate_db():
 
 def initialize_backend():
     models.Base.metadata.create_all(bind=database.engine)
-    auto_migrate_db()
+    if not security.core_provisioned():
+        auto_migrate_db()
     try:
         if AGENT_DIR not in sys.path:
             sys.path.insert(0, AGENT_DIR)

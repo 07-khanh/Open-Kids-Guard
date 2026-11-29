@@ -1,0 +1,380 @@
+"""Security acceptance through the actual mounted API and isolated SQLite files."""
+import base64
+import json
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app import database, core_models as m
+from app.main import app
+from app.crypto import signing_key
+from app.services import core_auth as auth, core as service
+from shared.contracts.policy import DomainCategory, SignedPolicyEnvelope, verify_policy, PolicyVerificationError
+
+PASSWORD = 'test-parent-password'
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    monkeypatch.setenv('MMT_DATA_KEY', base64.b64encode(b'd' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY', base64.b64encode(b's' * 32).decode())
+    monkeypatch.setenv('MMT_DATA_KEY_ID', 'data-v1')
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
+    engine = create_engine(f'sqlite:///{tmp_path / "core.db"}', connect_args={'check_same_thread': False})
+    connection = engine.raw_connection()
+    database.configure_sqlite(connection, None)
+    connection.close()
+    m.Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(database, 'SessionLocal', sessions)
+    ids = {name: str(uuid4()) for name in ('parent', 'other', 'child', 'sibling', 'foreign', 'viewer', 'admin')}
+    with sessions.begin() as db:
+        for name in ('parent', 'other'):
+            household = m.Household(id=str(uuid4()))
+            db.add(household)
+            db.flush()
+            db.add(m.Account(id=ids[name], username=name, password_hash=auth.hash_password(PASSWORD),
+                             role='parent', household_id=household.id))
+        db.flush()
+        for name in ('child', 'sibling', 'foreign'):
+            db.add(m.Child(id=ids[name], parent_id=ids['other' if name == 'foreign' else 'parent'], name='Private ' + name))
+        db.flush()
+        db.add(m.Account(id=ids['viewer'], username='viewer', password_hash=auth.hash_password(PASSWORD),
+                         role='child-view', parent_id=ids['parent'], child_id=ids['child']))
+        db.add(m.Account(id=ids['admin'], username='admin', role='admin', password_hash=auth.hash_password(PASSWORD)))
+    with TestClient(app, base_url='https://testserver') as client:
+        yield client, sessions, ids
+    engine.dispose()
+
+
+def login(client, username='parent'):
+    response = client.post('/api/v1/auth/login', json={'username': username, 'password': PASSWORD})
+    assert response.status_code == 200, response.text
+    return {'X-CSRF-Token': response.json()['csrf_token']}
+
+
+def enroll(client, ids, headers, child='child'):
+    response = client.post(f'/api/v1/children/{ids[child]}/pairing', headers=headers)
+    assert response.status_code == 200, response.text
+    code = response.json()['code']
+    assert len(code) == 8
+    paired = client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'lab-machine'})
+    assert paired.status_code == 201, paired.text
+    return paired.json(), code
+
+
+def policy_data(ids, tokens, version=1):
+    instant = datetime.now(timezone.utc)
+    return dict(policy_id=str(uuid4()), parent_id=ids['parent'], child_id=ids['child'],
+        device_id=tokens['device_id'], policy_version=version, key_id='sign-v1',
+        issued_at=instant.isoformat(), expires_at=(instant+timedelta(days=7)).isoformat(),
+        daily_quotas={'weekday_seconds': 5400, 'weekend_seconds': 7200}, weekly_schedule='1'*336,
+        category_rules=[{'category': category.value, 'action': 'allow'} for category in DomainCategory],
+        nt6_allowlist={'school_portals': ['school.example']}, safesearch=[
+        {'provider': 'google', 'query_domains': ['google.com'], 'cname': 'forcesafesearch.google.com'},
+        {'provider': 'bing', 'query_domains': ['bing.com'], 'cname': 'strict.bing.com'}])
+
+
+def publish(client, ids, tokens, headers, version=1):
+    payload = policy_data(ids, tokens, version)
+    response = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def bearer(tokens):
+    return {'Authorization': 'Bearer ' + tokens['access_token']}
+
+
+def test_password_lockout_persists_and_expires(server, monkeypatch):
+    client, sessions, ids = server
+    clock = 2000000000
+    monkeypatch.setattr(auth, 'now', lambda: clock)
+    for _ in range(5):
+        assert client.post('/api/v1/auth/login', json={'username': 'parent', 'password': 'incorrect'}).status_code == 401
+    with sessions() as db:
+        account = db.get(m.Account, ids['parent'])
+        assert account.failures == 5 and account.locked_until == clock+900
+        assert account.password_hash.startswith('$argon2id$v=19$m=65536,t=3,p=2$')
+    assert client.post('/api/v1/auth/login', json={'username': 'parent', 'password': PASSWORD}).status_code == 429
+    clock += 901
+    login(client)
+    with sessions() as db:
+        assert db.get(m.Account, ids['parent']).failures == 0
+    with pytest.raises(ValueError):
+        auth.hash_password('short')
+
+
+def test_ip_rate_limit_includes_unknown_accounts(server):
+    client, sessions, _ = server
+    for _ in range(20):
+        assert client.post('/api/v1/auth/login', json={'username': 'unknown', 'password': 'bad'}).status_code == 401
+    assert client.post('/api/v1/auth/login', json={'username': 'parent', 'password': PASSWORD}).status_code == 429
+    with sessions() as db:
+        assert db.get(m.LoginRate, '127.0.0.1').attempts == 21
+
+
+def test_cookie_csrf_logout_and_absolute_expiry(server, monkeypatch):
+    client, sessions, ids = server
+    result = client.post('/api/v1/auth/login', json={'username': 'parent', 'password': PASSWORD})
+    cookie = result.headers['set-cookie'].lower()
+    assert all(flag in cookie for flag in ('httponly', 'secure', 'samesite=lax', 'max-age=43200'))
+    headers = {'X-CSRF-Token': result.json()['csrf_token']}
+    assert client.post('/api/v1/children', json={'name': 'child'}).status_code == 403
+    assert client.post('/api/v1/children', json={'name': 'child'}, headers={'X-CSRF-Token': 'bad'}).status_code == 403
+    assert client.post('/api/v1/children', json={'name': 'child'}, headers={**headers, 'Origin': 'https://evil.example'}).status_code == 403
+    assert client.post('/api/v1/children', json={'name': 'child'}, headers=headers).status_code == 201
+    saved = client.cookies.get(auth.COOKIE)
+    with sessions() as db:
+        session = db.get(m.Session, auth.digest(saved))
+        assert session is not None and session.csrf_digest != result.json()['csrf_token']
+        expiry = session.expires
+    monkeypatch.setattr(auth, 'now', lambda: expiry-1)
+    assert client.get('/api/v1/children').status_code == 200
+    monkeypatch.setattr(auth, 'now', lambda: expiry)
+    assert client.get('/api/v1/children').status_code == 401
+
+
+def test_logout_revokes_server_record(server):
+    client, sessions, _ = server
+    headers = login(client)
+    token = client.cookies.get(auth.COOKIE)
+    assert client.post('/api/v1/auth/logout', headers=headers).status_code == 204
+    client.cookies.set(auth.COOKIE, token, path='/api/v1')
+    assert client.get('/api/v1/children').status_code == 401
+    with sessions() as db:
+        assert db.get(m.Session, auth.digest(token)) is None
+
+
+def test_idor_admin_and_child_scope(server):
+    client, sessions, ids = server
+    headers = login(client)
+    assert {row['id'] for row in client.get('/api/v1/children').json()} == {ids['child'], ids['sibling']}
+    for endpoint in ('audit', 'events'):
+        assert client.get(f'/api/v1/children/{ids["foreign"]}/{endpoint}').status_code == 404
+    assert client.post(f'/api/v1/children/{ids["foreign"]}/pairing', headers=headers).status_code == 404
+    tokens, _ = enroll(client, ids, headers)
+    # A second device belongs to the same child; fingerprint isn't a credential.
+    second, _ = enroll(client, ids, headers)
+    assert second['device_id'] != tokens['device_id']
+    login(client, 'other')
+    assert client.put(f'/api/v1/devices/{tokens["device_id"]}/policy',
+                      json=policy_data(ids, tokens), headers=login(client, 'other')).status_code == 404
+    login(client, 'admin')
+    assert client.get('/api/v1/admin/accounts').status_code == 200
+    assert client.get('/api/v1/children').status_code == 403
+    assert client.get(f'/api/v1/children/{ids["child"]}/audit').status_code == 403
+    client.cookies.clear()
+    assert client.post('/api/v1/auth/login', json={'username': 'viewer', 'password': PASSWORD}).status_code == 401
+    response = client.post('/api/v1/auth/child-login', json={'username': 'viewer', 'password': PASSWORD}, headers=bearer(tokens))
+    assert response.status_code == 200
+    assert client.get('/api/v1/children').json() == [{'id': ids['child'], 'name': 'Private child'}]
+    assert client.get(f'/api/v1/children/{ids["child"]}/audit').status_code == 200
+    assert client.get(f'/api/v1/children/{ids["sibling"]}/audit').status_code == 404
+    assert client.post('/api/v1/children', json={'name': 'bad'}, headers={'X-CSRF-Token': response.json()['csrf_token']}).status_code == 403
+
+
+def test_pairing_expiry_rotation_reuse_and_revocation(server, monkeypatch):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, code = enroll(client, ids, headers)
+    assert client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'lab-machine'}).status_code == 401
+    with sessions() as db:
+        stored = db.get(m.DeviceToken, auth.digest(tokens['access_token']))
+        assert stored.digest != tokens['access_token']
+        assert 899 <= stored.expires-auth.now() <= 900
+    rotated = client.post('/api/v1/auth/refresh', json={'refresh_token': tokens['refresh_token']})
+    assert rotated.status_code == 200
+    new = rotated.json()
+    assert new['refresh_token'] != tokens['refresh_token']
+    assert client.get('/api/v1/policy', headers=bearer(tokens)).status_code == 401
+    assert client.get('/api/v1/policy', headers=bearer(new)).status_code == 404
+    assert client.post('/api/v1/auth/refresh', json={'refresh_token': tokens['refresh_token']}).status_code == 401
+    assert client.get('/api/v1/policy', headers=bearer(new)).status_code == 401
+    assert client.post('/api/v1/auth/refresh', json={'refresh_token': new['refresh_token']}).status_code == 401
+    fresh, _ = enroll(client, ids, headers)
+    assert client.delete(f'/api/v1/devices/{fresh["device_id"]}', headers=headers).status_code == 204
+    assert client.get('/api/v1/policy', headers=bearer(fresh)).status_code == 401
+    assert client.post('/api/v1/auth/refresh', json={'refresh_token': fresh['refresh_token']}).status_code == 401
+    code = client.post(f'/api/v1/children/{ids["child"]}/pairing', headers=headers).json()['code']
+    with sessions.begin() as db:
+        db.get(m.Pairing, auth.digest(code)).expires = auth.now()-1
+    assert client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'lab-machine'}).status_code == 401
+
+
+def test_policy_signing_versions_audit_and_device_binding(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    first = publish(client, ids, tokens, headers)
+    second = publish(client, ids, tokens, headers, version=2)
+    envelope = SignedPolicyEnvelope.model_validate(second)
+    args = dict(now=service.stamp(), expected_parent_id=envelope.policy.parent_id,
+                expected_child_id=envelope.policy.child_id, expected_device_id=envelope.policy.device_id, minimum_version=2)
+    verify_policy(envelope, {'sign-v1': signing_key().public_key()}, **args)
+    tampered = envelope.model_copy(update={'policy': envelope.policy.model_copy(update={'weekly_schedule': '0'*336})})
+    with pytest.raises(PolicyVerificationError):
+        verify_policy(tampered, {'sign-v1': signing_key().public_key()}, **args)
+    with pytest.raises(PolicyVerificationError):
+        verify_policy(SignedPolicyEnvelope.model_validate(first), {'sign-v1': signing_key().public_key()}, **args)
+    assert client.get('/api/v1/policy', headers=bearer(tokens)).json() == second
+    assert client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=policy_data(ids, tokens, 2), headers=headers).status_code == 409
+    audits = client.get(f'/api/v1/children/{ids["child"]}/audit').json()
+    changes = [entry for entry in audits if entry['action'] == 'policy_changed']
+    assert len(changes) == 2
+    change = next(row for row in changes if row['after']['policy']['policy_version'] == 2)
+    assert change['before']['policy']['policy_version'] == 1
+    assert change['actor']['principal_id'] == ids['parent']
+    assert change['source_ip'] == '127.0.0.1' and change['ts']
+    client.cookies.clear()
+    assert client.post('/api/v1/auth/child-login', json={'username': 'viewer', 'password': PASSWORD}, headers=bearer(tokens)).status_code == 200
+    assert client.get(f'/api/v1/children/{ids["child"]}/audit').json() == audits
+
+
+def test_f3_idempotency_conflict_strict_schema_and_heartbeat(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    policy = envelope['policy']
+    event = dict(ts=service.stamp().isoformat(), device_id=tokens['device_id'], child_id=ids['child'],
+                 type='app_stop', subject='notepad.exe', duration_sec=12, policy_id=policy['policy_id'])
+    batch = dict(batch_id=str(uuid4()), device_id=tokens['device_id'], child_id=ids['child'],
+                 events=[{'idempotency_key': str(uuid4()), 'event': event}])
+    def upload(value):
+        return client.post('/api/v1/events/batch', json=value, headers=bearer(tokens))
+    assert upload(batch).json()['receipts'][0]['status'] == 'accepted'
+    batch['batch_id'] = str(uuid4())
+    assert upload(batch).json()['receipts'][0]['status'] == 'duplicate'
+    event['duration_sec'] = 13
+    assert upload(batch).json()['receipts'][0]['status'] == 'conflict'
+    event['url'] = 'https://example.org/private'
+    assert upload(batch).status_code == 422
+    del event['url']
+    event['duration_sec'] = '12'
+    assert upload(batch).status_code == 422
+    event['duration_sec'] = 12
+    event['subject'] = 'https://example.org/private'
+    assert upload(batch).status_code == 422
+    event['subject'] = 'notepad.exe'
+    event['policy_id'] = str(uuid4())
+    assert upload(batch).status_code == 422
+    with sessions() as db:
+        assert db.query(m.Activity).count() == 1
+        assert db.query(m.Activity).one().duration_sec == 12
+    period, _ = service.quota_period(ids['child'], 'Asia/Ho_Chi_Minh')
+    heartbeat = dict(device_id=tokens['device_id'], child_id=ids['child'], ts=service.stamp().isoformat(),
+        policy_version=1, period_id=period, local_used_seconds=120, last_command_sequence=0, tray_visible=True)
+    response = client.post('/api/v1/heartbeat', json=heartbeat, headers=bearer(tokens))
+    assert response.status_code == 200, response.text
+    assert response.json()['heartbeat_interval_sec'] == 60
+    assert response.json()['quota']['used_seconds'] == 120
+    heartbeat['local_used_seconds'] = 90
+    assert client.post('/api/v1/heartbeat', json=heartbeat, headers=bearer(tokens)).json()['quota']['used_seconds'] == 120
+    heartbeat['child_id'] = ids['foreign']
+    assert client.post('/api/v1/heartbeat', json=heartbeat, headers=bearer(tokens)).status_code == 403
+
+
+def test_encryption_wal_and_legacy_bypass_closure(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    assert client.post('/api/v1/requests', json={'reason': 'Private reason'}, headers=bearer(tokens)).status_code == 201
+    with sessions() as db:
+        assert db.execute(text('PRAGMA journal_mode')).scalar() == 'wal'
+        name = db.execute(text('SELECT name FROM v1_children WHERE id=:id'), {'id': ids['child']}).scalar()
+        reason = db.execute(text('SELECT reason FROM v1_requests')).scalar()
+        assert 'Private' not in name and 'Private' not in reason
+        assert name.startswith('data-v1:') and reason.startswith('data-v1:')
+        assert db.get(m.Child, ids['child']).name == 'Private child'
+        assert db.query(m.ChildRequest).one().reason == 'Private reason'
+    for path in ('/children/', '/devices/', '/rules/', '/telemetry/', '/web-tracking/session'):
+        assert client.get(path, auth=('parent', PASSWORD)).status_code == 410
+    with pytest.raises(Exception):
+        with client.websocket_connect('/ws/agent/parent_dashboard'):
+            pass
+
+
+def test_access_refresh_expiry_and_cross_device_upload(server, monkeypatch):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    other, _ = enroll(client, ids, headers)
+    policy = publish(client, ids, tokens, headers)['policy']
+    batch = {'batch_id': str(uuid4()), 'device_id': tokens['device_id'], 'child_id': ids['child'], 'events': [
+        {'idempotency_key': str(uuid4()), 'event': {'ts': service.stamp().isoformat(),
+         'device_id': tokens['device_id'], 'child_id': ids['child'], 'type': 'app_stop',
+         'subject': 'notepad.exe', 'duration_sec': 1, 'policy_id': policy['policy_id']}}]}
+    assert client.post('/api/v1/events/batch', json=batch, headers=bearer(other)).status_code == 403
+    with sessions.begin() as db:
+        db.get(m.DeviceToken, auth.digest(tokens['access_token'])).expires = auth.now()-1
+        db.get(m.DeviceToken, auth.digest(tokens['refresh_token'])).expires = auth.now()-1
+    assert client.get('/api/v1/policy', headers=bearer(tokens)).status_code == 401
+    assert client.post('/api/v1/auth/refresh', json={'refresh_token': tokens['refresh_token']}).status_code == 401
+
+
+def test_concurrent_pairing_and_event_retries(server):
+    from concurrent.futures import ThreadPoolExecutor
+    client, sessions, ids = server
+    headers = login(client)
+    code = client.post(f'/api/v1/children/{ids["child"]}/pairing', headers=headers).json()['code']
+    def pair(_):
+        return client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'same-machine'})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(pair, range(2)))
+    assert sorted(row.status_code for row in results) == [201, 401]
+    tokens = next(row.json() for row in results if row.status_code == 201)
+    policy = publish(client, ids, tokens, headers)['policy']
+    batch = {'batch_id': str(uuid4()), 'device_id': tokens['device_id'], 'child_id': ids['child'], 'events': [
+        {'idempotency_key': str(uuid4()), 'event': {'ts': service.stamp().isoformat(),
+         'device_id': tokens['device_id'], 'child_id': ids['child'], 'type': 'app_stop',
+         'subject': 'notepad.exe', 'duration_sec': 1, 'policy_id': policy['policy_id']}}]}
+    def upload(_):
+        return client.post('/api/v1/events/batch', json=batch, headers=bearer(tokens))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(upload, range(2)))
+    assert sorted(row.json()['receipts'][0]['status'] for row in results) == ['accepted', 'duplicate']
+    with sessions() as db:
+        assert db.query(m.Activity).count() == 1
+
+
+def test_batch_failure_rolls_back_all_events_and_data_key_tamper(server, monkeypatch):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    policy = publish(client, ids, tokens, headers)['policy']
+    event = {'ts': service.stamp().isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+             'type': 'app_stop', 'subject': 'notepad.exe', 'duration_sec': 1, 'policy_id': policy['policy_id']}
+    batch = {'batch_id': str(uuid4()), 'device_id': tokens['device_id'], 'child_id': ids['child'], 'events': [
+        {'idempotency_key': str(uuid4()), 'event': event},
+        {'idempotency_key': str(uuid4()), 'event': {**event, 'policy_id': str(uuid4())}}]}
+    assert client.post('/api/v1/events/batch', json=batch, headers=bearer(tokens)).status_code == 422
+    with sessions() as db:
+        assert db.query(m.Activity).count() == 0
+    from cryptography.exceptions import InvalidTag
+    monkeypatch.setenv('MMT_DATA_KEY', base64.b64encode(b'x'*32).decode())
+    with sessions() as db, pytest.raises(InvalidTag):
+        db.get(m.Child, ids['child'])
+
+
+def test_explicit_repair_revokes_tokens_and_child_sessions(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    child_login = client.post('/api/v1/auth/child-login', json={'username': 'viewer', 'password': PASSWORD}, headers=bearer(tokens))
+    assert child_login.status_code == 200
+    child_cookie = client.cookies.get(auth.COOKIE)
+    headers = login(client)
+    code = client.post(f'/api/v1/devices/{tokens["device_id"]}/pairing', headers=headers).json()['code']
+    assert client.get('/api/v1/policy', headers=bearer(tokens)).status_code == 401
+    result = client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'updated-machine'})
+    assert result.status_code == 201
+    assert result.json()['device_id'] == tokens['device_id']
+    assert client.post('/api/v1/auth/refresh', json={'refresh_token': tokens['refresh_token']}).status_code == 401
+    with sessions() as db:
+        assert db.get(m.Session, auth.digest(child_cookie)) is None

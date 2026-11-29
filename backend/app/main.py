@@ -24,7 +24,7 @@ app = FastAPI(title="Parental Control Backend", version="1.3.0", lifespan=lifesp
 app.add_middleware(
     CORSMiddleware, allow_origins=cors_allowed_origins(), allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
 )
 app.middleware("http")(authorize_request)
 app.middleware("http")(add_no_cache_headers)
@@ -41,3 +41,6 @@ for module in (
     telemetry, access, requests, rules, resets, reports, curfew, children, alerts,
 ):
     app.include_router(module.router)
+
+from .core_app import app as core_app
+app.mount('/api/v1', core_app, name='server-core-v1')
