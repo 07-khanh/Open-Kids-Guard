@@ -1,0 +1,556 @@
+"""Local-only DNS acceptance. No test queries public DNS or changes OS settings."""
+import asyncio
+import copy
+import json
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import dns.asyncquery
+import dns.flags
+import dns.message
+import dns.rcode
+import dns.rrset
+import pytest
+
+from agent.dns_proxy import DNSProxy, Upstream, settings_call
+from agent.dns_settings import SettingsTransaction
+from agent.domain_filter import DATA, DomainFilter, DomainTable, defaults_6_11, hostname
+from shared.contracts.policy import Policy
+
+
+NOW = datetime(2026, 11, 29, tzinfo=timezone.utc)
+CORPUS = json.loads((DATA / "corpus.json").read_text())
+
+
+def policy(**changes):
+    values = dict(policy_id=uuid4(), parent_id=uuid4(), child_id=uuid4(), device_id=uuid4(),
+        policy_version=1, key_id="lab", issued_at=NOW, expires_at=NOW + timedelta(days=7),
+        daily_quotas={"weekday_seconds": 5400, "weekend_seconds": 7200}, weekly_schedule="1" * 336,
+        category_rules=defaults_6_11(), nt6_allowlist={"school_portals": ["school.example"]},
+        safesearch=[{"provider": "google", "query_domains": ["google.com", "www.google.com", "google.com.vn", "www.google.com.vn"],
+                     "cname": "forcesafesearch.google.com"},
+                   {"provider": "bing", "query_domains": ["bing.com", "www.bing.com"], "cname": "strict.bing.com"}])
+    return Policy(**(values | changes))
+
+
+class Tray:
+    def __init__(self):
+        self.notices = []
+        self.alive = True
+
+    def visible(self):
+        return self.alive
+
+    def notice(self, notice):
+        if not self.alive:
+            raise RuntimeError("tray unavailable")
+        self.notices.append(notice)
+
+
+class Resolver:
+    def __init__(self):
+        self.queries = []
+        self.ttl = 60
+        self.failure = False
+        self.alias = None
+
+    async def __call__(self, query):
+        self.queries.append(query)
+        if self.failure:
+            raise TimeoutError
+        reply = dns.message.make_response(query)
+        question = query.question[0]
+        if self.alias:
+            reply.answer.append(dns.rrset.from_text(question.name, self.ttl, "IN", "CNAME", self.alias))
+        elif question.rdtype in (1, 28):
+            reply.answer.append(dns.rrset.from_text(question.name, self.ttl, "IN", question.rdtype,
+                "192.0.2.42" if question.rdtype == 1 else "2001:db8::42"))
+        return reply
+
+
+def make_proxy(**kwargs):
+    events, faults = [], []
+    async def event_sink(event):
+        events.append(event)
+    async def fault_sink(code):
+        faults.append(code)
+    filtering = kwargs.pop("domain_filter", None) or DomainFilter(policy(),
+        school_portals=["school.example"], emergency_domains=["rescue.example"], used_seconds=lambda *_: 0)
+    proxy = DNSProxy(filtering, upstream=kwargs.pop("upstream", Resolver()), activity_sink=event_sink,
+        fault_sink=fault_sink, tray=kwargs.pop("tray", Tray()),
+        trusted_now=kwargs.pop("trusted_now", lambda: NOW), port=0, **kwargs)
+    proxy.events, proxy.faults = events, faults
+    return proxy
+
+
+def query(name, kind="A"):
+    return dns.message.make_query(name, kind)
+
+
+def test_table_and_appendix_counts():
+    table = DomainTable()
+    assert len(table.categories) >= 200
+    assert len(set(table.categories.values())) == 6
+    assert all(name.endswith(".example") for name in table.categories)
+    assert {key: len(values) for key, values in CORPUS.items()} == {
+        "education": 20, "child_entertainment": 10, "social_media": 8, "games": 7,
+        "doh": 5, "simulated_blocked_10": 10, "blocked_50": 50}
+    assert len(set(CORPUS["blocked_50"])) == 50
+
+
+def test_registrable_psl_wildcard_exception_private_and_idna():
+    table = DomainTable()
+    for full, expected in [("home.school.edu.vn", "school.edu.vn"),
+        ("a.b.co.uk", "b.co.uk"), ("a.www.ck", "www.ck"),
+        ("x.a.b.ck", "a.b.ck"), ("x.student.blogspot.com", "student.blogspot.com"),
+        ("private.chat.example", "chat.example"), ("www.bücher.de", "xn--bcher-kva.de")]:
+        assert table.registrable(full) == expected
+    assert table.registrable("co.uk") is None
+    assert table.registrable("localhost") is None
+
+
+@pytest.mark.parametrize("bad", ["https://school.example/x", "a..example", "127.0.0.1", "host:53", "a_.example"])
+def test_hostname_rejects_non_dns_input(bad):
+    with pytest.raises(ValueError):
+        hostname(bad)
+
+
+def test_corpus_block_rate_and_education_false_positives():
+    async def check():
+        proxy = make_proxy()
+        blocked = 0
+        for name in CORPUS["blocked_50"]:
+            blocked += (await proxy.resolve(query("sub." + name))).rcode() == dns.rcode.REFUSED
+        assert blocked / 50 >= 0.95
+        for name in CORPUS["education"]:
+            assert (await proxy.resolve(query("sub." + name))).rcode() == dns.rcode.NOERROR
+        assert len(proxy.tray.notices) == 50
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("group", ["social_media", "games", "doh", "simulated_blocked_10"])
+def test_default_permission_blocks_and_doh(group):
+    async def check():
+        proxy = make_proxy()
+        for name in CORPUS[group]:
+            assert (await proxy.resolve(query(name))).rcode() == dns.rcode.REFUSED
+        assert not proxy.upstream.queries
+    asyncio.run(check())
+
+
+def test_nt6_precedes_explicit_category_and_doh_blocks():
+    async def check():
+        rules = [{"domain": name, "category": "age_inappropriate", "action": "block"}
+                 for name in ["111.vn", "school.example", "rescue.example", "dns.google"]]
+        filtering = DomainFilter(policy(domain_rules=rules), school_portals=["school.example"],
+                                 emergency_domains=["rescue.example", "dns.google"], used_seconds=lambda *_: 0)
+        proxy = make_proxy(domain_filter=filtering)
+        for name in ["111.vn", "www.111.vn", "x.school.example", "rescue.example", "dns.google"]:
+            assert (await proxy.resolve(query(name))).rcode() == dns.rcode.NOERROR
+        assert not proxy.tray.notices
+    asyncio.run(check())
+
+
+def test_label_boundaries_unknown_and_entertainment_budget():
+    filtering = DomainFilter(policy(), school_portals=["school.example"], used_seconds=lambda *_: 0)
+    blocked = CORPUS["blocked_50"][0]
+    assert filtering.decision("a." + blocked).blocked
+    assert not filtering.decision("not-" + blocked).blocked
+    assert not filtering.decision(blocked + ".unknown.example").blocked
+    assert filtering.decision("x.school.example").exempt
+    assert not filtering.decision("notschool.example").exempt
+    assert not filtering.decision("school.example.other.example").exempt
+    entertainment = CORPUS["child_entertainment"][0]
+    assert not filtering.decision(entertainment).blocked
+    filtering.used_seconds = lambda category, domain: 1800
+    assert filtering.decision(entertainment).blocked
+    assert not filtering.decision(CORPUS["education"][0]).blocked
+
+
+def test_specific_rule_and_no_appeal_bypass():
+    name = CORPUS["games"][0]
+    filtering = DomainFilter(policy(domain_rules=[
+        {"domain": name, "category": "games", "action": "block"},
+        {"domain": "approved." + name, "category": "games", "action": "allow"}]), school_portals=["school.example"], used_seconds=lambda *_: 0)
+    assert filtering.decision(name).blocked
+    assert not filtering.decision("approved." + name).blocked
+    assert not filtering.decision("x.approved." + name).blocked
+    # No local appeal method changes policy. An effective signed allow is needed.
+    assert filtering.decision("other." + name).blocked
+
+
+@pytest.mark.parametrize("name,target", [("www.google.com", "forcesafesearch.google.com"),
+    ("google.com.vn", "forcesafesearch.google.com"), ("www.bing.com", "strict.bing.com")])
+@pytest.mark.parametrize("kind", ["A", "AAAA"])
+def test_safesearch_rewrite(name, target, kind):
+    async def check():
+        proxy = make_proxy()
+        result = await proxy.resolve(query(name, kind))
+        assert result.rcode() == dns.rcode.NOERROR
+        assert result.answer[0][0].target.to_text() == target + "."
+        assert result.answer[1].name.to_text() == target + "."
+        assert proxy.upstream.queries[0].question[0].name.to_text() == target + "."
+        assert not result.flags & dns.flags.AD
+        assert proxy.events[0].subject in {"google.com", "google.com.vn", "bing.com"}
+    asyncio.run(check())
+
+
+def test_safesearch_failure_and_no_https_hints():
+    async def check():
+        proxy = make_proxy()
+        proxy.upstream.failure = True
+        result = await proxy.resolve(query("google.com"))
+        assert result.rcode() == dns.rcode.SERVFAIL
+        assert not result.answer
+        assert proxy.faults == ["safesearch_unavailable"]
+        assert len(proxy.tray.notices) == 1
+        assert (await proxy.resolve(query("google.com", "HTTPS"))).answer == []
+        assert len(proxy.upstream.queries) == 1
+    asyncio.run(check())
+
+
+def test_events_minimize_subject_with_exact_f3_fields():
+    async def check():
+        proxy = make_proxy()
+        name = CORPUS["blocked_50"][0]
+        await proxy.resolve(query("private." + name))
+        assert [event.type for event in proxy.events] == ["domain_query", "blocked_domain"]
+        for event in proxy.events:
+            assert set(event.model_dump()) == {"ts", "device_id", "child_id", "type", "subject", "duration_sec", "policy_id"}
+            assert event.subject == name
+            assert event.duration_sec == 0
+        await proxy.resolve(query("localhost"))
+        assert len(proxy.events) == 2
+    asyncio.run(check())
+
+
+def test_cache_ttl_ids_and_policy_checks_before_cache():
+    async def check():
+        elapsed = [0]
+        proxy = make_proxy(monotonic=lambda: elapsed[0], cache_size=1)
+        q = query("a.unknown.example")
+        first = await proxy.resolve(q)
+        q.id = (q.id + 1) % 65536
+        elapsed[0] = 10
+        second = await proxy.resolve(q)
+        assert second.id == q.id and second.answer[0].ttl == 50
+        assert first.answer[0].ttl == 60
+        assert len(proxy.upstream.queries) == 1
+        elapsed[0] = 60
+        await proxy.resolve(q)
+        assert len(proxy.upstream.queries) == 2
+        await proxy.resolve(query("other.example"))
+        assert len(proxy.cache) == 1
+        rules = [{"domain": "unknown.example", "category": "unclassified", "action": "block"}]
+        proxy.filter = DomainFilter(policy(domain_rules=rules), school_portals=["school.example"], used_seconds=lambda *_: 0)
+        assert (await proxy.resolve(q)).rcode() == dns.rcode.REFUSED
+    asyncio.run(check())
+
+
+def test_cname_filter_and_nt6_priority():
+    async def check():
+        proxy = make_proxy()
+        proxy.upstream.alias = CORPUS["games"][0]
+        assert (await proxy.resolve(query("alias.example"))).rcode() == dns.rcode.REFUSED
+        assert proxy.events[-1].subject == "alias.example"
+        assert (await proxy.resolve(query("school.example"))).rcode() == dns.rcode.NOERROR
+        proxy.upstream.alias = "google.com"
+        assert (await proxy.resolve(query("search-alias.example"))).rcode() == dns.rcode.SERVFAIL
+    asyncio.run(check())
+
+
+def test_timeout_malformed_and_mismatched_reply():
+    async def check():
+        proxy = make_proxy()
+        proxy.upstream.failure = True
+        assert (await proxy.resolve(query("unknown.example"))).rcode() == dns.rcode.SERVFAIL
+        multi = query("a.example")
+        multi.question.extend(query("b.example").question)
+        assert (await proxy.resolve(multi)).rcode() == dns.rcode.FORMERR
+        async def wrong(q):
+            return dns.message.make_response(query("different.example"))
+        proxy.upstream = wrong
+        assert (await proxy.resolve(query("mismatch.example"))).rcode() == dns.rcode.SERVFAIL
+    asyncio.run(check())
+
+
+def test_expiry_fail_open_without_collection():
+    async def check():
+        proxy = make_proxy(trusted_now=lambda: NOW + timedelta(days=7))
+        assert (await proxy.resolve(query(CORPUS["games"][0]))).rcode() == dns.rcode.NOERROR
+        assert (await proxy.resolve(query("google.com"))).answer[0].rdtype == 1
+        assert not proxy.events
+    asyncio.run(check())
+
+
+def test_real_loopback_udp_tcp_and_shutdown():
+    async def check():
+        proxy = make_proxy()
+        await proxy.start()
+        try:
+            for transport in [dns.asyncquery.udp, dns.asyncquery.tcp]:
+                result = await transport(query("school.example", "AAAA"), "127.0.0.1", port=proxy.port, timeout=2)
+                assert result.answer[0][0].address == "2001:db8::42"
+                result = await transport(query(CORPUS["games"][0]), "127.0.0.1", port=proxy.port, timeout=2)
+                assert result.rcode() == dns.rcode.REFUSED
+        finally:
+            await proxy.close()
+        assert proxy.tcp is None and proxy.udp is None and not proxy.tasks
+    asyncio.run(check())
+
+
+def test_upstream_udp_truncation_falls_back_to_tcp():
+    async def check():
+        loop = asyncio.get_running_loop()
+        class Truncated(asyncio.DatagramProtocol):
+            def connection_made(self, transport):
+                self.transport = transport
+            def datagram_received(self, data, addr):
+                response = dns.message.make_response(dns.message.from_wire(data))
+                response.flags |= dns.flags.TC
+                self.transport.sendto(response.to_wire(), addr)
+        async def tcp(reader, writer):
+            import struct
+            length = struct.unpack("!H", await reader.readexactly(2))[0]
+            q = dns.message.from_wire(await reader.readexactly(length))
+            response = await Resolver()(q)
+            wire = response.to_wire()
+            writer.write(struct.pack("!H", len(wire)) + wire)
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server = await asyncio.start_server(tcp, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        udp, _ = await loop.create_datagram_endpoint(Truncated, local_addr=("127.0.0.1", port))
+        try:
+            result = await Upstream("127.0.0.1", port=port)(query("school.example"))
+            assert result.answer[0][0].address == "192.0.2.42"
+        finally:
+            udp.close()
+            server.close()
+            await server.wait_closed()
+    asyncio.run(check())
+
+
+class Journal:
+    def __init__(self):
+        self.value = None
+    def read(self):
+        return copy.deepcopy(self.value)
+    def write(self, value):
+        self.value = copy.deepcopy(value)
+    def clear(self):
+        self.value = None
+
+
+class SettingsDriver:
+    def __init__(self):
+        self.value = {"dns": ["192.0.2.53"], "chrome": "automatic", "edge": None}
+        self.fail_apply = self.fail_restore = False
+    def snapshot(self):
+        return copy.deepcopy(self.value)
+    def enable(self, snapshot):
+        self.value = {"dns": ["127.0.0.1"], "chrome": "off", "edge": "off"}
+        if self.fail_apply:
+            raise OSError("partial configuration")
+    def restore(self, snapshot):
+        if self.fail_restore:
+            raise OSError("adapter missing")
+        self.value = copy.deepcopy(snapshot)
+
+
+def test_settings_restore_exact_values_partial_apply_and_crash_recovery():
+    driver, journal = SettingsDriver(), Journal()
+    original = driver.snapshot()
+    settings = SettingsTransaction(driver, journal)
+    settings.apply()
+    assert driver.value["chrome"] == "off"
+    with pytest.raises(RuntimeError):
+        settings.apply()
+    SettingsTransaction(driver, journal).restore()  # simulate restart/uninstall
+    assert driver.value == original and journal.read() is None
+    driver.fail_apply = True
+    with pytest.raises(OSError):
+        settings.apply()
+    assert driver.value == original and journal.read() is None
+    driver.fail_apply = False
+    settings.apply()
+    driver.fail_restore = True
+    with pytest.raises(OSError):
+        settings.restore()
+    assert journal.read() == original
+    driver.fail_restore = False
+    settings.restore()
+    settings.restore()
+
+
+def test_proxy_failure_restores_settings_and_visibility_stops():
+    async def check():
+        driver, journal = SettingsDriver(), Journal()
+        original = driver.snapshot()
+        settings = SettingsTransaction(driver, journal)
+        settings.apply()
+        proxy = make_proxy(settings=settings)
+        # Already-active host settings can be restored on any shutdown.
+        await proxy.close()
+        assert driver.value == original
+        proxy = make_proxy()
+        proxy.tray.alive = False
+        with pytest.raises(RuntimeError):
+            await proxy.resolve(query("school.example"))
+        assert proxy.failed.is_set()
+        assert not proxy.upstream.queries
+    asyncio.run(check())
+
+
+def test_run_restores_on_listener_failure_and_emits_fault():
+    async def check():
+        driver, journal = SettingsDriver(), Journal()
+        settings = SettingsTransaction(driver, journal)
+        original = driver.snapshot()
+        proxy = make_proxy(settings=settings)
+        async def start():
+            settings.apply()
+            proxy.failed.set()  # listener failure after adapter configuration
+        proxy.start = start
+        with pytest.raises(RuntimeError):
+            await proxy.run()
+        assert driver.value == original and journal.read() is None
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+    asyncio.run(check())
+
+
+def test_tray_output_and_activity_output_failure_stop_dns():
+    async def check():
+        proxy = make_proxy()
+        async def failed_output(event):
+            raise OSError("durable sink unavailable")
+        proxy.activity_sink = failed_output
+        await proxy.start()
+        try:
+            proxy.spawn(proxy.resolve(query("school.example")))
+            await asyncio.wait_for(proxy.failed.wait(), 1)
+            assert not proxy.upstream.queries
+        finally:
+            await proxy.close()
+    asyncio.run(check())
+
+
+def test_run_stops_without_queries_if_visibility_is_lost():
+    async def check():
+        proxy = make_proxy()
+        running = asyncio.create_task(proxy.run())
+        while proxy.tcp is None:
+            await asyncio.sleep(0)
+        proxy.tray.alive = False
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(running, 2)
+        assert proxy.tcp is None and proxy.udp is None
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+    asyncio.run(check())
+
+
+def test_cache_rechecks_cname_and_purges_expired_hostnames():
+    async def check():
+        elapsed = [0]
+        proxy = make_proxy(monotonic=lambda: elapsed[0])
+        proxy.upstream.alias = "target.example"
+        assert (await proxy.resolve(query("alias.example"))).rcode() == dns.rcode.NOERROR
+        proxy.filter = DomainFilter(policy(domain_rules=[
+            {"domain": "target.example", "category": "games", "action": "block"}]),
+            school_portals=["school.example"], used_seconds=lambda *_: 0)
+        assert (await proxy.resolve(query("alias.example"))).rcode() == dns.rcode.REFUSED
+        assert len(proxy.upstream.queries) == 1
+        elapsed[0] = 60
+        proxy.expire_cache()
+        assert not proxy.cache
+    asyncio.run(check())
+
+
+def test_windows_driver_preserves_policy_types_and_uses_scoped_commands(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from agent import dns_settings
+
+    values = {dns_settings.BROWSERS[0]: ("automatic", 1)}
+    class Key:
+        def __init__(self, path):
+            self.path = path
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+    def read(key, name):
+        if key.path not in values:
+            raise FileNotFoundError
+        return values[key.path]
+    def delete(key, name):
+        if key.path not in values:
+            raise FileNotFoundError
+        del values[key.path]
+    registry = SimpleNamespace(HKEY_LOCAL_MACHINE=1, KEY_READ=2, KEY_SET_VALUE=4,
+        KEY_WOW64_64KEY=8, REG_SZ=1, OpenKey=lambda hive, path, **kw: Key(path),
+        CreateKeyEx=lambda hive, path, **kw: Key(path), QueryValueEx=read,
+        SetValueEx=lambda key, name, reserved, kind, value: values.update({key.path: (value, kind)}),
+        DeleteValue=delete)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(dns_settings, "os", SimpleNamespace(name="nt"))
+    commands = []
+    def run(args, **kwargs):
+        commands.append(args)
+        return SimpleNamespace(stdout=json.dumps([
+            {"index": 7, "family": "ipv4", "servers": ["192.0.2.53", "192.0.2.54"]},
+            {"index": 7, "family": "ipv6", "servers": []}]))
+    driver = dns_settings.WindowsDNSDriver([7], run=run)
+    original = driver.snapshot()
+    driver.enable(original)
+    assert all(value == ("off", 1) for value in values.values())
+    assert "-InterfaceIndex 7" in commands[1][-1]
+    driver.restore(original)
+    assert values == {dns_settings.BROWSERS[0]: ("automatic", 1)}
+    netsh = [cmd for cmd in commands if cmd[0] == "netsh.exe"]
+    assert len(netsh) == 3
+    assert "address=192.0.2.53" in netsh[0]
+    assert "address=192.0.2.54" in netsh[1]
+    assert "source=dhcp" in netsh[2] and "ipv6" in netsh[2]
+    assert all("name=7" in cmd for cmd in netsh)
+
+
+def test_settings_cancellation_waits_for_native_mutation_before_rollback():
+    from threading import Event
+    async def check():
+        entered, release = Event(), Event()
+        order = []
+        def mutate():
+            entered.set()
+            assert release.wait(2)
+            order.append("applied")
+        async def host():
+            try:
+                await settings_call(mutate)
+            finally:
+                order.append("restored")
+        task = asyncio.create_task(host())
+        while not entered.is_set():
+            await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not order
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert order == ["applied", "restored"]
+    asyncio.run(check())
+
+
+def test_no_settings_changes_without_visible_companion():
+    async def check():
+        driver, journal = SettingsDriver(), Journal()
+        proxy = make_proxy(settings=SettingsTransaction(driver, journal))
+        original = driver.snapshot()
+        proxy.tray.alive = False
+        with pytest.raises(RuntimeError):
+            await proxy.start()
+        assert proxy.udp is None and proxy.tcp is None
+        assert driver.value == original and journal.read() is None
+    asyncio.run(check())

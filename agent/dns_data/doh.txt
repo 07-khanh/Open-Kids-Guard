@@ -1,0 +1,6 @@
+# Known endpoints; exact labels and subdomains only. No requests are made.
+dns.google
+cloudflare-dns.com
+mozilla.cloudflare-dns.com
+dns.quad9.net
+doh.opendns.com
