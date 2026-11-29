@@ -1,5 +1,11 @@
 # MMT Project
 
+For the supported **Python 3.13 / Windows 10/11 x64 development baseline**, use
+[Reproducible development setup](./docs/windows-development.md). It covers the
+separate pip-tools runtime/dev locks, fresh environments, explicit database
+seeding and test commands. The legacy usage instructions below are not the
+Milestone 2 setup or Windows release acceptance evidence.
+
 > **OGK-Agent service integration:** the current agent entry point uses the
 > provisioned HTTPS service/tray architecture. See [agent/SERVICE.md](./agent/SERVICE.md)
 > for setup, diagnostics, scope and Windows acceptance gates. The older interactive
@@ -113,13 +119,14 @@ Backend dùng FastAPI, Uvicorn, SQLAlchemy và SQLite. Hai dashboard dùng HTML,
 Từ thư mục gốc, tạo môi trường ảo, cài phụ thuộc và chạy kiểm thử.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r backend/requirements.txt
-python -m pytest -q
+python3.13 -m venv .venv
+.venv/bin/python -m pip install pip==25.2
+.venv/bin/python -m pip install -r requirements/backend.txt -r requirements/windows-agent.txt -r requirements/dev.txt
+.venv/bin/python -m pip check
+.venv/bin/python -m pytest -v
 ```
 
-Trên Windows, có thể dùng `python -m venv .venv` rồi thay `python` trong hai lệnh cuối bằng `.venv\Scripts\python.exe`.
+Trên Windows, dùng `py -3.13 -m venv .venv` và đường dẫn `.venv\Scripts\python.exe` theo [hướng dẫn thiết lập](./docs/windows-development.md).
 
 Để chạy Backend trực tiếp, có thể dùng `python -m backend.serve`. Lệnh hỏi mật khẩu nếu `MMT_PARENT_PASSWORD` chưa được đặt. Nếu gọi Uvicorn trực tiếp, đặt biến này trước khi chạy. Dùng HTTPS khi triển khai bên ngoài mạng LAN tin cậy để bảo vệ thông tin đăng nhập và ghép nối.
 

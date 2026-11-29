@@ -1,0 +1,14 @@
+# Python 3.13; includes legacy agent helper imports used by the backend.
+fastapi>=0.165.0,<0.166
+sqlalchemy>=2.1.9,<2.2
+uvicorn>=0.55.0,<0.56
+pydantic>=2.14.4,<2.15
+passlib[argon2]==1.7.4
+argon2-cffi>=25.1.0,<26
+cryptography>=50.0.2,<51
+psutil>=7.2.2,<8
+websockets>=17.4,<18
+tzdata>=2026.6
+# Explicit Windows transitive dependencies for cross-host compilation.
+greenlet>=3.1
+colorama>=0.4.6

@@ -1,0 +1,17 @@
+-c backend.txt
+# FastAPI/Uvicorn serve authenticated loopback IPC; Pydantic validates contracts.
+fastapi>=0.165.0,<0.166
+uvicorn>=0.55.0,<0.56
+pydantic>=2.14.4,<2.15
+psutil>=7.2.2,<8
+dnspython==2.8.0
+publicsuffix2==2.20191221
+# Private httpcore adapter: update only with real TLS/WSS regression tests.
+httpx==0.28.1
+httpcore==1.0.9
+websockets>=17.4,<18
+cryptography>=50.0.2,<51
+tzdata>=2026.6
+colorama>=0.4.6
+# No dependencies; preserve this exact marker pin on non-Windows build hosts.
+pywin32==311; sys_platform == 'win32'
