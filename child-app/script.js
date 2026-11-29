@@ -283,16 +283,6 @@ const WS_BASE = API_BASE.replace(/^http/, "ws");
                 fetchChildRequests();
                 fetchAllowedRules();
                 fetchUsageStats();
-            } else if (type === "AI_CONTENT_VIOLATION") {
-                playNotificationSound('alert');
-                showDesktopNotification("Cảnh báo nội dung", data.source || "Cảnh báo từ Agent");
-                const alertEl = document.getElementById("ai-content-alert");
-                if (alertEl) {
-                    document.getElementById("ai-alert-title").innerText = `Cảnh báo nội dung · ${data.source || 'Cửa sổ'}`;
-                    document.getElementById("ai-alert-desc").innerText = data.reason || "Agent đã gửi cảnh báo nội dung.";
-                    alertEl.classList.remove("hidden");
-                }
-                showToast(`Cảnh báo nội dung: ${data.source || 'nội dung vi phạm'}`, "rose");
             } else if (type === "CHILD_SWITCHED" || type === "PROFILES_UPDATED") {
                 countdownSeconds = -1;
                 fetchActiveChild();

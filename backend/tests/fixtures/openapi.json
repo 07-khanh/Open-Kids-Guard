@@ -1,0 +1,2861 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Parental Control Backend",
+    "version": "1.3.0"
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "Read Root",
+        "operationId": "read_root__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/control/lock": {
+      "post": {
+        "summary": "Remote Lock",
+        "operationId": "remote_lock_control_lock_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/control/unlock": {
+      "post": {
+        "summary": "Remote Unlock",
+        "operationId": "remote_unlock_control_unlock_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/control/message": {
+      "post": {
+        "summary": "Remote Message",
+        "operationId": "remote_message_control_message_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/create": {
+      "post": {
+        "tags": [
+          "Devices"
+        ],
+        "summary": "Create Device Profile",
+        "description": "Enroll a device for a legacy profile that has no device yet.",
+        "operationId": "create_device_profile_devices_create_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/pair": {
+      "post": {
+        "tags": [
+          "Devices"
+        ],
+        "summary": "Pair Device",
+        "operationId": "pair_device_devices_pair_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePairRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePairResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/": {
+      "get": {
+        "tags": [
+          "Devices"
+        ],
+        "summary": "Get Devices",
+        "description": "Return all registered devices.",
+        "operationId": "get_devices_devices__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Get Devices Devices  Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/{hwid}/config": {
+      "get": {
+        "tags": [
+          "Devices"
+        ],
+        "summary": "Get Device Config",
+        "description": "Return the latest configuration for a device.",
+        "operationId": "get_device_config_devices__hwid__config_get",
+        "parameters": [
+          {
+            "name": "hwid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Hwid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/{device_id}": {
+      "delete": {
+        "tags": [
+          "Devices"
+        ],
+        "summary": "Delete Device",
+        "description": "Delete a device profile.",
+        "operationId": "delete_device_devices__device_id__delete",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/relay/command": {
+      "post": {
+        "tags": [
+          "Relay"
+        ],
+        "summary": "Send Relay Command",
+        "operationId": "send_relay_command_relay_command_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelayCommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/onboarding/config": {
+      "get": {
+        "summary": "Get Onboarding Config",
+        "description": "Lấy cấu hình quy chuẩn gốc.",
+        "operationId": "get_onboarding_config_onboarding_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/onboarding/setup": {
+      "post": {
+        "summary": "Save Onboarding Setup",
+        "description": "Lưu cấu hình quy chuẩn gốc từ Onboarding Setup Wizard.",
+        "operationId": "save_onboarding_setup_onboarding_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardingSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/web-tracking/session": {
+      "get": {
+        "summary": "Web Tracking Session",
+        "operationId": "web_tracking_session_web_tracking_session_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/web-tracking/policy": {
+      "get": {
+        "summary": "Web Tracking Policy",
+        "operationId": "web_tracking_policy_web_tracking_policy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/web-tracking/usage": {
+      "post": {
+        "summary": "Record Web Usage",
+        "operationId": "record_web_usage_web_tracking_usage_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebUsageCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/web-tracking/alert": {
+      "post": {
+        "summary": "Record Adult Website Attempt",
+        "operationId": "record_adult_website_attempt_web_tracking_alert_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebHost"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/telemetry/": {
+      "post": {
+        "summary": "Receive Telemetry",
+        "description": "Nhận siêu dữ liệu thời lượng hoạt động từ Agent hoặc Web tracker.",
+        "operationId": "receive_telemetry_telemetry__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/check-permission/": {
+      "post": {
+        "summary": "Check Permission",
+        "description": "Kiểm tra một web/app có được phép hay không, đồng thời phân loại và trả về hạn mức.",
+        "operationId": "check_permission_check_permission__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckPermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/classify/": {
+      "post": {
+        "summary": "Api Classify",
+        "description": "Assign a reporting category from the hostname or application name.",
+        "operationId": "api_classify_classify__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckPermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/requests/": {
+      "get": {
+        "summary": "Get Child Requests",
+        "description": "Xem lại toàn bộ lịch sử yêu cầu và phản hồi.",
+        "operationId": "get_child_requests_requests__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChildRequestResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Get Child Requests Requests  Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Child Request",
+        "description": "Gửi yêu cầu xin phép mở Web/Phần mềm hoặc xin thêm giờ.",
+        "operationId": "create_child_request_requests__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChildRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChildRequestResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/requests/{request_id}": {
+      "patch": {
+        "summary": "Update Child Request",
+        "description": "Phụ huynh phê duyệt/từ chối yêu cầu và gửi lời phản hồi cho con (NT5).",
+        "operationId": "update_child_request_requests__request_id__patch",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestActionUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChildRequestResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rules/": {
+      "get": {
+        "summary": "Get Rules",
+        "description": "Lấy danh sách các trang web / ứng dụng kèm thời gian giới hạn và thời gian còn lại.",
+        "operationId": "get_rules_rules__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AppWebRuleResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Get Rules Rules  Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Rule",
+        "description": "Phụ huynh thêm quy tắc và cài đặt giới hạn thời gian.",
+        "operationId": "create_rule_rules__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppWebRuleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppWebRuleResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rules/{rule_id}/limit": {
+      "patch": {
+        "summary": "Update Rule Limit",
+        "description": "Phụ huynh điều chỉnh giới hạn thời gian cho một quy tắc cụ thể.",
+        "operationId": "update_rule_limit_rules__rule_id__limit_patch",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetLimitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rules/{rule_id}": {
+      "delete": {
+        "summary": "Delete Rule",
+        "description": "Xóa / thu hồi quy tắc.",
+        "operationId": "delete_rule_rules__rule_id__delete",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reset/usage": {
+      "post": {
+        "summary": "Reset Usage Time",
+        "description": "Reset toàn bộ thời gian sử dụng hôm nay về 0 (Thủ công từ Phụ huynh).",
+        "operationId": "reset_usage_time_reset_usage_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reset/rules": {
+      "post": {
+        "summary": "Reset Rules",
+        "description": "Reset các quy tắc Web & App về mặc định ban đầu.",
+        "operationId": "reset_rules_reset_rules_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reset/requests": {
+      "post": {
+        "summary": "Reset Requests",
+        "description": "Xóa sạch lịch sử yêu cầu của con.",
+        "operationId": "reset_requests_reset_requests_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reset/all": {
+      "post": {
+        "summary": "Reset All System",
+        "description": "Khôi phục cài đặt gốc toàn diện cho hệ thống.",
+        "operationId": "reset_all_system_reset_all_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/usage-stats/": {
+      "get": {
+        "summary": "Get Usage Stats",
+        "description": "Trả về thống kê thời gian sử dụng, thời gian giới hạn và thời gian còn lại.",
+        "operationId": "get_usage_stats_usage_stats__get",
+        "parameters": [
+          {
+            "name": "child_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Child Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageStatsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/curfew/": {
+      "get": {
+        "summary": "Get Curfew",
+        "operationId": "get_curfew_curfew__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurfewResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Update Curfew",
+        "operationId": "update_curfew_curfew__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurfewUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurfewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/children/": {
+      "get": {
+        "summary": "Get Children",
+        "operationId": "get_children_children__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChildProfileResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Get Children Children  Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Child",
+        "operationId": "create_child_children__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChildProfileCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChildProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/children/{child_id}/pairing": {
+      "post": {
+        "summary": "Renew Child Pairing",
+        "operationId": "renew_child_pairing_children__child_id__pairing_post",
+        "parameters": [
+          {
+            "name": "child_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Child Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/children/{child_id}": {
+      "delete": {
+        "summary": "Delete Child",
+        "operationId": "delete_child_children__child_id__delete",
+        "parameters": [
+          {
+            "name": "child_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Child Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/children/assigned": {
+      "get": {
+        "summary": "Get Assigned Child",
+        "operationId": "get_assigned_child_children_assigned_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChildProfileResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/children/login": {
+      "post": {
+        "summary": "Login Child",
+        "operationId": "login_child_children_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChildLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/children/active": {
+      "get": {
+        "summary": "Get Active Child",
+        "operationId": "get_active_child_children_active_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ChildProfileResponse"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Active Child Children Active Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/alerts/": {
+      "get": {
+        "summary": "Get Alerts",
+        "description": "Lấy danh sách các cảnh báo truy cập gần đây.",
+        "operationId": "get_alerts_alerts__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AlertLogResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Get Alerts Alerts  Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Alert",
+        "description": "Ghi nhận cảnh báo khi trẻ cố tình truy cập web lạ hoặc ứng dụng bị cấm.",
+        "operationId": "create_alert_alerts__post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertLogCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertLogResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Clear All Alerts",
+        "description": "Xóa tất cả thông báo cảnh báo.",
+        "operationId": "clear_all_alerts_alerts__delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/alerts/{alert_id}": {
+      "delete": {
+        "summary": "Delete Alert",
+        "description": "Xóa một thông báo cảnh báo.",
+        "operationId": "delete_alert_alerts__alert_id__delete",
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Alert Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AlertLogCreate": {
+        "properties": {
+          "target_value": {
+            "type": "string",
+            "title": "Target Value"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "default": "Truy cập web lạ chưa được cha mẹ cho phép"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "default": "UNAPPROVED_ACCESS"
+          },
+          "is_web": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Web",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_value"
+        ],
+        "title": "AlertLogCreate"
+      },
+      "AlertLogResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "child_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Name"
+          },
+          "attempt_count": {
+            "type": "integer",
+            "title": "Attempt Count",
+            "default": 1
+          },
+          "target_value": {
+            "type": "string",
+            "title": "Target Value"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "default": "UNAPPROVED_ACCESS"
+          },
+          "is_web": {
+            "type": "boolean",
+            "title": "Is Web"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "target_value",
+          "reason",
+          "is_web",
+          "timestamp"
+        ],
+        "title": "AlertLogResponse"
+      },
+      "AppWebRuleCreate": {
+        "properties": {
+          "rule_type": {
+            "type": "string",
+            "title": "Rule Type"
+          },
+          "target_value": {
+            "type": "string",
+            "title": "Target Value"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ALLOW",
+                  "ASK",
+                  "BLOCK"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action",
+            "default": "ALLOW"
+          },
+          "time_limit_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1440.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Limit Minutes",
+            "default": 60
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_type",
+          "target_value"
+        ],
+        "title": "AppWebRuleCreate"
+      },
+      "AppWebRuleResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "rule_type": {
+            "type": "string",
+            "title": "Rule Type"
+          },
+          "target_value": {
+            "type": "string",
+            "title": "Target Value"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "time_limit_minutes": {
+            "type": "integer",
+            "title": "Time Limit Minutes"
+          },
+          "used_minutes": {
+            "type": "integer",
+            "title": "Used Minutes"
+          },
+          "used_seconds": {
+            "type": "integer",
+            "title": "Used Seconds",
+            "default": 0
+          },
+          "remaining_minutes": {
+            "type": "integer",
+            "title": "Remaining Minutes"
+          },
+          "remaining_formatted": {
+            "type": "string",
+            "title": "Remaining Formatted"
+          },
+          "is_expired": {
+            "type": "boolean",
+            "title": "Is Expired"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "rule_type",
+          "target_value",
+          "action",
+          "time_limit_minutes",
+          "used_minutes",
+          "remaining_minutes",
+          "remaining_formatted",
+          "is_expired"
+        ],
+        "title": "AppWebRuleResponse"
+      },
+      "CheckPermissionRequest": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "rule_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "APP",
+                  "WEBSITE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "title": "CheckPermissionRequest"
+      },
+      "ChildLoginRequest": {
+        "properties": {
+          "child_id": {
+            "type": "integer",
+            "title": "Child Id"
+          },
+          "pin": {
+            "type": "string",
+            "pattern": "^[0-9]{4}$",
+            "title": "Pin"
+          }
+        },
+        "type": "object",
+        "required": [
+          "child_id",
+          "pin"
+        ],
+        "title": "ChildLoginRequest"
+      },
+      "ChildProfileCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
+          },
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar",
+            "default": "🧒"
+          },
+          "age": {
+            "type": "integer",
+            "maximum": 18.0,
+            "minimum": 4.0,
+            "title": "Age",
+            "default": 10
+          },
+          "pin": {
+            "type": "string",
+            "pattern": "^[0-9]{4}$",
+            "title": "Pin"
+          },
+          "daily_limit_minutes": {
+            "type": "integer",
+            "maximum": 1440.0,
+            "minimum": 1.0,
+            "title": "Daily Limit Minutes",
+            "default": 120
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "pin"
+        ],
+        "title": "ChildProfileCreate"
+      },
+      "ChildProfileResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "avatar": {
+            "type": "string",
+            "title": "Avatar"
+          },
+          "age": {
+            "type": "integer",
+            "title": "Age"
+          },
+          "daily_limit_minutes": {
+            "type": "integer",
+            "title": "Daily Limit Minutes"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "avatar",
+          "age",
+          "daily_limit_minutes",
+          "is_active"
+        ],
+        "title": "ChildProfileResponse"
+      },
+      "ChildRequestCreate": {
+        "properties": {
+          "request_type": {
+            "type": "string",
+            "title": "Request Type"
+          },
+          "target_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Detail"
+          },
+          "reason_from_child": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason From Child",
+            "default": "Con xin phép cha mẹ"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "requested_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1440.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Minutes",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_type"
+        ],
+        "title": "ChildRequestCreate"
+      },
+      "ChildRequestResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "child_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Name"
+          },
+          "request_type": {
+            "type": "string",
+            "title": "Request Type"
+          },
+          "target_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Detail"
+          },
+          "reason_from_child": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason From Child"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "parent_feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Feedback"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "request_type",
+          "status"
+        ],
+        "title": "ChildRequestResponse"
+      },
+      "CurfewResponse": {
+        "properties": {
+          "bedtime": {
+            "type": "string",
+            "title": "Bedtime"
+          },
+          "wakeup_time": {
+            "type": "string",
+            "title": "Wakeup Time"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "current_time": {
+            "type": "string",
+            "title": "Current Time"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Server Time"
+          },
+          "is_within_curfew": {
+            "type": "boolean",
+            "title": "Is Within Curfew"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bedtime",
+          "wakeup_time",
+          "timezone",
+          "current_time",
+          "server_time",
+          "is_within_curfew"
+        ],
+        "title": "CurfewResponse"
+      },
+      "CurfewUpdateRequest": {
+        "properties": {
+          "bedtime": {
+            "type": "string",
+            "pattern": "^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Bedtime",
+            "default": "22:00"
+          },
+          "wakeup_time": {
+            "type": "string",
+            "pattern": "^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Wakeup Time",
+            "default": "06:00"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          }
+        },
+        "type": "object",
+        "title": "CurfewUpdateRequest"
+      },
+      "DeviceConfigResponse": {
+        "properties": {
+          "device_hwid": {
+            "type": "string",
+            "title": "Device Hwid"
+          },
+          "device_name": {
+            "type": "string",
+            "title": "Device Name"
+          },
+          "child_name": {
+            "type": "string",
+            "title": "Child Name"
+          },
+          "daily_limit_minutes": {
+            "type": "integer",
+            "title": "Daily Limit Minutes"
+          },
+          "bedtime": {
+            "type": "string",
+            "title": "Bedtime"
+          },
+          "wakeup_time": {
+            "type": "string",
+            "title": "Wakeup Time"
+          },
+          "allowed_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Rules"
+          },
+          "blocked_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocked Rules"
+          },
+          "anti_tamper_enabled": {
+            "type": "boolean",
+            "title": "Anti Tamper Enabled",
+            "default": true
+          },
+          "content_filter_enabled": {
+            "type": "boolean",
+            "title": "Content Filter Enabled",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_hwid",
+          "device_name",
+          "child_name",
+          "daily_limit_minutes",
+          "bedtime",
+          "wakeup_time",
+          "allowed_rules",
+          "blocked_rules"
+        ],
+        "title": "DeviceConfigResponse"
+      },
+      "DeviceCreateRequest": {
+        "properties": {
+          "device_name": {
+            "type": "string",
+            "title": "Device Name"
+          },
+          "child_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Profile Id"
+          },
+          "daily_limit_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Limit Minutes",
+            "default": 120
+          },
+          "bedtime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bedtime",
+            "default": "22:00"
+          },
+          "wakeup_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wakeup Time",
+            "default": "06:00"
+          },
+          "blocked_items": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_name"
+        ],
+        "title": "DeviceCreateRequest"
+      },
+      "DevicePairRequest": {
+        "properties": {
+          "device_hwid": {
+            "type": "string",
+            "title": "Device Hwid"
+          },
+          "pairing_code": {
+            "type": "string",
+            "title": "Pairing Code"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform",
+            "default": "Linux"
+          },
+          "ip_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ip Address"
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_hwid",
+          "pairing_code"
+        ],
+        "title": "DevicePairRequest"
+      },
+      "DevicePairResponse": {
+        "properties": {
+          "device_hwid": {
+            "type": "string",
+            "title": "Device Hwid"
+          },
+          "device_name": {
+            "type": "string",
+            "title": "Device Name"
+          },
+          "child_name": {
+            "type": "string",
+            "title": "Child Name"
+          },
+          "daily_limit_minutes": {
+            "type": "integer",
+            "title": "Daily Limit Minutes"
+          },
+          "bedtime": {
+            "type": "string",
+            "title": "Bedtime"
+          },
+          "wakeup_time": {
+            "type": "string",
+            "title": "Wakeup Time"
+          },
+          "allowed_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Rules"
+          },
+          "blocked_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocked Rules"
+          },
+          "anti_tamper_enabled": {
+            "type": "boolean",
+            "title": "Anti Tamper Enabled",
+            "default": true
+          },
+          "content_filter_enabled": {
+            "type": "boolean",
+            "title": "Content Filter Enabled",
+            "default": true
+          },
+          "device_credential": {
+            "type": "string",
+            "title": "Device Credential"
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_hwid",
+          "device_name",
+          "child_name",
+          "daily_limit_minutes",
+          "bedtime",
+          "wakeup_time",
+          "allowed_rules",
+          "blocked_rules",
+          "device_credential"
+        ],
+        "title": "DevicePairResponse"
+      },
+      "DeviceResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "device_name": {
+            "type": "string",
+            "title": "Device Name"
+          },
+          "device_hwid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Hwid"
+          },
+          "pairing_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairing Code"
+          },
+          "pairing_expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairing Expires At"
+          },
+          "is_paired": {
+            "type": "boolean",
+            "title": "Is Paired"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "child_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Profile Id"
+          },
+          "child_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Name"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform",
+            "default": "Linux"
+          },
+          "anti_tamper_active": {
+            "type": "boolean",
+            "title": "Anti Tamper Active",
+            "default": true
+          },
+          "content_filter_active": {
+            "type": "boolean",
+            "title": "Content Filter Active",
+            "default": true
+          },
+          "last_seen": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "device_name",
+          "is_paired",
+          "status"
+        ],
+        "title": "DeviceResponse"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "OnboardingSetupRequest": {
+        "properties": {
+          "learning_limit_minutes": {
+            "type": "integer",
+            "title": "Learning Limit Minutes",
+            "default": 180
+          },
+          "entertainment_limit_minutes": {
+            "type": "integer",
+            "title": "Entertainment Limit Minutes",
+            "default": 45
+          },
+          "bedtime": {
+            "type": "string",
+            "pattern": "^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Bedtime",
+            "default": "22:00"
+          },
+          "wakeup_time": {
+            "type": "string",
+            "pattern": "^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Wakeup Time",
+            "default": "06:00"
+          },
+          "allowed_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Sites",
+            "default": [
+              "khanacademy.org",
+              "wikipedia.org",
+              "duolingo.com"
+            ]
+          },
+          "blocked_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocked Sites",
+            "default": [
+              "youtube.com",
+              "facebook.com",
+              "discord.com",
+              "tiktok.com",
+              "roblox"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "OnboardingSetupRequest"
+      },
+      "RelayCommandRequest": {
+        "properties": {
+          "target_hwid": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Target Hwid"
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Action",
+            "default": "MESSAGE"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_hwid"
+        ],
+        "title": "RelayCommandRequest"
+      },
+      "RequestActionUpdate": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "APPROVED",
+              "REJECTED"
+            ],
+            "title": "Status"
+          },
+          "parent_feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Feedback"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "RequestActionUpdate"
+      },
+      "SetLimitRequest": {
+        "properties": {
+          "target_name": {
+            "type": "string",
+            "title": "Target Name"
+          },
+          "time_limit_minutes": {
+            "type": "integer",
+            "title": "Time Limit Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_name",
+          "time_limit_minutes"
+        ],
+        "title": "SetLimitRequest"
+      },
+      "TelemetryCreate": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_name",
+          "duration_seconds"
+        ],
+        "title": "TelemetryCreate"
+      },
+      "UsageItemResponse": {
+        "properties": {
+          "app_name": {
+            "type": "string",
+            "title": "App Name"
+          },
+          "rule_type": {
+            "type": "string",
+            "enum": [
+              "APP",
+              "WEBSITE"
+            ],
+            "title": "Rule Type"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "title": "Duration Minutes"
+          },
+          "duration_formatted": {
+            "type": "string",
+            "title": "Duration Formatted"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "tag": {
+            "type": "string",
+            "title": "Tag"
+          },
+          "icon": {
+            "type": "string",
+            "title": "Icon"
+          },
+          "badge_color": {
+            "type": "string",
+            "title": "Badge Color"
+          },
+          "percentage": {
+            "type": "number",
+            "title": "Percentage"
+          },
+          "time_limit_minutes": {
+            "type": "integer",
+            "title": "Time Limit Minutes"
+          },
+          "remaining_minutes": {
+            "type": "integer",
+            "title": "Remaining Minutes"
+          },
+          "remaining_formatted": {
+            "type": "string",
+            "title": "Remaining Formatted"
+          },
+          "is_expired": {
+            "type": "boolean",
+            "title": "Is Expired"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_name",
+          "rule_type",
+          "duration_minutes",
+          "duration_formatted",
+          "category",
+          "tag",
+          "icon",
+          "badge_color",
+          "percentage",
+          "time_limit_minutes",
+          "remaining_minutes",
+          "remaining_formatted",
+          "is_expired"
+        ],
+        "title": "UsageItemResponse"
+      },
+      "UsageStatsResponse": {
+        "properties": {
+          "total_minutes": {
+            "type": "integer",
+            "title": "Total Minutes"
+          },
+          "total_formatted": {
+            "type": "string",
+            "title": "Total Formatted"
+          },
+          "learning_minutes": {
+            "type": "integer",
+            "title": "Learning Minutes"
+          },
+          "learning_seconds": {
+            "type": "integer",
+            "title": "Learning Seconds",
+            "default": 0
+          },
+          "learning_formatted": {
+            "type": "string",
+            "title": "Learning Formatted"
+          },
+          "entertainment_minutes": {
+            "type": "integer",
+            "title": "Entertainment Minutes"
+          },
+          "entertainment_seconds": {
+            "type": "integer",
+            "title": "Entertainment Seconds",
+            "default": 0
+          },
+          "entertainment_formatted": {
+            "type": "string",
+            "title": "Entertainment Formatted"
+          },
+          "social_minutes": {
+            "type": "integer",
+            "title": "Social Minutes"
+          },
+          "social_seconds": {
+            "type": "integer",
+            "title": "Social Seconds",
+            "default": 0
+          },
+          "social_formatted": {
+            "type": "string",
+            "title": "Social Formatted"
+          },
+          "utilities_minutes": {
+            "type": "integer",
+            "title": "Utilities Minutes"
+          },
+          "utilities_seconds": {
+            "type": "integer",
+            "title": "Utilities Seconds",
+            "default": 0
+          },
+          "unclassified_seconds": {
+            "type": "integer",
+            "title": "Unclassified Seconds",
+            "default": 0
+          },
+          "adult_seconds": {
+            "type": "integer",
+            "title": "Adult Seconds",
+            "default": 0
+          },
+          "utilities_formatted": {
+            "type": "string",
+            "title": "Utilities Formatted"
+          },
+          "is_bedtime": {
+            "type": "boolean",
+            "title": "Is Bedtime",
+            "default": false
+          },
+          "bedtime_hour": {
+            "type": "string",
+            "title": "Bedtime Hour",
+            "default": "22:00"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Server Time"
+          },
+          "wakeup_hour": {
+            "type": "string",
+            "title": "Wakeup Hour",
+            "default": "06:00"
+          },
+          "child_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Name",
+            "default": "Chưa có hồ sơ"
+          },
+          "daily_limit_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Limit Minutes",
+            "default": 120
+          },
+          "remaining_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Minutes",
+            "default": 120
+          },
+          "total_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Seconds",
+            "default": 0
+          },
+          "remaining_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Seconds",
+            "default": 7200
+          },
+          "extension_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extension Label"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UsageItemResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_minutes",
+          "total_formatted",
+          "learning_minutes",
+          "learning_formatted",
+          "entertainment_minutes",
+          "entertainment_formatted",
+          "social_minutes",
+          "social_formatted",
+          "utilities_minutes",
+          "utilities_formatted",
+          "timezone",
+          "server_time",
+          "items"
+        ],
+        "title": "UsageStatsResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "WebHost": {
+        "properties": {
+          "host": {
+            "type": "string",
+            "maxLength": 253,
+            "minLength": 1,
+            "title": "Host"
+          }
+        },
+        "type": "object",
+        "required": [
+          "host"
+        ],
+        "title": "WebHost"
+      },
+      "WebUsageCreate": {
+        "properties": {
+          "host": {
+            "type": "string",
+            "maxLength": 253,
+            "minLength": 1,
+            "title": "Host"
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Duration Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "host",
+          "duration_seconds"
+        ],
+        "title": "WebUsageCreate"
+      }
+    }
+  }
+}

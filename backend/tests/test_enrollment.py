@@ -291,16 +291,12 @@ def test_curfew_defaults_to_vietnam_and_honors_saved_timezone(parent_credentials
         engine.dispose()
 
 
-def test_content_check_distinguishes_domain_policy_and_supplied_text(parent_credentials):
+def test_content_inspection_routes_are_not_exposed(parent_credentials):
     with TestClient(main.app, headers=basic(parent_credentials)) as parent:
-        def check(**data):
-            return parent.post("/ai/content-check", json=data)
-
-        assert check().status_code == 422
-        assert check(image_base64="dGVzdA==").status_code == 422
-        assert check(url="https://school.example/lesson-about-porn").json()["is_safe"] is True
-        assert check(url="https://test-p0rn.example/").json()["suggested_action"] == "BLOCK_AND_CLOSE"
-        assert check(text_content="Hướng dẫn cá cược trực tuyến").json()["suggested_action"] == "WARN"
+        paths = parent.get("/openapi.json").json()["paths"]
+        for route in ("/ai/content-check", "/web-tracking/content-warning"):
+            assert route not in paths
+            assert parent.post(route, json={"text_content": "must not be inspected"}).status_code == 404
 
 
 def test_report_labels_vnoi_and_previously_recorded_adult_usage(parent_credentials):
@@ -531,7 +527,7 @@ def test_free_browsing_blocks_adult_domains_and_enforces_website_limits(parent_c
 
 
 
-def test_suspected_content_warns_without_blocking_until_parent_decides(parent_credentials):
+def test_content_warning_route_is_removed_for_extension_sessions(parent_credentials):
     with (
         TestClient(main.app, headers=basic(parent_credentials)) as parent,
         TestClient(main.app) as agent,
@@ -547,17 +543,8 @@ def test_suspected_content_warns_without_blocking_until_parent_decides(parent_cr
         host = "unclassified-metadata.example"
         route = "/web-tracking/content-warning"
         assert agent.post(route, json={"host": host}).status_code == 401
-        for target in ("oj.vnoi.info", host, host, "www.youtube.com"):
-            assert child.post(route, headers=headers, json={"host": target}).status_code == 200
-        warnings = [a for a in parent.get("/alerts/").json() if a["category"] == "SUSPECTED_ADULT_WEBSITE"]
-        assert [(item["target_value"], item["attempt_count"]) for item in warnings] == [(host, 2)]
-        platform = [a for a in parent.get("/alerts/").json() if a["category"] == "SUSPECTED_PLATFORM_CONTENT"]
-        assert [item["target_value"] for item in platform] == ["youtube.com"]
-        assert host not in child.get("/web-tracking/policy", headers=headers).json()["blocked"]
-        assert parent.post("/rules/", json={
-            "rule_type": "WEBSITE", "target_value": host, "action": "BLOCK",
-        }).status_code == 201
-        assert host in child.get("/web-tracking/policy", headers=headers).json()["blocked"]
+        assert child.post(route, headers=headers, json={"host": host}).status_code == 401
+        assert not [a for a in parent.get("/alerts/").json() if a["target_value"] == host]
 
 
 
@@ -576,7 +563,6 @@ def test_approvals_expire_at_household_midnight_and_app_aliases_share_usage(pare
     def clock(timezone_name):
         return instant.astimezone(ZoneInfo(timezone_name))
 
-    monkeypatch.setattr(main, "curfew_clock", clock)
     monkeypatch.setattr(curfew, "curfew_clock", clock)
     with (
         TestClient(main.app, headers=basic(parent_credentials)) as parent,

@@ -72,7 +72,7 @@ async def cloud_relay_endpoint(
             message_type = message.get("type")
             if message_type == "PING":
                 await websocket.send_json({"type": "PONG", "timestamp": time.time()})
-            elif message_type in ("AGENT_ONLINE", "TELEMETRY", "AI_CONTENT_VIOLATION", "UNAPPROVED_ATTEMPT"):
+            elif message_type in ("AGENT_ONLINE", "TELEMETRY", "UNAPPROVED_ATTEMPT"):
                 message["device_hwid"] = device_hwid
                 await manager.send_to_device("parent_dashboard", message)
     except WebSocketDisconnect:

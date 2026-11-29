@@ -188,10 +188,9 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                             showDesktopNotification("📩 Yêu cầu mới từ con!", `Bé vừa xin: "${data.data?.target_detail || ''}"\nLý do: ${data.data?.reason_from_child || ''}`);
                             showToast(`🔔 Bé vừa xin phép: "${data.data.target_detail}" - Lý do: ${data.data.reason_from_child}`, "info");
                             fetchRequests();
-                        } else if (["ADULT_WEBSITE_BLOCKED", "SUSPECTED_ADULT_WEBSITE", "SUSPECTED_PLATFORM_CONTENT"].includes(data.type)) {
+                        } else if (data.type === "ADULT_WEBSITE_BLOCKED") {
                             if (data.first_attempt) {
-                                const suspected = data.type !== "ADULT_WEBSITE_BLOCKED";
-                                const text = `${data.child_name || "Máy con"} · ${suspected ? "Nghi ngờ 18+" : "Đã chặn"} ${data.domain}`;
+                                const text = `${data.child_name || "Máy con"} · Đã chặn ${data.domain}`;
                                 playNotificationSound("alert");
                                 showDesktopNotification("Cảnh báo 18+", text);
                                 showToast(text, "danger");
@@ -208,11 +207,6 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                             document.getElementById("alert-desc").innerText = data.message || "Ứng dụng chưa được phép và đã bị chặn lại.";
                             banner.classList.remove("hidden");
                             showToast(`⚠️ Con vừa cố mở web/app lạ chưa xin phép: "${data.app_name}"`, "danger");
-                            fetchAlerts();
-                        } else if (data.type === "AI_CONTENT_VIOLATION") {
-                            playNotificationSound('alert');
-                            showDesktopNotification("Cảnh báo nội dung", `Nguồn cảnh báo: "${data.source}" (${data.reason})`);
-                            showToast(`🚨 Cảnh báo nội dung: "${data.source}" (${data.reason})`, "danger");
                             fetchAlerts();
                         } else if (data.type === "DEVICE_CREATED" || data.type === "DEVICE_PAIRED" || data.type === "DEVICE_CONNECTED_WAN" || data.type === "DEVICE_DISCONNECTED_WAN") {
                             if (data.type === "DEVICE_PAIRED") {
@@ -937,23 +931,15 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                     let catBadge = `<span class="text-[9px] bg-blue-100 text-blue-800 border border-blue-200 font-bold px-1.5 py-0.5 rounded">⚠️ Web Lạ Chưa Phép</span>`;
                     if (a.category === "ADULT_WEBSITE") {
                         catBadge = '<span class="text-[10px] bg-rose-600 text-white font-bold px-1.5 py-0.5 rounded">18+</span>';
-                    } else if (a.category === "SUSPECTED_ADULT_WEBSITE") {
-                        catBadge = '<span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Nghi ngờ 18+</span>';
-                    } else if (a.category === "SUSPECTED_PLATFORM_CONTENT") {
-                        catBadge = '<span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Nghi ngờ trong video</span>';
                     } else if (a.category === "APP_LIMIT_REACHED") {
                         catBadge = '<span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Ứng dụng hết giờ</span>';
-                    } else if (a.category === "AI_CONTENT_TEXT") {
-                        catBadge = `<span class="text-[9px] bg-rose-600 text-white font-bold px-1.5 py-0.5 rounded shadow-xs">Cảnh báo văn bản</span>`;
-                    } else if (a.category === "AI_CONTENT_IMAGE") {
-                        catBadge = `<span class="text-[9px] bg-purple-600 text-white font-bold px-1.5 py-0.5 rounded shadow-xs">Cảnh báo hình ảnh</span>`;
                     } else if (a.category === "ANTI_TAMPER_ATTEMPT") {
                         catBadge = `<span class="text-[9px] bg-amber-500 text-white font-bold px-1.5 py-0.5 rounded shadow-xs">🔒 Chống Tắt Ngầm</span>`;
                     } else if (a.category === "BLOCKED_APP") {
                         catBadge = `<span class="text-[9px] bg-rose-100 text-rose-800 border border-rose-300 font-bold px-1.5 py-0.5 rounded">🛑 Ứng Dụng Cấm</span>`;
                     }
 
-                    const canBlockDomain = !["ADULT_WEBSITE", "SUSPECTED_PLATFORM_CONTENT", "APP_LIMIT_REACHED"].includes(a.category);
+                    const canBlockDomain = !["ADULT_WEBSITE", "APP_LIMIT_REACHED"].includes(a.category);
                     return `
                         <div class="p-3.5 bg-rose-50/70 border border-rose-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                             <div class="flex items-center gap-2.5">
@@ -968,11 +954,11 @@ const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/agent/parent_dashboard";
                                 </div>
                             </div>
                             <div class="flex items-center gap-1.5 self-end sm:self-auto">
-                                ${canBlockDomain && a.category !== "SUSPECTED_ADULT_WEBSITE" ? `<button data-argument="${escapeHtml(a.target_value)}" onclick="quickAllowAlert(this.dataset.argument, ${a.is_web})" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs transition">
+                                ${canBlockDomain ? `<button data-argument="${escapeHtml(a.target_value)}" onclick="quickAllowAlert(this.dataset.argument, ${a.is_web})" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs transition">
                                     ✅ Cho phép
                                 </button>` : ""}
                                 ${canBlockDomain ? `<button data-argument="${escapeHtml(a.target_value)}" onclick="quickBlockAlert(this.dataset.argument, ${a.is_web})" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold shadow-xs transition">
-                                    ${a.category === "SUSPECTED_ADULT_WEBSITE" ? "Chặn tên miền" : "⛔ Chặn"}
+                                    ⛔ Chặn
                                 </button>
                                 ` : ""}
                                 <button onclick="deleteAlert(${a.id})" class="p-1 text-slate-400 hover:text-rose-600 transition" title="Xóa cảnh báo">

@@ -1,0 +1,117 @@
+"""F3 activity fields are closed; delivery metadata and security records are separate."""
+
+from enum import StrEnum
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, IPvAnyAddress, TypeAdapter, model_validator
+
+from .base import Code, Contract, Domain, ProcessName, Seconds, Timestamp
+from .identity import Principal, Role
+from .policy import Policy
+
+
+class ActivityType(StrEnum):
+    APP_START = "app_start"
+    APP_STOP = "app_stop"
+    DOMAIN_QUERY = "domain_query"
+    BLOCKED_APP = "blocked_app"
+    BLOCKED_DOMAIN = "blocked_domain"
+    QUOTA_WARNING = "quota_warning"
+    LOCKED = "locked"
+    UNLOCK_REQUEST = "unlock_request"
+    OVERRIDE_GRANTED = "override_granted"
+
+
+class ActivityEvent(Contract):
+    ts: Timestamp
+    device_id: UUID
+    child_id: UUID
+    type: ActivityType
+    subject: Annotated[str, Field(strict=True, min_length=1, max_length=253)]
+    duration_sec: Seconds
+    policy_id: UUID
+
+    @model_validator(mode="after")
+    def minimal_subject(self):
+        if self.type in {ActivityType.DOMAIN_QUERY, ActivityType.BLOCKED_DOMAIN}:
+            TypeAdapter(Domain).validate_python(self.subject)
+        elif self.type in {ActivityType.APP_START, ActivityType.APP_STOP, ActivityType.BLOCKED_APP}:
+            TypeAdapter(ProcessName).validate_python(self.subject)
+        elif self.subject != "mmt-agent.exe":
+            raise ValueError("machine-level events use the fixed agent basename")
+        if self.type not in {ActivityType.APP_STOP, ActivityType.DOMAIN_QUERY} and self.duration_sec != 0:
+            raise ValueError("only completed app/domain intervals carry usage duration")
+        return self
+
+
+class DeliveredEvent(Contract):
+    idempotency_key: UUID
+    event: ActivityEvent
+
+
+class ActivityBatch(Contract):
+    schema_version: Literal[1] = 1
+    batch_id: UUID
+    device_id: UUID
+    child_id: UUID
+    events: Annotated[tuple[DeliveredEvent, ...], Field(min_length=1, max_length=500)]
+
+    @model_validator(mode="after")
+    def consistent_batch(self):
+        if len({entry.idempotency_key for entry in self.events}) != len(self.events):
+            raise ValueError("duplicate idempotency keys in batch")
+        if any((entry.event.device_id, entry.event.child_id) != (self.device_id, self.child_id) for entry in self.events):
+            raise ValueError("mixed device/child batch")
+        return self
+
+
+class EventReceipt(Contract):
+    idempotency_key: UUID
+    status: Literal["accepted", "duplicate", "conflict", "deleted_profile"]
+
+
+class BatchReceipt(Contract):
+    batch_id: UUID
+    receipts: tuple[EventReceipt, ...]
+
+
+class AuditSnapshot(Contract):
+    """Allowlisted change data; never an arbitrary request/DB dump or secret."""
+    policy: Policy | None = None
+    role: Role | None = None
+    child_id: UUID | None = None
+    device_id: UUID | None = None
+    enabled: bool | None = None
+    grant_seconds: Seconds | None = None
+
+
+class AuditLog(Contract):
+    audit_id: UUID
+    ts: Timestamp
+    actor: Principal
+    source_ip: IPvAnyAddress
+    parent_id: UUID
+    child_id: UUID | None = None
+    action: Literal["policy_changed", "device_enrolled", "device_revoked", "role_changed",
+                    "override_granted", "data_deleted", "credentials_reset"]
+    before: AuditSnapshot | None
+    after: AuditSnapshot | None
+
+
+class SecurityEvent(Contract):
+    security_event_id: UUID
+    ts: Timestamp
+    device_id: UUID
+    child_id: UUID
+    type: Literal["clock_rollback", "clock_jump", "untrusted_reboot_time", "policy_rejected",
+                  "tray_unavailable", "dns_unavailable", "queue_pressure"]
+    policy_id: UUID | None = None
+    reason_code: Code
+
+
+class ClockTamperEvent(SecurityEvent):
+    type: Literal["clock_rollback", "clock_jump", "untrusted_reboot_time"]
+    previous_wall_time: Timestamp
+    observed_wall_time: Timestamp
+    elapsed_monotonic_sec: Seconds

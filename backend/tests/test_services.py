@@ -1,9 +1,7 @@
 from datetime import datetime
 from types import SimpleNamespace
-from unicodedata import normalize
 
 from agent import blocker
-from agent.ai_filter.text_analyzer import AITextAnalyzer
 
 from app.services.classification import (
     classify_item,
@@ -44,16 +42,6 @@ def test_web_classification_matches_whole_domain_labels():
     assert classify_item("youtube-help.example")["tag"] == "OTHER"
     assert classify_item("youtube.com.example")["tag"] == "OTHER"
     assert classify_item("winword.exe")["tag"] == "LEARNING"
-
-
-def test_text_rules_warn_for_normalized_keywords_and_skip_partial_words():
-    analyzer = AITextAnalyzer()
-    assert analyzer.analyze("Alphabet practice in Sussex")["is_safe"]
-    assert analyzer.analyze("Blood pressure in a biology lesson")["is_safe"]
-    assert analyzer.analyze("Giáo dục giới tính")["is_safe"]
-    result = analyzer.analyze(normalize("NFD", "Cá cược trực tuyến"))
-    assert result["category"] == "GAMBLING"
-    assert result["suggested_action"] == "WARN"
 
 
 def test_app_blocker_closes_only_matching_executable(monkeypatch):

@@ -78,11 +78,11 @@ Tiện ích đo thời gian khi tab được chọn và cửa sổ trình duyệ
 
 Tên miền 18+ thuộc bộ lọc bị chặn trước khi tải. Trang thông báo cho trẻ biết lý do và dashboard phụ huynh nhận cảnh báo có tên miền, hồ sơ và thời điểm. Các lần thử lại trên cùng tên miền trong vòng 5 phút được gộp. Tiện ích cần một phiên Góc Của Con đã đăng nhập để gửi cảnh báo. Bộ lọc áp dụng theo tên miền, nên nội dung 18+ bên trong một nền tảng thông thường có thể lọt qua.
 
-Tiện ích kiểm tra tiêu đề, mô tả và một số đề mục hiển thị của trang chưa phân loại. Trên YouTube, tiện ích cũng xét các trang video, Shorts và livestream. Khi từ khóa khớp, tiện ích chỉ gửi tên miền. Cảnh báo trên YouTube được ghi riêng để phụ huynh xem xét mà không áp dụng chặn toàn bộ YouTube từ mục cảnh báo. Với trang chưa phân loại khác, phụ huynh có thể chọn **Chặn tên miền**. Lớp này chạy sau khi trang đã bắt đầu tải. Độ bao phủ phụ thuộc vào văn bản trang cung cấp và các từ khóa hiện có.
+Tiện ích chỉ lọc theo tên miền và gửi tín hiệu hoạt động để đếm giờ. Tiện ích không kiểm tra tiêu đề, mô tả, đề mục hay nội dung trang, kể cả video YouTube.
 
 Máy phụ huynh có thể đặt `MMT_ADULT_DOMAINS_FILE` trỏ tới một file UTF-8 với mỗi tên miền trên một dòng. Backend đọc lại file định kỳ và gửi danh sách bổ sung cho tiện ích. Có thể cập nhật file từ một nguồn đã kiểm duyệt mà không gửi lịch sử duyệt web ra ngoài MMT. File hỗ trợ tối đa 10.000 tên miền và dung lượng tối đa khoảng 1 MiB.
 
-Agent áp dụng quy tắc ứng dụng theo tên tiến trình, ví dụ `RobloxPlayerBeta.exe` hoặc `roblox`. Với quy tắc **Cho mở** có hạn mức riêng, Agent đóng ứng dụng khi chạm hạn mức đo được. Thời gian web trong Chrome/Edge tiếp tục được quản lý theo tên miền. Chế độ giám sát tiến trình chỉ chạy khi Agent được khởi động riêng với `--supervisor`. API `/ai/content-check` kiểm tra tên miền và cảnh báo khi văn bản được gửi vào khớp từ khóa. Phiên bản hiện tại chưa có mô hình AI quét nội dung trang, hình ảnh hoặc màn hình của trẻ.
+Agent áp dụng quy tắc ứng dụng theo tên tiến trình, ví dụ `RobloxPlayerBeta.exe` hoặc `roblox`. Với quy tắc **Cho mở** có hạn mức riêng, Agent đóng ứng dụng khi chạm hạn mức đo được. Thời gian web trong Chrome/Edge tiếp tục được quản lý theo tên miền. Chế độ giám sát tiến trình chỉ chạy khi Agent được khởi động riêng với `--supervisor`. Các đường dẫn phân tích văn bản/hình ảnh đã được gỡ khỏi luồng chạy; API `/ai/content-check` không còn được cung cấp.
 
 ### 4. Đặt giờ giới nghiêm
 
@@ -99,6 +99,8 @@ Các lượt duyệt mở web/app và cộng giờ được cấp trong ngày hi
 - `GoChan_MayCon.bat` và `GoChan_MayCon.sh` dùng để khôi phục khi mục chặn MMT còn sót trong file `hosts` sau khi Agent đã tắt, chẳng hạn sau một lần tắt máy đột ngột. Agent tự dọn các mục này khi thoát bình thường. Việc chạy công cụ khôi phục chỉ tác động đến lớp chặn qua `hosts`.
 
 ## Phát triển và kiểm thử
+
+Hợp đồng giao thức chuẩn của Milestone 1 nằm trong [shared/contracts](./shared/contracts/README.md): ownership/RBAC, chính sách ký Ed25519, sự kiện F3, heartbeat/lệnh và IPC cục bộ. Đây là hợp đồng cho các milestone tiếp theo; API cũ chưa chuyển sang toàn bộ giao thức mới.
 
 Backend dùng FastAPI, Uvicorn, SQLAlchemy và SQLite. Hai dashboard dùng HTML, JavaScript, Tailwind CSS và Chart.js, với tài nguyên được phục vụ từ Backend. Agent dùng Python và WebSocket để đồng bộ, còn tiện ích trình duyệt nằm trong `browser-extension`.
 

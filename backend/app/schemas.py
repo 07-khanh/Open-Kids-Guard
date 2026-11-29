@@ -154,11 +154,11 @@ class ChildLoginRequest(BaseModel):
     child_id: int
     pin: str = Field(pattern=r"^[0-9]{4}$")
 
-# Schemas cho Cảnh báo truy cập web lạ / chưa phép & AI Content Filter
+# Schemas cho Cảnh báo truy cập web lạ / chưa phép
 class AlertLogCreate(BaseModel):
     target_value: str
     reason: Optional[str] = "Truy cập web lạ chưa được cha mẹ cho phép"
-    category: Optional[str] = "UNAPPROVED_ACCESS" # 'AI_CONTENT_TEXT', 'AI_CONTENT_IMAGE', 'ANTI_TAMPER_ATTEMPT', 'UNAPPROVED_ACCESS'
+    category: Optional[str] = "UNAPPROVED_ACCESS"
     is_web: Optional[bool] = True
 
 class AlertLogResponse(BaseModel):
@@ -251,22 +251,6 @@ class DeviceConfigResponse(BaseModel):
 
 class DevicePairResponse(DeviceConfigResponse):
     device_credential: str
-
-
-# Schemas cho AI Content Filter
-class ContentFilterAnalysisRequest(BaseModel):
-    text_content: Optional[str] = Field(default=None, max_length=8000)
-    window_title: Optional[str] = Field(default=None, max_length=512)
-    url: Optional[str] = Field(default=None, max_length=2048)
-    image_base64: Optional[str] = None
-
-class ContentFilterResult(BaseModel):
-    is_safe: bool
-    violation_category: Optional[str] = None # 'ADULT', 'VIOLENCE', 'GAMBLING', 'TOXIC', None
-    confidence: float = 0.0
-    reason: Optional[str] = None
-    suggested_action: str = "ALLOW" # 'ALLOW', 'BLOCK_AND_CLOSE', 'WARN'
-
 
 
 ChildProfileResponse.model_rebuild()

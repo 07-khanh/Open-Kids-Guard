@@ -12,6 +12,8 @@ from app import main
 from app.main import app
 from app import database, models
 from app.routers import relay
+from app.services import resets, usage
+from app.services.realtime import manager
 
 
 # ============================================================
@@ -378,8 +380,8 @@ def test_daily_rollover_and_usage_reset(tmp_path):
         db.commit()
 
         # Thực thi hàm chuẩn hóa daily reset
-        assert main.perform_daily_reset(db, today_str="2099-01-01", automatic=True)
-        assert not main.perform_daily_reset(db, today_str="2099-01-01", automatic=True)
+        assert resets.perform_daily_reset(db, today_str="2099-01-01", automatic=True)
+        assert not resets.perform_daily_reset(db, today_str="2099-01-01", automatic=True)
 
         # Kiểm tra kết quả
         refreshed_rule = db.query(models.AppWebRule).filter(
@@ -413,7 +415,6 @@ def test_rollover_and_usage_at_vietnam_midnight(tmp_path, monkeypatch):
     def clock(timezone_name):
         return instant.astimezone(ZoneInfo(timezone_name))
 
-    monkeypatch.setattr(main, "curfew_clock", clock)
     monkeypatch.setattr(curfew, "curfew_clock", clock)
     try:
         with database.SessionLocal(bind=engine) as db:
@@ -422,17 +423,17 @@ def test_rollover_and_usage_at_vietnam_midnight(tmp_path, monkeypatch):
                 app_name="example.org", duration_seconds=40, timestamp=instant.replace(tzinfo=None),
             ))
             db.commit()
-            assert main.web_usage_seconds(db, None) == {"example.org": 40}
-            assert not main.perform_daily_reset(db, automatic=True)
+            assert usage.web_usage_seconds(db, None) == {"example.org": 40}
+            assert not resets.perform_daily_reset(db, automatic=True)
 
             instant = datetime(2026, 11, 20, 17, 0, tzinfo=timezone.utc)
-            assert main.web_usage_seconds(db, None) == {}
+            assert usage.web_usage_seconds(db, None) == {}
             db.add(models.MinimalTelemetryLog(
                 app_name="example.org", duration_seconds=10, timestamp=instant.replace(tzinfo=None),
             ))
             db.commit()
-            assert main.perform_daily_reset(db, automatic=True)
-            assert main.web_usage_seconds(db, None) == {"example.org": 10}
+            assert resets.perform_daily_reset(db, automatic=True)
+            assert usage.web_usage_seconds(db, None) == {"example.org": 10}
             assert db.query(models.MinimalTelemetryLog).count() == 1
     finally:
         engine.dispose()
@@ -442,7 +443,7 @@ def test_reset_usage_endpoint(client, mock_db, monkeypatch):
     rule = models.AppWebRule(used_minutes=45)
     mock_db.query_results[models.AppWebRule] = [rule]
     broadcast = AsyncMock()
-    monkeypatch.setattr(main.manager, "broadcast_json", broadcast)
+    monkeypatch.setattr(manager, "broadcast_json", broadcast)
     query = MagicMock(wraps=mock_db.query)
     monkeypatch.setattr(mock_db, "query", query)
 

@@ -136,6 +136,6 @@ class AlertLog(Base):
     id = Column(Integer, primary_key=True, autoincrement=True, index=True)
     target_value = Column(String(255), nullable=False)
     reason = Column(String(255), nullable=False)
-    category = Column(String(50), default="UNAPPROVED_ACCESS") # 'AI_CONTENT_TEXT', 'AI_CONTENT_IMAGE', 'ANTI_TAMPER_ATTEMPT', 'UNAPPROVED_ACCESS'
+    category = Column(String(50), default="UNAPPROVED_ACCESS")
     is_web = Column(Boolean, default=True)
     timestamp = Column(DateTime, server_default=func.now(), default=datetime.utcnow)

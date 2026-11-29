@@ -181,66 +181,42 @@ test("only the foreground tab is counted across connection renewals, blur and lo
 });
 
 
-test("metadata warnings send only the domain and skip classified websites", async () => {
-    const browser = fakeBrowser({ targets: [], classified: ["known.example", "youtube.com"], track_unrestricted: true });
-    await browser.connect();
-    for (const url of [
-        "https://new.example/article", "https://sub.known.example/article",
-        "https://www.youtube.com/results?search_query=example", "https://www.youtube.com/watch?v=video-id",
-    ]) {
-        browser.navigate(url);
-        const result = await browser.message({ type: "suspected-adult-content" }, {
-            url, frameId: 0, tab: { id: 4, active: true },
-        });
-        assert.equal(result.handled, true);
-    }
-    assert.deepEqual(browser.warnings, [{ host: "new.example" }, { host: "youtube.com" }]);
-    assert.deepEqual(browser.writes, []);
-});
-
-function contentFixture(url) {
+function pulseFixture() {
     let tick;
     const sent = [];
-    const location = new URL(url);
-    const document = {
-        hidden: false, title: "Bài học giáo dục giới tính",
-        querySelectorAll: () => [],
-        head: { querySelectorAll: () => [] },
-    };
+    // Fail if the pulse attempts to read any page data other than visibility.
+    const document = new Proxy({ hidden: false }, { get(target, key) {
+        assert.equal(key, "hidden");
+        return target[key];
+    } });
     const pulse = readFileSync(path.join(folder, "pulse.js"), "utf8");
     vm.runInNewContext(pulse, {
-        document, location, URL,
-        getComputedStyle: () => ({ visibility: "visible" }),
+        document,
         setInterval: callback => { tick = callback; },
         chrome: { runtime: { sendMessage: async message => {
             sent.push(JSON.parse(JSON.stringify(message)));
             return { handled: true };
         } } },
     });
-    return { document, location, sent, tick };
+    return { document, sent, tick };
 }
 
-test("visible headings supplement missing metadata and educational context reduces false alarms", async () => {
-    const { document, sent, tick } = contentFixture("https://new.example/article");
-    const heading = { innerText: "Tác hại của video khiêu dâm", getClientRects: () => [1] };
-    document.querySelectorAll = () => [heading];
-    await tick();
-    heading.innerText = "Danh mục video khiêu dâm";
-    await tick();
-    await tick();
-    assert.deepEqual(sent, [
-        { type: "pulse" }, { type: "pulse" }, { type: "suspected-adult-content" }, { type: "pulse" },
-    ]);
+test("the pulse sends timing signals without reading page content", () => {
+    const { document, sent, tick } = pulseFixture();
+    tick();
+    tick();
+    document.hidden = true;
+    tick();
+    assert.deepEqual(sent, [{ type: "pulse" }, { type: "pulse" }]);
 });
 
-test("each new YouTube video is checked after navigation in the same tab", async () => {
-    const { document, location, sent, tick } = contentFixture("https://www.youtube.com/watch?v=first");
-    document.querySelectorAll = () => [{ innerText: "Danh mục video khiêu dâm", getClientRects: () => [1] }];
-    await tick();
-    await tick();
-    location.search = "?v=second";
-    await tick();
-    assert.deepEqual(sent.filter(message => message.type !== "pulse"), [
-        { type: "suspected-adult-content" }, { type: "suspected-adult-content" },
-    ]);
+test("obsolete content-warning messages cannot trigger reports", async () => {
+    const browser = fakeBrowser({ targets: [], track_unrestricted: true });
+    await browser.connect();
+    const handled = browser.handlers.message({ type: "suspected-adult-content" }, {
+        url: "https://ordinary.example/private", frameId: 0, tab: { id: 4, active: true }
+    }, () => assert.fail("content inspection must not respond"));
+    await browser.settle();
+    assert.equal(handled, undefined);
+    assert.deepEqual(browser.warnings, []);
 });

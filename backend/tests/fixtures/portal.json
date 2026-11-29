@@ -1,0 +1,10 @@
+{
+  "html_sha256": "4cc9511b3065ad9c70e7c767bbcc0898b7b24a770196cf97f83f6aefab541bef",
+  "html_content_type": "text/html; charset=utf-8",
+  "json": {
+    "message": "Parental Control Backend đang hoạt động thành công!",
+    "parent_portal": "/parent/",
+    "child_portal": "/child/",
+    "docs": "/docs"
+  }
+}

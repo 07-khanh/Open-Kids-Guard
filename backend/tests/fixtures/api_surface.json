@@ -1,0 +1,515 @@
+{
+  "routes": [
+    {
+      "path": "/openapi.json",
+      "name": "openapi",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "include_in_schema": false,
+      "status_code": null
+    },
+    {
+      "path": "/docs",
+      "name": "swagger_ui_html",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "include_in_schema": false,
+      "status_code": null
+    },
+    {
+      "path": "/docs/oauth2-redirect",
+      "name": "swagger_ui_redirect",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "include_in_schema": false,
+      "status_code": null
+    },
+    {
+      "path": "/redoc",
+      "name": "redoc_html",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "include_in_schema": false,
+      "status_code": null
+    },
+    {
+      "path": "/assets",
+      "name": "dashboard-assets",
+      "methods": null,
+      "include_in_schema": null,
+      "status_code": null
+    },
+    {
+      "path": "/parent",
+      "name": "parent-app",
+      "methods": null,
+      "include_in_schema": null,
+      "status_code": null
+    },
+    {
+      "path": "/child",
+      "name": "child-app",
+      "methods": null,
+      "include_in_schema": null,
+      "status_code": null
+    },
+    {
+      "path": "/",
+      "name": "read_root",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/ws/agent/{device_id}",
+      "name": "websocket_endpoint",
+      "methods": null,
+      "include_in_schema": null,
+      "status_code": null
+    },
+    {
+      "path": "/control/lock",
+      "name": "remote_lock",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/control/unlock",
+      "name": "remote_unlock",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/control/message",
+      "name": "remote_message",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/devices/create",
+      "name": "create_device_profile",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/devices/pair",
+      "name": "pair_device",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/devices/",
+      "name": "get_devices",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/devices/{hwid}/config",
+      "name": "get_device_config",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/devices/{device_id}",
+      "name": "delete_device",
+      "methods": [
+        "DELETE"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/ws/relay/{device_hwid}",
+      "name": "cloud_relay_endpoint",
+      "methods": null,
+      "include_in_schema": null,
+      "status_code": null
+    },
+    {
+      "path": "/relay/command",
+      "name": "send_relay_command",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/onboarding/config",
+      "name": "get_onboarding_config",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/onboarding/setup",
+      "name": "save_onboarding_setup",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/web-tracking/session",
+      "name": "web_tracking_session",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/web-tracking/policy",
+      "name": "web_tracking_policy",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/web-tracking/usage",
+      "name": "record_web_usage",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": 201
+    },
+    {
+      "path": "/web-tracking/alert",
+      "name": "record_adult_website_attempt",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/telemetry/",
+      "name": "receive_telemetry",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": 201
+    },
+    {
+      "path": "/check-permission/",
+      "name": "check_permission",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/classify/",
+      "name": "api_classify",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/requests/",
+      "name": "create_child_request",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": 201
+    },
+    {
+      "path": "/requests/",
+      "name": "get_child_requests",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/requests/{request_id}",
+      "name": "update_child_request",
+      "methods": [
+        "PATCH"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/rules/",
+      "name": "get_rules",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/rules/",
+      "name": "create_rule",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": 201
+    },
+    {
+      "path": "/rules/{rule_id}/limit",
+      "name": "update_rule_limit",
+      "methods": [
+        "PATCH"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/rules/{rule_id}",
+      "name": "delete_rule",
+      "methods": [
+        "DELETE"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/reset/daily",
+      "name": "reset_daily",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": false,
+      "status_code": null
+    },
+    {
+      "path": "/reset/usage",
+      "name": "reset_usage_time",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/reset/rules",
+      "name": "reset_rules",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/reset/requests",
+      "name": "reset_requests",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/reset/all",
+      "name": "reset_all_system",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/usage-stats/",
+      "name": "get_usage_stats",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/curfew/",
+      "name": "get_curfew",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/curfew/",
+      "name": "update_curfew",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/children/",
+      "name": "get_children",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/children/",
+      "name": "create_child",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": 201
+    },
+    {
+      "path": "/children/{child_id}/pairing",
+      "name": "renew_child_pairing",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/children/{child_id}",
+      "name": "delete_child",
+      "methods": [
+        "DELETE"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/children/assigned",
+      "name": "get_assigned_child",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/children/login",
+      "name": "login_child",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/children/active",
+      "name": "get_active_child",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/alerts/",
+      "name": "get_alerts",
+      "methods": [
+        "GET"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/alerts/",
+      "name": "create_alert",
+      "methods": [
+        "POST"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/alerts/{alert_id}",
+      "name": "delete_alert",
+      "methods": [
+        "DELETE"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    },
+    {
+      "path": "/alerts/",
+      "name": "clear_all_alerts",
+      "methods": [
+        "DELETE"
+      ],
+      "include_in_schema": true,
+      "status_code": null
+    }
+  ],
+  "middleware": [
+    {
+      "class": "BaseHTTPMiddleware",
+      "dispatch": "add_no_cache_headers"
+    },
+    {
+      "class": "BaseHTTPMiddleware",
+      "dispatch": "authorize_request"
+    },
+    {
+      "class": "CORSMiddleware",
+      "dispatch": null
+    }
+  ],
+  "mounts": [
+    {
+      "path": "/assets",
+      "name": "dashboard-assets",
+      "html": false
+    },
+    {
+      "path": "/parent",
+      "name": "parent-app",
+      "html": true
+    },
+    {
+      "path": "/child",
+      "name": "child-app",
+      "html": true
+    }
+  ]
+}
