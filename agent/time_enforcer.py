@@ -1,0 +1,170 @@
+"""Platform-independent F1 counter. Wall time is diagnostic, never authority.
+
+An anchor must originate from trusted provisioning/server time. Persist every tick
+before applying effects. A new process cannot reuse an old monotonic reading: it
+retains usage and freezes day rollover until trusted reconciliation.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+
+@dataclass(frozen=True)
+class TimePolicy:
+    weekday_seconds: int
+    weekend_seconds: int
+    weekly_schedule: str
+    timezone: str = "Asia/Ho_Chi_Minh"
+
+    def __post_init__(self):
+        if any(type(x) is not int or x < 0 for x in (self.weekday_seconds, self.weekend_seconds)):
+            raise ValueError("quotas must be nonnegative integer seconds")
+        if len(self.weekly_schedule) != 336 or set(self.weekly_schedule) - {"0", "1"}:
+            raise ValueError("schedule must contain exactly 336 bits")
+        ZoneInfo(self.timezone)
+
+
+@dataclass(frozen=True)
+class SessionObservation:
+    unlocked: bool
+    idle_seconds: float
+
+    def __post_init__(self):
+        if not 0 <= self.idle_seconds < float("inf"):
+            raise ValueError("invalid idle time")
+
+
+@dataclass
+class CounterState:
+    trusted_time: datetime
+    period: str
+    used_seconds: float = 0
+    warned: set[int] = field(default_factory=set)
+    rollover_trusted: bool = True
+    schedule_warned: str | None = None
+
+    def dump(self):
+        return {"trusted_time": self.trusted_time.isoformat(), "period": self.period,
+                "used_seconds": self.used_seconds, "warned": sorted(self.warned),
+                "schedule_warned": self.schedule_warned}
+
+    @classmethod
+    def restore(cls, value):
+        anchor = datetime.fromisoformat(value["trusted_time"])
+        if anchor.tzinfo is None or not 0 <= value["used_seconds"] < float("inf"):
+            raise ValueError("invalid persisted counter")
+        # Offline process/reboot duration is ambiguous. Never mint a new day.
+        return cls(anchor, value["period"], value["used_seconds"], set(value["warned"]),
+                   False, value.get("schedule_warned"))
+
+
+@dataclass(frozen=True)
+class ClockFault:
+    kind: str
+    previous: datetime
+    observed: datetime
+    elapsed: int
+
+
+@dataclass(frozen=True)
+class TickResult:
+    remaining_seconds: float
+    warnings: tuple[int, ...]
+    schedule_warning: bool
+    lock_reason: str | None
+    clock_fault: ClockFault | None
+
+
+class TimeEnforcer:
+    def __init__(self, policy, state, *, monotonic, observation):
+        if state.trusted_time.tzinfo is None:
+            raise ValueError("trusted anchor must be timezone aware")
+        state.trusted_time = state.trusted_time.astimezone(timezone.utc)
+        self.policy, self.state = policy, state
+        self._mono, self._observation = monotonic, observation
+        self._wall = None
+        self._rollback = False
+        self._reboot_reported = state.rollover_trusted
+
+    @classmethod
+    def provision(cls, policy, trusted_time, *, monotonic, observation):
+        if trusted_time.tzinfo is None:
+            raise ValueError("trusted anchor must be timezone aware")
+        local = trusted_time.astimezone(ZoneInfo(policy.timezone))
+        return cls(policy, CounterState(trusted_time, local.date().isoformat()),
+                   monotonic=monotonic, observation=observation)
+
+    def reconcile_time(self, trusted_time):
+        """Only authenticated server/local-parent recovery may call this method."""
+        if trusted_time.tzinfo is None or trusted_time < self.state.trusted_time:
+            raise ValueError("trusted time cannot move backwards")
+        self.state.trusted_time = trusted_time.astimezone(timezone.utc)
+        self.state.rollover_trusted = True
+
+    def tick(self, *, monotonic, wall_time, observation):
+        if wall_time.tzinfo is None:
+            raise ValueError("wall time must be aware")
+        elapsed = monotonic - self._mono
+        if not 0 <= elapsed < float("inf"):
+            raise ValueError("monotonic clock moved backwards or is invalid")
+        start = self.state.trusted_time
+        end = start + timedelta(seconds=elapsed)
+        expected_wall = self._wall + timedelta(seconds=elapsed) if self._wall else start + timedelta(seconds=elapsed)
+        backward = (expected_wall - wall_time).total_seconds() > 2
+        fault = None
+        if backward and not self._rollback:
+            fault = ClockFault("clock_rollback", expected_wall, wall_time, int(elapsed))
+        if not self._reboot_reported:
+            fault = ClockFault("untrusted_reboot_time", start, wall_time, int(elapsed))
+            self._reboot_reported = True
+        self._rollback = backward
+        # Anchor wall diagnostics to high water so a sustained rollback emits once.
+        self._wall = max(expected_wall, wall_time)
+
+        # Bracket unlocked observations. Gaps >5s represent sleep/stalled sampling,
+        # not measured activity. Clip at the exact idle deadline within the tick.
+        active = 0.0
+        previous = self._observation
+        if elapsed <= 5 and previous.unlocked and observation.unlocked:
+            if observation.idle_seconds >= previous.idle_seconds:
+                active = min(elapsed, max(0, 300 - previous.idle_seconds))
+            elif observation.idle_seconds < 300:  # input during this interval
+                active = elapsed if previous.idle_seconds < 300 else min(elapsed, observation.idle_seconds)
+
+        zone = ZoneInfo(self.policy.timezone)
+        # Split activity at local midnight; never carry yesterday's use into today.
+        cursor = start
+        while cursor < end:
+            local = cursor.astimezone(zone)
+            boundary = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), zone).astimezone(timezone.utc)
+            stop = min(end, boundary)
+            period = local.date().isoformat()
+            if self.state.rollover_trusted and period > self.state.period:
+                self.state.period, self.state.used_seconds = period, 0
+                self.state.warned.clear()
+            self.state.used_seconds += max(0, min(active, (stop - start).total_seconds()) - (cursor - start).total_seconds())
+            cursor = stop
+        local = end.astimezone(zone)
+        if self.state.rollover_trusted and local.date().isoformat() > self.state.period:
+            self.state.period, self.state.used_seconds = local.date().isoformat(), 0
+            self.state.warned.clear()
+        # During ambiguous reboot retain both the budget period and its quota type.
+        quota_day = datetime.fromisoformat(self.state.period).weekday()
+        quota = self.policy.weekend_seconds if quota_day >= 5 else self.policy.weekday_seconds
+        remaining = max(0, quota - self.state.used_seconds)
+        warnings = tuple(t for t in (600, 300, 60) if 0 < remaining <= t <= quota and t not in self.state.warned)
+        self.state.warned.update(warnings)
+        slot = local.weekday() * 48 + local.hour * 2 + local.minute // 30
+        allowed = self.policy.weekly_schedule[slot] == "1"
+        # Schedule warning in the last sixty seconds of an allowed slot.
+        seconds_in_slot = (local.minute % 30) * 60 + local.second + local.microsecond / 1e6
+        boundary_id = local.strftime("%Y-%m-%dT%H:") + str(local.minute // 30)
+        schedule_warning = (allowed and seconds_in_slot >= 1740 and
+                            self.policy.weekly_schedule[(slot + 1) % 336] == "0" and
+                            self.state.schedule_warned != boundary_id)
+        if schedule_warning:
+            self.state.schedule_warned = boundary_id
+        self.state.trusted_time = end
+        self._mono, self._observation = monotonic, observation
+        return TickResult(remaining, warnings, schedule_warning,
+                          "schedule" if not allowed else "quota" if remaining == 0 else None, fault)

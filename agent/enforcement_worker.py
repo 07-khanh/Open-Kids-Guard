@@ -1,0 +1,124 @@
+"""Composable service worker for F1/F2; explicit trusted inputs, no startup I/O.
+
+Not a Windows service installer or a replacement for the legacy network loop.
+The host supplies authenticated policy/session observations and durable event and
+tray sinks; credentials never enter this module. Run blocking adapters off the
+network event loop. Sampling deadline is one second; any gap >5s is not usage.
+"""
+import asyncio
+import time
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from shared.contracts.events import ActivityEvent, ClockTamperEvent
+from agent.app_enforcer import AppDecision, AppEnforcer
+from agent.time_enforcer import TimePolicy
+
+
+class VisibilityUnavailable(RuntimeError):
+    pass
+
+
+class EnforcementWorker:
+    def __init__(self, *, policy, counter, store, session, processes, activity_sink,
+                 security_sink, tray, emergency_hashes=frozenset()):
+        """policy must already be verified against provisioned keys/device binding.
+
+        tray exposes visible(), recover(), and notice(AppDecision); notice must
+        wait for interactive display acknowledgement and fail if unavailable.
+        session provides observe()/lock() (lock must target that same session).
+        """
+        expected = TimePolicy(policy.daily_quotas.weekday_seconds,
+                              policy.daily_quotas.weekend_seconds,
+                              policy.weekly_schedule, policy.timezone)
+        if counter.policy != expected:
+            raise ValueError("counter/policy mismatch")
+        self.policy, self.counter, self.store = policy, counter, store
+        self.session, self.processes, self.tray = session, processes, tray
+        self.activity_sink, self.security_sink = activity_sink, security_sink
+        self.apps = AppEnforcer(policy.app_rules, emergency_hashes=emergency_hashes)
+        self._expired_notice = False
+        self._stopped = False
+
+    def event(self, kind, subject="mmt-agent.exe"):
+        self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
+            device_id=self.policy.device_id, child_id=self.policy.child_id,
+            type=kind, subject=subject, duration_sec=0, policy_id=self.policy.policy_id))
+
+    def step(self, *, monotonic, wall_time, scan_apps=True):
+        if not self.tray.visible():
+            raise VisibilityUnavailable("visible companion required")
+        observation = self.session.observe()
+        result = self.counter.tick(monotonic=monotonic, wall_time=wall_time, observation=observation)
+        self.store.save(self.counter.state)
+        if fault := result.clock_fault:
+            self.security_sink(ClockTamperEvent(security_event_id=uuid4(),
+                ts=self.counter.state.trusted_time, device_id=self.policy.device_id,
+                child_id=self.policy.child_id, policy_id=self.policy.policy_id,
+                type=fault.kind, reason_code=fault.kind,
+                previous_wall_time=fault.previous, observed_wall_time=fault.observed,
+                elapsed_monotonic_sec=fault.elapsed))
+        if self.counter.state.trusted_time >= self.policy.expires_at:
+            if not self._expired_notice:
+                self.tray.notice(AppDecision("mmt-agent.exe", "Chính sách hết hạn: đã tạm ngưng hạn chế"))
+                self._expired_notice = True
+            return result
+        for seconds in result.warnings:
+            self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))
+            self.event("quota_warning")
+        if result.schedule_warning:
+            self.tray.notice(AppDecision("mmt-agent.exe", "Còn 1 phút trước khung giờ nghỉ. Hãy lưu bài."))
+            self.event("quota_warning")
+        if result.lock_reason and observation.unlocked:
+            # Explain before native locking; a later OS unlock cannot bypass an
+            # exhausted quota/schedule. No additional sixty seconds are granted.
+            self.tray.notice(AppDecision("mmt-agent.exe", "Đã đến giờ nghỉ theo lịch" if result.lock_reason == "schedule" else "Đã hết thời gian hôm nay"))
+            self.session.lock()
+            self.event("locked")
+        if scan_apps:
+            self.scan_apps()
+        return result
+
+    def scan_apps(self):
+        def permitted():
+            return (not self._stopped and self.tray.visible() and
+                    self.counter.state.trusted_time < self.policy.expires_at)
+        if permitted():
+            self.apps.scan(self.processes(), blocked=lambda name: self.event("blocked_app", name),
+                           notice=self.tray.notice, permitted=permitted)
+
+    async def run(self):
+        """Host cancels/awaits this task on service stop; errors stop enforcement.
+
+        Bounded visibility recovery suspends all collection/enforcement. No GUI
+        work or executable hashing runs on the networking asyncio loop.
+        """
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(self._time_loop())
+                tasks.create_task(self._app_loop())
+        finally:
+            # asyncio cannot interrupt a file read in a worker thread. Guard
+            # termination after each hash so cancellation never leaves enforcement
+            # running silently in a surviving executor thread.
+            self._stopped = True
+
+    async def _app_loop(self):
+        while True:
+            await asyncio.to_thread(self.scan_apps)
+            await asyncio.sleep(1)
+
+    async def _time_loop(self):
+        missing_since = None
+        while True:
+            started = time.monotonic()
+            if not await asyncio.to_thread(self.tray.visible):
+                missing_since = missing_since if missing_since is not None else started
+                if started - missing_since >= 15:
+                    raise VisibilityUnavailable("companion recovery exceeded fifteen seconds")
+                await asyncio.to_thread(self.tray.recover)
+            else:
+                missing_since = None
+                await asyncio.to_thread(self.step, monotonic=started,
+                                        wall_time=datetime.now(timezone.utc), scan_apps=False)
+            await asyncio.sleep(max(0, 1 - (time.monotonic() - started)))

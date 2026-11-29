@@ -1,0 +1,405 @@
+"""F1/F2 acceptance logic with deterministic clocks and fake OS/UI adapters."""
+import hashlib
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import psutil
+import pytest
+
+from agent.app_enforcer import AppEnforcer, ExecutableHashes, IdentityFault
+from agent.counter_store import CounterStore
+from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
+from agent.time_enforcer import SessionObservation, TimeEnforcer, TimePolicy
+from agent.tray_notices import TrayNotices
+from shared.contracts.policy import AppRule
+
+
+MONDAY = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)  # Monday 09:00 VN
+ACTIVE = SessionObservation(True, 0)
+
+
+def counter(*, quota=3600, weekend=7200, bitmap="1" * 336, start=MONDAY, observation=ACTIVE):
+    return TimeEnforcer.provision(TimePolicy(quota, weekend, bitmap), start,
+                                  monotonic=0, observation=observation)
+
+
+def tick(engine, second, observation=ACTIVE, wall=None):
+    return engine.tick(monotonic=second, wall_time=wall or MONDAY + timedelta(seconds=second),
+                       observation=observation)
+
+
+def test_five_minute_idle_cutoff_including_exact_boundary():
+    engine = counter()
+    for second in range(1, 361):
+        tick(engine, second, SessionObservation(True, second))
+    assert engine.state.used_seconds == 300
+    tick(engine, 361, ACTIVE)
+    tick(engine, 362, ACTIVE)
+    assert engine.state.used_seconds == 301
+
+
+def test_idle_boundary_is_clipped_within_sampling_interval():
+    engine = counter(observation=SessionObservation(True, 298))
+    tick(engine, 5, SessionObservation(True, 303))
+    assert engine.state.used_seconds == 2
+
+
+def test_locked_sessions_and_sleep_gaps_do_not_count():
+    engine = counter()
+    tick(engine, 1, SessionObservation(False, 0))
+    tick(engine, 2, SessionObservation(False, 0))
+    tick(engine, 3, ACTIVE)
+    tick(engine, 4, ACTIVE)
+    tick(engine, 3604, ACTIVE)
+    assert engine.state.used_seconds == 1
+
+
+def test_three_hour_rollback_never_restores_quota_and_emits_once():
+    engine = counter()
+    tick(engine, 1)
+    result = tick(engine, 2, wall=MONDAY - timedelta(hours=3) + timedelta(seconds=2))
+    assert result.clock_fault.kind == "clock_rollback"
+    assert result.remaining_seconds == 3598
+    assert engine.state.trusted_time == MONDAY + timedelta(seconds=2)
+    result = tick(engine, 3, wall=MONDAY - timedelta(hours=3) + timedelta(seconds=3))
+    assert result.clock_fault is None
+    assert result.remaining_seconds == 3597
+
+
+def test_forward_wall_clock_cannot_create_a_fresh_day():
+    engine = counter()
+    tick(engine, 1, wall=MONDAY + timedelta(days=10))
+    assert engine.state.period == "2026-11-30"
+    assert engine.state.used_seconds == 1
+
+
+def test_10_5_1_minute_warnings_and_final_60_seconds_are_the_grace():
+    engine = counter(quota=660)
+    warnings = []
+    for second in range(1, 661):
+        result = tick(engine, second)
+        if result.warnings:
+            warnings.append((second, result.warnings))
+        assert result.lock_reason == ("quota" if second == 660 else None)
+    assert warnings == [(60, (600,)), (360, (300,)), (600, (60,))]
+    assert result.remaining_seconds == 0
+
+
+def test_three_minute_quota_locks_at_180_without_extra_grace():
+    engine = counter(quota=180)
+    warnings = []
+    for second in range(1, 181):
+        result = tick(engine, second)
+        warnings.extend(result.warnings)
+    assert warnings == [60]
+    assert result.lock_reason == "quota"
+    assert engine.state.used_seconds == 180
+
+
+@pytest.mark.parametrize("weekday", range(7))
+def test_all_seven_days_use_48_half_open_slots(weekday):
+    start = MONDAY + timedelta(days=weekday, minutes=29, seconds=58)
+    bitmap = list("1" * 336)
+    bitmap[weekday * 48 + 19] = "0"  # 09:30, local time
+    engine = counter(bitmap="".join(bitmap), start=start)
+    def sample(second):
+        return engine.tick(monotonic=second, wall_time=start + timedelta(seconds=second), observation=ACTIVE)
+    assert sample(0).schedule_warning
+    assert not sample(1).schedule_warning
+    assert sample(1).lock_reason is None
+    assert sample(2).lock_reason == "schedule"
+
+
+def test_weekend_quota_and_trusted_midnight_rollover():
+    friday = datetime(2026, 12, 4, 16, 59, 58, tzinfo=timezone.utc)
+    engine = counter(quota=60, weekend=120, start=friday)
+    engine.state.used_seconds = 55
+    result = engine.tick(monotonic=4, wall_time=friday + timedelta(seconds=4), observation=ACTIVE)
+    assert engine.state.period == "2026-12-05"
+    assert engine.state.used_seconds == 2
+    assert result.remaining_seconds == 118
+
+
+def test_restart_preserves_usage_warnings_and_freezes_ambiguous_rollover(tmp_path):
+    protection = SimpleNamespace(protect=lambda value: b"sealed:" + value,
+                                 unprotect=lambda value: value.removeprefix(b"sealed:"))
+    store = CounterStore(tmp_path / "counter.bin", protection)
+    engine = counter(quota=660)
+    for second in range(1, 61):
+        tick(engine, second)
+    store.save(engine.state)
+    restored = TimeEnforcer(engine.policy, store.load(), monotonic=0, observation=ACTIVE)
+    assert restored.state.used_seconds == 60
+    assert restored.state.warned == {600}
+    result = restored.tick(monotonic=86400, wall_time=MONDAY + timedelta(days=1), observation=ACTIVE)
+    assert result.clock_fault.kind == "untrusted_reboot_time"
+    assert restored.state.period == "2026-11-30"
+    assert restored.state.used_seconds == 60
+    assert result.warnings == ()
+    restored.reconcile_time(MONDAY + timedelta(days=2))
+    restored.tick(monotonic=86401, wall_time=MONDAY + timedelta(days=2, seconds=1), observation=ACTIVE)
+    assert restored.state.period == "2026-12-02"
+    assert restored.state.used_seconds == 1
+
+
+def test_missing_or_corrupt_state_does_not_silently_provision_quota(tmp_path):
+    store = CounterStore(tmp_path / "missing", SimpleNamespace(unprotect=lambda x: x))
+    with pytest.raises(FileNotFoundError):
+        store.load()
+    store.path.write_bytes(b"invalid")
+    with pytest.raises(ValueError):
+        store.load()
+
+
+@pytest.mark.parametrize("bitmap", ["1" * 335, "1" * 337, "x" * 336])
+def test_reject_invalid_bitmap(bitmap):
+    with pytest.raises(ValueError):
+        counter(bitmap=bitmap)
+
+
+class Process:
+    def __init__(self, path, name=None):
+        self.path = path
+        self._name = name or path.name
+        self.terminated = False
+
+    def name(self):
+        return self._name
+
+    def exe(self):
+        return str(self.path)
+
+    def terminate(self):
+        self.terminated = True
+
+
+def rule(name, digest, action="block"):
+    return AppRule(process_name=name, sha256=digest, action=action)
+
+
+def test_renamed_notepad_to_game_is_blocked_by_enrolled_hash(tmp_path):
+    original = tmp_path / "notepad.exe"
+    original.write_bytes(b"enrolled executable")
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    renamed = original.rename(tmp_path / "game.exe")
+    process = Process(renamed)
+    events, notices = [], []
+    AppEnforcer([rule("notepad.exe", digest)]).scan([process], blocked=events.append, notice=notices.append)
+    assert process.terminated
+    assert events == ["game.exe"]  # basename only, no local path
+    assert notices[0].name == "game.exe"
+    assert notices[0].author == "Phụ huynh"
+
+
+def test_name_or_hash_block_wins_over_allow_and_familiar_filename(tmp_path):
+    path = tmp_path / "notepad.exe"
+    path.write_bytes(b"different executable")
+    process = Process(path)
+    enforcer = AppEnforcer([rule("notepad.exe", "0" * 64, "allow"),
+                            rule("NOTEPAD.EXE", "1" * 64)])
+    enforcer.scan([process], blocked=lambda _: None, notice=lambda _: None)
+    assert process.terminated
+
+
+def test_trusted_emergency_identity_precedes_app_block(tmp_path):
+    path = tmp_path / "emergency.exe"
+    path.write_bytes(b"trusted emergency tool")
+    digest = ExecutableHashes().digest(path)
+    process = Process(path)
+    AppEnforcer([rule(path.name, digest)], emergency_hashes={digest}).scan(
+        [process], blocked=lambda _: pytest.fail("emergency blocked"), notice=lambda _: None)
+    assert not process.terminated
+
+
+def test_cache_invalidates_on_rewrite_and_atomic_replacement(tmp_path):
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"old")
+    hashes = ExecutableHashes()
+    old = hashes.digest(path)
+    assert hashes.digest(path) == old
+    path.write_bytes(b"new")
+    assert hashes.digest(path) != old
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"newest")
+    replacement.replace(path)
+    assert hashes.digest(path) == hashlib.sha256(b"newest").hexdigest()
+
+
+def test_unreadable_identity_and_termination_failure_are_visible(tmp_path):
+    notices = []
+    process = Process(tmp_path / "missing.exe")
+    AppEnforcer().scan([process], blocked=lambda _: pytest.fail("false blocked event"), notice=notices.append)
+    assert notices
+    assert not process.terminated
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"game")
+    process = Process(path)
+    def deny():
+        raise psutil.AccessDenied(123)
+    process.terminate = deny
+    notices.clear()
+    AppEnforcer([rule(path.name, "0" * 64)]).scan([process], blocked=lambda _: pytest.fail("false success"), notice=notices.append)
+    assert notices
+
+
+def worker(tmp_path, quota=180, app_rules=()):
+    engine = counter(quota=quota)
+    policy = SimpleNamespace(daily_quotas=SimpleNamespace(weekday_seconds=quota, weekend_seconds=7200),
+        weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh", expires_at=MONDAY + timedelta(days=7),
+        device_id=uuid4(), child_id=uuid4(), policy_id=uuid4(), app_rules=app_rules)
+    events, security, notices, locks = [], [], [], []
+    tray = SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=notices.append)
+    store = CounterStore(tmp_path / "counter", SimpleNamespace(protect=lambda value: value))
+    instance = EnforcementWorker(policy=policy, counter=engine, store=store,
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: locks.append(True)),
+        processes=lambda: [], activity_sink=events.append, security_sink=security.append, tray=tray)
+    return instance, events, security, notices, locks
+
+
+def test_worker_persists_emits_exact_f3_and_security_separately_and_locks(tmp_path):
+    instance, events, security, notices, locks = worker(tmp_path)
+    for second in range(1, 181):
+        instance.step(monotonic=second, wall_time=MONDAY - timedelta(hours=3) + timedelta(seconds=second))
+    assert len(security) == 1
+    assert security[0].type == "clock_rollback"
+    assert [event.type for event in events] == ["quota_warning", "locked"]
+    assert locks == [True]
+    assert all(set(event.model_dump()) == {"ts", "device_id", "child_id", "type", "subject", "duration_sec", "policy_id"} for event in events)
+    assert instance.store.path.exists()
+    assert notices
+
+
+def test_worker_block_event_and_notice(tmp_path):
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"blocked")
+    instance, events, _, notices, _ = worker(tmp_path, app_rules=[rule("notepad.exe", ExecutableHashes().digest(path))])
+    process = Process(path)
+    instance.processes = lambda: [process]
+    instance.step(monotonic=1, wall_time=MONDAY + timedelta(seconds=1))
+    assert events[0].type == "blocked_app"
+    assert events[0].subject == "game.exe"
+    assert notices[0].name == "game.exe"
+
+
+def test_worker_refuses_hidden_companion_and_persistence_failure(tmp_path):
+    instance, events, _, _, locks = worker(tmp_path)
+    instance.tray.visible = lambda: False
+    with pytest.raises(VisibilityUnavailable):
+        instance.step(monotonic=1, wall_time=MONDAY)
+    assert instance.counter.state.used_seconds == 0
+    instance.tray.visible = lambda: True
+    instance.store.save = lambda _: (_ for _ in ()).throw(OSError("disk full"))
+    with pytest.raises(OSError):
+        instance.step(monotonic=1, wall_time=MONDAY)
+    assert not locks and not events
+
+
+def test_expired_policy_suspends_restrictions_with_notice(tmp_path):
+    instance, events, _, notices, locks = worker(tmp_path, quota=0)
+    instance.policy.expires_at = MONDAY
+    instance.step(monotonic=1, wall_time=MONDAY + timedelta(seconds=1))
+    assert not events and not locks
+    assert len(notices) == 1
+
+
+def test_companion_notice_requires_actual_ui_acknowledgement():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from agent.app_enforcer import AppDecision
+
+    ready = Event()
+    shown = []
+    bridge = TrayNotices(visible=lambda: True, recover=lambda: None, deliver=shown.append)
+    # Signal the consumer only after the producer actually enqueues its message.
+    original_put = bridge._queue.put_nowait
+    def enqueue(value):
+        original_put(value)
+        ready.set()
+    bridge._queue.put_nowait = enqueue
+    with ThreadPoolExecutor() as executor:
+        result = executor.submit(bridge.notice, AppDecision("game.exe", "Blocked"))
+        assert ready.wait(1)
+        assert not result.done()
+        bridge.drain()
+        result.result(timeout=1)
+    assert shown[0].name == "game.exe"
+    bridge = TrayNotices(visible=lambda: True, recover=lambda: None, deliver=shown.append, timeout=0)
+    with pytest.raises(RuntimeError, match="did not display"):
+        bridge.notice(AppDecision("game.exe", "Blocked"))
+
+
+def test_slow_app_scan_does_not_delay_quota_lock_and_cancellation_stops_worker(tmp_path):
+    import asyncio
+    from threading import Event
+
+    instance, _, _, _, locks = worker(tmp_path, quota=0)
+    hashing, release, locked = Event(), Event(), Event()
+    instance.session.lock = lambda: (locks.append(True), locked.set())
+    def slow_scan():
+        hashing.set()
+        release.wait(3)
+    instance.scan_apps = slow_scan
+
+    async def exercise():
+        task = asyncio.create_task(instance.run())
+        try:
+            assert await asyncio.to_thread(hashing.wait, 1)
+            assert await asyncio.to_thread(locked.wait, 1)
+            assert not release.is_set()
+        finally:
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    asyncio.run(exercise())
+    assert locks
+    assert instance._stopped
+
+
+def test_visibility_loss_after_hash_prevents_termination(tmp_path):
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"blocked")
+    process = Process(path)
+    visibility = iter([True, False])
+    AppEnforcer([rule(path.name, "0" * 64)]).scan([process],
+        blocked=lambda _: pytest.fail("terminated without visibility"), notice=lambda _: None,
+        permitted=lambda: next(visibility))
+    assert not process.terminated
+
+
+def test_same_file_change_during_hash_is_an_identity_fault(tmp_path, monkeypatch):
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"initial")
+    file_digest = hashlib.file_digest
+    def mutate(stream, algorithm):
+        result = file_digest(stream, algorithm)
+        path.write_bytes(b"changed while reading")
+        return result
+    monkeypatch.setattr(hashlib, "file_digest", mutate)
+    with pytest.raises(IdentityFault):
+        ExecutableHashes().digest(path)
+
+
+def test_non_utc_anchor_is_normalized_and_naive_anchor_rejected():
+    from zoneinfo import ZoneInfo
+    local = MONDAY.astimezone(ZoneInfo("Asia/Ho_Chi_Minh"))
+    engine = counter(start=local)
+    assert engine.state.trusted_time.tzinfo == timezone.utc
+    with pytest.raises(ValueError):
+        counter(start=MONDAY.replace(tzinfo=None))
+
+
+def test_windows_process_adapter_scopes_child_session_and_exempts_system(monkeypatch):
+    import sys
+    from agent import platform_adapters
+
+    processes = [SimpleNamespace(pid=101, username=lambda: "LAB\\child"),
+                 SimpleNamespace(pid=102, username=lambda: "LAB\\other"),
+                 SimpleNamespace(pid=103, username=lambda: "NT AUTHORITY\\SYSTEM")]
+    monkeypatch.setitem(sys.modules, "win32ts", SimpleNamespace(ProcessIdToSessionId=lambda pid: 2 if pid == 102 else 1))
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(error=OSError))
+    monkeypatch.setattr(platform_adapters.psutil, "process_iter", lambda: processes)
+    adapter = object.__new__(platform_adapters.WindowsProcesses)
+    adapter.session_id = 1
+    assert list(adapter()) == [processes[0]]
