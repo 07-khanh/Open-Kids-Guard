@@ -8,7 +8,7 @@ from pydantic import Field, IPvAnyAddress, TypeAdapter, model_validator
 
 from .base import Code, Contract, Domain, ProcessName, Seconds, Timestamp
 from .identity import Principal, Role
-from .policy import Policy
+from .policy import Policy, DomainCategory
 
 
 class ActivityType(StrEnum):
@@ -48,6 +48,15 @@ class ActivityEvent(Contract):
 class DeliveredEvent(Contract):
     idempotency_key: UUID
     event: ActivityEvent
+    # Optional v1 envelope extension: classification made before PSL minimization.
+    # The seven F3 fields remain unchanged; never retain the full observed host.
+    attribution_category: DomainCategory | None = None
+
+    @model_validator(mode='after')
+    def domain_interval_only(self):
+        if self.attribution_category is not None and (self.event.type != ActivityType.DOMAIN_QUERY or not self.event.duration_sec):
+            raise ValueError('category attribution requires a measured domain interval')
+        return self
 
 
 class ActivityBatch(Contract):
@@ -85,6 +94,10 @@ class AuditSnapshot(Contract):
     enabled: bool | None = None
     grant_seconds: Seconds | None = None
     schedule_expires_at: Timestamp | None = None
+    request_id: UUID | None = None
+    request_status: Literal['pending', 'answered', 'approved', 'denied'] | None = None
+    command_action: Literal['lock_now', 'unlock', 'add_15m', 'schedule_exception',
+                            'wipe_local_data', 'reply', 'deny', 'allow_domain', 'allow_app'] | None = None
 
 
 class AuditLog(Contract):
@@ -95,7 +108,7 @@ class AuditLog(Contract):
     parent_id: UUID
     child_id: UUID | None = None
     action: Literal["policy_changed", "device_enrolled", "device_revoked", "role_changed",
-                    "override_granted", "data_deleted", "credentials_reset"]
+                    "override_granted", "data_deleted", "credentials_reset", "command_issued", "request_reviewed"]
     before: AuditSnapshot | None
     after: AuditSnapshot | None
 

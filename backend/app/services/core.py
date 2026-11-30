@@ -110,13 +110,19 @@ def upload(db, device, batch):
             raise HTTPException(422, 'Unknown device policy')
         canonical = json.dumps(event.model_dump(mode='json'), sort_keys=True, separators=(',', ':'))
         existing = db.get(m.Activity, str(item.idempotency_key))
+        attribution = db.get(m.DomainAttribution, str(item.idempotency_key))
+        category = item.attribution_category.value if item.attribution_category else None
         status = 'accepted'
         if existing:
-            status = 'duplicate' if existing.canonical == canonical and existing.device_id == device.id else 'conflict'
+            status = 'duplicate' if (existing.canonical == canonical and existing.device_id == device.id and
+                (attribution.category if attribution else None) == category) else 'conflict'
         else:
             db.add(m.Activity(delivery_id=str(item.idempotency_key), device_id=device.id, child_id=device.child_id,
                               ts=event.ts.timestamp(), type=event.type.value, subject=event.subject,
                               duration_sec=event.duration_sec, policy_id=str(event.policy_id), canonical=canonical))
+            if category is not None:
+                db.flush()  # Parent F3 row precedes its narrow envelope metadata.
+                db.add(m.DomainAttribution(delivery_id=str(item.idempotency_key), category=category))
         receipts.append({'idempotency_key': item.idempotency_key, 'status': status})
     return {'batch_id': batch.batch_id, 'receipts': receipts}
 

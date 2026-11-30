@@ -59,6 +59,9 @@ def create(db, account, device, action, ip, expires_at=None):
     elif action == 'schedule_exception':
         core.audit(db, account, db.get(m.Child, device.child_id), ip, 'override_granted',
                    after=AuditSnapshot(device_id=device.id, schedule_expires_at=expires_at))
+    else:
+        core.audit(db, account, db.get(m.Child, device.child_id), ip, 'command_issued',
+                   after=AuditSnapshot(device_id=device.id, command_action=action))
     return command
 
 

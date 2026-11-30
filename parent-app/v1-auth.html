@@ -7,4 +7,4 @@
 <form id="pin"><label>Device ID <input name="device_id" required></label>
 <label>New device PIN <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password"></label><button>Set PIN</button></form>
 <p>Setting a PIN revokes child page and extension sessions for that device. Share its device ID and PIN with the child through a trusted local channel.</p>
-<button id="logout">Sign out</button><p id="status" role="status"></p><script src="v1-auth.js"></script></html>
+<button id="logout">Sign out</button><p><a href="/parent/">Parent dashboard</a></p><p id="status" role="status"></p><script type="module" src="v1-auth.js"></script></html>

@@ -1,6 +1,7 @@
 """Versioned server APIs; workflows and security live in services."""
 import json
 import asyncio
+from datetime import date
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -99,6 +100,50 @@ def logout(request: Request, response: Response, account=Depends(auth.principal)
 @router.get('/children')
 def children(account=Depends(auth.principal), db=Depends(auth.transaction)):
     return [{'id': c.id, 'name': c.name} for c in auth.children_query(db, account).order_by(m.Child.id)]
+
+
+@router.get('/children/{child_id}/devices')
+def child_devices(child_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
+    child = auth.owned_child(db, account, child_id)
+    return [{'id': row.id, 'child_id': row.child_id, 'last_seen': row.last_seen} for row in
+            db.query(m.Device).filter_by(child_id=child.id, revoked=0).order_by(m.Device.id)]
+
+
+@router.get('/devices/{device_id}/policy')
+def dashboard_policy(device_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
+    from ..services.dashboard import policy_view
+    return policy_view(db, service.device_query(db, account, device_id))
+
+
+@router.get('/children/{child_id}/reports')
+def aggregate_reports(child_id: UUID, start: date | None = None, days: int = 7,
+                      account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
+    from ..services.core_reports import report
+    return report(db, auth.owned_child(db, account, child_id), start, days)
+
+
+@router.post('/children/{child_id}/requests', status_code=201)
+def dashboard_request(child_id: UUID, payload: s.RequestReason, request: Request,
+                      account=Depends(auth.principal), db=Depends(auth.transaction)):
+    from ..services.dashboard import track_request, request_view
+    child = auth.owned_child(db, account, child_id)
+    if account.role != 'child-view':
+        raise HTTPException(403, 'Child session required')
+    record = m.ChildRequest(child_id=child.id, reason=payload.reason)
+    db.add(record)
+    track_request(db, record, request.state.core_session.device_id)
+    return request_view(db, record)
+
+
+@router.post('/children/{child_id}/requests/{request_id}/review')
+def review_request(child_id: UUID, request_id: UUID, payload: s.RequestReview, request: Request,
+                   account=Depends(auth.parent), db=Depends(auth.transaction)):
+    from ..services.dashboard import review
+    child = auth.owned_child(db, account, child_id, write=True)
+    record = db.query(m.ChildRequest).filter_by(id=str(request_id), child_id=child.id).first()
+    if record is None:
+        raise HTTPException(404, 'Request not found')
+    return review(db, child, record, account, payload, source_ip(request))
 
 
 @router.post('/children', status_code=201)
@@ -228,6 +273,8 @@ def request_time(payload: s.RequestReason, device=Depends(auth.agent), db=Depend
     record = m.ChildRequest(child_id=device.child_id, reason=payload.reason)
     db.add(record)
     db.flush()
+    from ..services.dashboard import track_request
+    track_request(db, record, device.id)
     return {'id': record.id}
 
 
@@ -303,7 +350,8 @@ def agent_transparency(kind: str, offset: int = 0, device=Depends(auth.agent), d
     if kind == 'audit':
         return [json.loads(row.document) for row in db.query(m.AuditRecord).filter_by(
             parent_id=device.parent_id, child_id=device.child_id).order_by(m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(100)]
-    return [{'request_id': row.id, 'reason': row.reason, 'feedback': row.feedback} for row in db.query(
+    from ..services.dashboard import request_view
+    return [request_view(db, row) for row in db.query(
         m.ChildRequest).filter_by(child_id=device.child_id).order_by(m.ChildRequest.id).offset(offset).limit(100)]
 
 
@@ -315,28 +363,32 @@ def agent_appeal(payload: ChildAppeal,
     if existing and (existing.child_id != device.child_id or existing.reason != reason):
         raise HTTPException(409, 'Request ID conflict')
     if not existing:
-        db.add(m.ChildRequest(id=str(payload.request_id), child_id=device.child_id, reason=reason))
+        from ..services.dashboard import track_request
+        record = m.ChildRequest(id=str(payload.request_id), child_id=device.child_id, reason=reason)
+        db.add(record)
+        track_request(db, record, device.id)
     return {'request_id': payload.request_id, 'status': 'queued'}
 
 
 @router.get('/children/{child_id}/requests')
 def child_requests(child_id: UUID, offset: int = 0, account=Depends(auth.principal), db=Depends(auth.transaction)):
+    from ..services.dashboard import request_view
     child = auth.owned_child(db, account, child_id)
     if offset < 0:
         raise HTTPException(422, 'Invalid pagination')
-    return [{'request_id': row.id, 'reason': row.reason, 'feedback': row.feedback} for row in db.query(
+    return [request_view(db, row) for row in db.query(
         m.ChildRequest).filter_by(child_id=child.id).order_by(m.ChildRequest.id).offset(offset).limit(100)]
 
 
 @router.patch('/children/{child_id}/requests/{request_id}')
 def reply_to_child(child_id: UUID, request_id: UUID, payload: s.RequestFeedback,
-                   account=Depends(auth.parent), db=Depends(auth.transaction)):
+                   request: Request, account=Depends(auth.parent), db=Depends(auth.transaction)):
     child = auth.owned_child(db, account, child_id, write=True)
     record = db.query(m.ChildRequest).filter_by(id=str(request_id), child_id=child.id).first()
     if record is None:
         raise HTTPException(404, 'Request not found')
-    record.feedback = payload.feedback
-    return {'request_id': record.id, 'feedback': record.feedback}
+    from ..services.dashboard import review
+    return review(db, child, record, account, s.RequestReview(action='reply', feedback=payload.feedback), source_ip(request))
 
 
 @router.get('/agent/status')

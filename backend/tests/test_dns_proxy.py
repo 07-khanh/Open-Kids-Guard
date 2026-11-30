@@ -91,7 +91,9 @@ def test_table_and_appendix_counts():
     table = DomainTable()
     assert len(table.categories) >= 200
     assert len(set(table.categories.values())) == 6
-    assert all(name.endswith(".example") for name in table.categories)
+    assert all(name.endswith('.example') for name, category in table.categories.items()
+               if category.value == 'age_inappropriate')
+    assert sum(not name.endswith('.example') for name in table.categories) >= 150
     assert {key: len(values) for key, values in CORPUS.items()} == {
         "education": 20, "child_entertainment": 10, "social_media": 8, "games": 7,
         "doh": 5, "simulated_blocked_10": 10, "blocked_50": 50}
@@ -554,3 +556,38 @@ def test_no_settings_changes_without_visible_companion():
         assert proxy.udp is None and proxy.tcp is None
         assert driver.value == original and journal.read() is None
     asyncio.run(check())
+
+
+def test_real_curated_domains_defaults_label_boundaries_and_nt6_priority():
+    table = DomainTable()
+    filtering = DomainFilter(policy(), school_portals=['hcmus.edu.vn'], used_seconds=lambda *_: 0)
+    for name in ('khanacademy.org', 'vi.wikipedia.org', 'code.org', 'scratch.mit.edu', 'hcmus.edu.vn'):
+        assert table.category(name).value == 'education'
+        assert not filtering.decision(name).blocked
+    for name in ('facebook.com', 'discord.com', 'roblox.com', 'poki.com', 'chess.com'):
+        assert filtering.decision(name).blocked
+        assert 'cho phép' in filtering.decision(name).reason
+    assert table.category('pbskids.org').value == 'entertainment'
+    assert not filtering.decision('pbskids.org').blocked
+    exhausted = DomainFilter(policy(), school_portals=['hcmus.edu.vn'], used_seconds=lambda *_: 1800)
+    assert exhausted.decision('pbskids.org').blocked
+    assert not filtering.decision('facebook.com.unclassified.example').blocked
+    assert table.category('notfacebook.com').value == 'unclassified'
+    conflicting = policy(domain_rules=[dict(domain=name, category='age_inappropriate', action='block')
+        for name in ('111.vn', 'tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'hcmus.edu.vn')])
+    safety = DomainFilter(conflicting, school_portals=['hcmus.edu.vn'], used_seconds=lambda *_: 99999)
+    assert all(safety.decision(name).exempt for name in ('111.vn', 'tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'hcmus.edu.vn'))
+
+
+def test_fixture_regeneration_preserves_real_directory_and_placeholder_only_age_group(tmp_path, monkeypatch):
+    import csv
+    from agent.dns_data import generate_corpus
+    data = (DATA/'categories.csv').read_bytes()
+    (tmp_path/'categories.csv').write_bytes(data)
+    monkeypatch.setattr(generate_corpus, 'ROOT', tmp_path)
+    generate_corpus.generate()
+    with (tmp_path/'categories.csv').open(newline='') as source:
+        rows = list(csv.DictReader(source))
+    assert len(rows) == len(DomainTable().categories)
+    assert any(row['domain'] == 'pbskids.org' and row['category'] == 'entertainment' for row in rows)
+    assert all(row['domain'].endswith('.example') for row in rows if row['category'] == 'age_inappropriate')

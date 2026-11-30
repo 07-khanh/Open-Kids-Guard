@@ -264,7 +264,8 @@ async function reportBlockedAdultHost(tracking, host) {
 async function connect(message, sender) {
     const page = new URL(sender.url);
     if (message.protocol === "v1") {
-        if (page.protocol !== "https:" || page.origin !== message.origin || page.pathname !== "/child/v1.html") return false;
+        if (page.protocol !== "https:" || page.origin !== message.origin ||
+            !["/child/", "/child/index.html", "/child/v1.html"].includes(page.pathname)) return false;
         if (!/^[A-Za-z0-9_-]{43}$/.test(message.token)) return false;
         const tracking = { origin: message.origin, token: message.token, protocol: "v1" };
         const response = await backendRequest(tracking, "/api/v1/extension/status");

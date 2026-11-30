@@ -45,6 +45,7 @@ class EnforcementWorker:
         self._foreground = None
         self._fraction = 0
         self.browser_timing = None
+        self.domain_activity_sink = None
 
     def event(self, kind, subject="mmt-agent.exe"):
         self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
@@ -80,11 +81,15 @@ class EnforcementWorker:
         elif name:
             self._fraction += max(0, self.counter.state.used_seconds - previous_used)
             if seconds := int(self._fraction):
-                self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
+                event = ActivityEvent(ts=self.counter.state.trusted_time,
                     device_id=self.policy.device_id, child_id=self.policy.child_id,
                     type='domain_query' if domain else 'app_stop',
                     subject=self.browser_timing.table.registrable(domain) if domain else name,
-                    duration_sec=seconds, policy_id=self.policy.policy_id))
+                    duration_sec=seconds, policy_id=self.policy.policy_id)
+                if domain and self.domain_activity_sink:
+                    self.domain_activity_sink(event, self.browser_timing.category(self.policy, domain))
+                else:
+                    self.activity_sink(event)
                 self._fraction -= seconds
             if domain:
                 self.browser_timing.add(self.policy, self.counter.state.period, domain,

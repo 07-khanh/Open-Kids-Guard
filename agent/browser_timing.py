@@ -22,13 +22,17 @@ class BrowserTiming:
             return self.domain
         return None
 
+    def category(self, policy, domain):
+        rules = {r.domain: r for r in policy.domain_rules}
+        rule = next((rules[s] for s in suffixes(domain) if s in rules), None)
+        return rule.category if rule else self.table.category(domain)
+
     def add(self, policy, day, domain, seconds):
         value = self.cache.get('domain_usage', {})
         if value.get('day') != day:
             value = {'day': day, 'domains': {}, 'categories': {}}
         rules = {r.domain: r for r in policy.domain_rules}
-        rule = next((rules[s] for s in suffixes(domain) if s in rules), None)
-        category = rule.category if rule else self.table.category(domain)
+        category = self.category(policy, domain)
         # Most-specific domain rules use suffix totals; category totals count once.
         for name in {self.table.registrable(domain), *(name for name in suffixes(domain) if name in rules)}:
             value['domains'][name] = value['domains'].get(name, 0) + seconds

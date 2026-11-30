@@ -9,6 +9,8 @@ cryptography>=50.0.2,<51
 psutil>=7.2.2,<8
 websockets>=17.4,<18
 tzdata>=2026.6
+# Bundled PSL minimizes v1 domain reports; no network classification.
+publicsuffix2==2.20191221
 # Explicit Windows transitive dependencies for cross-host compilation.
 greenlet>=3.1
 colorama>=0.4.6

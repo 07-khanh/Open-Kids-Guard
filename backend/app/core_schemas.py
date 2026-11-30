@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from datetime import date
 from uuid import UUID
 from pydantic import Field, model_validator
-from shared.contracts.base import Contract, Domain, Timestamp
+from shared.contracts.base import Contract, Domain, Timestamp, ProcessName, SHA256
 
 
 class Login(Contract):
@@ -46,6 +46,25 @@ class UsageObservation(Contract):
 
 class RequestFeedback(Contract):
     feedback: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class RequestReview(RequestFeedback):
+    action: Literal['reply', 'deny', 'unlock', 'add_15m', 'allow_domain', 'allow_app']
+    device_id: UUID | None = None
+    domain: Domain | None = None
+    process_name: ProcessName | None = None
+    sha256: SHA256 | None = None
+
+    @model_validator(mode='after')
+    def explicit_domain(self):
+        if (self.action == 'allow_domain') != (self.domain is not None):
+            raise ValueError('domain is required only for explicit domain approval')
+        if self.action == 'allow_app':
+            if self.process_name is None or self.sha256 is None:
+                raise ValueError('app approval requires an explicitly enrolled name and SHA-256')
+        elif self.process_name is not None or self.sha256 is not None:
+            raise ValueError('executable identity is only for app approval')
+        return self
 
 
 class SetChildPIN(Contract):

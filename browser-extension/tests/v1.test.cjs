@@ -52,6 +52,17 @@ test('v1 credentials connect only from the HTTPS child PIN page', async () => {
         {removeRuleIds: [1000], addRules: []}, {disableRulesetIds: ['adult']}]);
 });
 
+test('the primary child HTML routes support v1 handoff without accepting other pages', async () => {
+    for (const pathname of ['/child/', '/child/index.html', '/child/v1.html']) {
+        const app = browser();
+        assert.equal((await app.connect('https://lab.example', pathname)).connected, true);
+        assert.equal(app.storage.tracking.protocol, 'v1');
+    }
+    for (const pathname of ['/child/other.html', '/child/v1.html/extra', '/parent/', '/']) {
+        assert.equal((await browser().connect('https://lab.example', pathname)).connected, false);
+    }
+});
+
 test('v1 Edge observations clear on blur and lock without submitting time', async () => {
     const app = browser('Chrome/100 Edg/100');
     await app.connect();

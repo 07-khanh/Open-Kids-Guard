@@ -64,7 +64,17 @@ def login(db, username, password, ip):
     return token, csrf
 
 
-def principal(request: Request, db=Depends(transaction)):
+def read_transaction(db=Depends(database.get_db)):
+    """WAL snapshot reads must not reserve the urgent-command writer lock."""
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('BEGIN'))
+    try:
+        yield db
+    finally:
+        db.rollback()
+
+
+def session_principal(request, db):
     session = db.query(m.Session).filter(m.Session.digest == digest(request.cookies.get(COOKIE, '')),
                                         m.Session.expires > now()).first()
     if session is None:
@@ -83,6 +93,14 @@ def principal(request: Request, db=Depends(transaction)):
             raise HTTPException(403, 'CSRF verification failed')
     request.state.core_session = session
     return account
+
+
+def principal(request: Request, db=Depends(transaction)):
+    return session_principal(request, db)
+
+
+def read_principal(request: Request, db=Depends(read_transaction)):
+    return session_principal(request, db)
 
 
 def parent(account=Depends(principal)):

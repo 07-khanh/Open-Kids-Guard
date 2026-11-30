@@ -1,6 +1,7 @@
 """Explicit clean-schema setup and local account administration.
 
 python -m backend.scripts.database seed [--reset --confirm-reset]
+python -m backend.scripts.database create-schema
 python -m backend.scripts.database reset-password USERNAME
 python -m backend.scripts.database add-account USERNAME --role admin
 Passwords are read from MMT_SEED_PASSWORD or getpass; keys come from env.
@@ -51,7 +52,7 @@ def reset_password(db, username, password):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['seed', 'reset-password', 'add-account'])
+    parser.add_argument('command', choices=['seed', 'create-schema', 'reset-password', 'add-account'])
     parser.add_argument('username', nargs='?')
     parser.add_argument('--reset', action='store_true')
     parser.add_argument('--confirm-reset', action='store_true')
@@ -61,6 +62,11 @@ def main():
     if args.reset and (args.command != 'seed' or not args.confirm_reset):
         parser.error('--reset requires seed --confirm-reset; stop the server first')
     signing_key()  # Validate both separate keys before any destructive action.
+    if args.command == 'create-schema':
+        # Explicit additive DDL only; no ALTER, migration, reset or demo seed.
+        models.Base.metadata.create_all(database.engine)
+        print(f'Clean schema tables ensured for {database.DB_PATH}; existing data preserved')
+        return
     password = os.environ.get('MMT_SEED_PASSWORD') or getpass.getpass('Account password: ')
     hash_password(password)  # Validate password before resetting anything.
     tables = inspect(database.engine).get_table_names()

@@ -276,3 +276,29 @@ and fifty-domain versus appendix-count interpretation still require assessor
 confirmation if disputed. Implement the approved defaults above without claiming
 external sign-off. This milestone does not provide runtime enforcement, RBAC query
 integration, storage encryption, a DNS proxy or an IPC server.
+
+## Milestones 8/12/13 dashboard and attribution additions
+
+The v1 HTML portals now use the same owned reports/requests/audit APIs. See
+[dashboard operations and report semantics](../../docs/v1-dashboards-and-reports.md)
+for date bounds, independent overall counters, interval clipping, policy editing,
+command states, CSRF and atomic approval behavior.
+
+`DeliveredEvent` adds optional `attribution_category`, one of the six existing
+`DomainCategory` values, **only** for positive-duration `domain_query` intervals.
+This is narrow delivery-envelope metadata; `ActivityEvent` retains exactly its
+seven F3 fields. The authenticated service computes the category using the
+verified policy and bundled table **before** minimizing the transient hostname.
+The local encrypted outbox retains the minimized event plus category; retries
+reuse the same delivery ID and category. The server stores the category in a
+separate `v1_domain_attribution` table. Conflicting metadata for an existing ID
+returns `conflict` without changing either record. Ordinary DNS queries never
+carry category-duration attribution. Old senders/queued events without this
+optional field remain readable; reports fall back to the referenced policy/table
+for those historic intervals. Their unrecorded subdomains cannot be reconstructed.
+No content, full hostname, URL or caller-asserted elapsed time enters this field.
+
+`AuditSnapshot` additionally permits typed request ID/status and command action;
+`AuditLog.action` adds `request_reviewed` and `command_issued`. No free-text
+feedback, credentials or arbitrary payload is added to audit snapshots. Existing
+policy old/new snapshots, actor, timestamp and IP remain unchanged.

@@ -41,6 +41,9 @@ class DomainTable:
         self.categories = {hostname(row["domain"]): DomainCategory(row["category"]) for row in rows}
         if len(self.categories) != len(rows):
             raise ValueError("duplicate classification entry")
+        if any(category == DomainCategory.AGE_INAPPROPRIATE and not name.endswith('.example')
+               for name, category in self.categories.items()):
+            raise ValueError('age-inappropriate test entries must use reserved .example domains')
 
     def registrable(self, name):
         name = hostname(name)
@@ -84,7 +87,7 @@ class DomainDecision:
 
 # Explicit installation safety destinations, extended by parent-controlled
 # school/emergency provisioning, never by the child's ordinary allow rules.
-PERMANENT_SAFE = frozenset({"111.vn"})
+PERMANENT_SAFE = frozenset({"111.vn", "tongdai111.vn", "moet.gov.vn", "bocongan.gov.vn"})
 
 
 class DomainFilter:

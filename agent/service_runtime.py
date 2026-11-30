@@ -115,6 +115,8 @@ class AgentService:
                 security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
                 tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app)
             self.worker.browser_timing = self.browser_timing
+            self.worker.domain_activity_sink = lambda event, category: self.collect('activity', {
+                'event': event.model_dump(mode='json'), 'attribution_category': category.value})
             self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')
             domain_filter = DomainFilter(policy, school_portals=policy.nt6_allowlist.school_portals,
                 used_seconds=lambda category, domain: self.browser_timing.used(self.counter.state.period, category, domain))

@@ -130,11 +130,28 @@ class ChildRequest(Base):
     feedback = Column(EncryptedText)
 
 
+class DomainAttribution(Base):
+    __tablename__ = 'v1_domain_attribution'
+    delivery_id = Column(String, ForeignKey('v1_activity.delivery_id'), primary_key=True)
+    category = Column(String, nullable=False)
+
+
 class HeartbeatUsage(Base):
     __tablename__ = 'v1_heartbeat_usage'
     device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
     period_id = Column(String, primary_key=True)
     used_seconds = Column(Integer, nullable=False)
+
+
+class RequestState(Base):
+    """New table only; existing request rows remain readable without a migration."""
+    __tablename__ = 'v1_request_states'
+    request_id = Column(String, ForeignKey('v1_requests.id'), primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'))
+    created_at = Column(Float)
+    status = Column(String, nullable=False, default='pending')
+    decided_at = Column(Float)
+    command_id = Column(String)
 
 
 class PendingCommand(Base):

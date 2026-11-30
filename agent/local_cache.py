@@ -195,7 +195,8 @@ class LocalCache:
         if not rows:
             return None
         return ActivityBatch(batch_id=uuid4(), device_id=device_id, child_id=child_id,
-            events=tuple(DeliveredEvent(idempotency_key=key, event=value) for key, value in rows))
+            events=tuple(DeliveredEvent(idempotency_key=key, **value) if 'event' in value else
+                         DeliveredEvent(idempotency_key=key, event=value) for key, value in rows))
 
     def receipt(self, batch, value):
         receipt = BatchReceipt.model_validate(value)

@@ -22,12 +22,20 @@ SCENARIOS = {
 def generate():
     groups = {category: [f"{label}-{category.replace('_', '-')}.example" for label in labels]
               for category, labels in SCENARIOS.items()}
+    # Rebuild only simulated rows; preserve the independently reviewed real
+    # directory rather than silently discarding it when refreshing fixtures.
+    curated = []
+    if (ROOT / 'categories.csv').exists():
+        with (ROOT / 'categories.csv').open(newline='', encoding='utf-8') as source:
+            curated = [row for row in csv.DictReader(source) if not row['domain'].endswith('.example')]
     with (ROOT / "categories.csv").open("w", newline="", encoding="utf-8") as target:
-        writer = csv.writer(target)
+        writer = csv.writer(target, lineterminator='\n')
         writer.writerow(["domain", "category", "provenance"])
         for category, domains in groups.items():
             for domain in domains:
                 writer.writerow([domain, category, "reserved example; simulated lab classification"])
+        for row in curated:
+            writer.writerow([row['domain'], row['category'], row['provenance']])
     corpus = {
         "education": groups["education"][:20],
         "child_entertainment": groups["entertainment"][:10],

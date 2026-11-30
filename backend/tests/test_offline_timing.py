@@ -292,7 +292,12 @@ def test_authenticated_domain_pulses_are_device_scoped_minimized_and_revocable(s
     assert client.get('/api/v1/agent/browser-domain', headers=bearer(first)).json() == {'domain': None}
 
 
-def test_extension_pulse_to_service_sync_to_attributed_f3_upload(server, cache):
+@pytest.mark.parametrize('host,registrable,category', [
+    ('video.example.org', 'example.org', 'unclassified'),
+    ('video.pbskids.org', 'pbskids.org', 'entertainment'),
+    ('kids.nationalgeographic.com', 'nationalgeographic.com', 'education'),
+])
+def test_extension_pulse_to_service_sync_to_attributed_f3_upload(server, cache, host, registrable, category):
     from test_pin_extension import extension
     from test_agent_enforcement import worker, MONDAY
     from agent.local_cache import SQLiteCounterStore
@@ -306,11 +311,11 @@ def test_extension_pulse_to_service_sync_to_attributed_f3_upload(server, cache):
     headers, _ = extension(client, tokens)
     client.cookies.clear()
     assert client.post('/api/v1/extension/pulse', headers=headers,
-        json={'domain': 'video.example.org', 'browser': 'chrome.exe'}).status_code == 204
+        json={'domain': host, 'browser': 'chrome.exe'}).status_code == 204
     engine.bridge.foreground_app = 'chrome.exe'
     engine.browser_timing = BrowserTiming(cache)
     asyncio.run(engine.poll_browser())
-    assert engine.browser_timing.active('chrome.exe') == 'video.example.org'
+    assert engine.browser_timing.active('chrome.exe') == host
     assert engine.browser_timing.active('msedge.exe') is None
     engine.counter = TimeEnforcer(engine.counter.policy, engine.counter.state, monotonic=0,
         observation=SessionObservation(True, 0))
@@ -320,16 +325,33 @@ def test_extension_pulse_to_service_sync_to_attributed_f3_upload(server, cache):
         processes=lambda: [], activity_sink=cache.activity, security_sink=lambda _: None,
         tray=tray, foreground=lambda: engine.bridge.foreground_app)
     instance.browser_timing = engine.browser_timing
+    instance.domain_activity_sink = lambda event, category: cache.enqueue('activity', {
+        'event': event.model_dump(mode='json'), 'attribution_category': category.value})
     for second in range(1, 4):
         instance.step(monotonic=second, wall_time=engine.clock.now()+timedelta(seconds=second), scan_apps=False)
     assert engine.counter.state.used_seconds == 3
-    assert sum(row['duration_sec'] for _, row in cache.rows('activity')) == 2
-    assert all(row['subject'] == 'example.org' for _, row in cache.rows('activity'))
+    assert sum(row['event']['duration_sec'] for _, row in cache.rows('activity')) == 2
+    assert all(row['event']['subject'] == registrable for _, row in cache.rows('activity'))
     asyncio.run(engine.upload())
     reports = client.get('/api/v1/agent/transparency/events', headers=bearer(tokens)).json()
     assert sum(row['duration_sec'] for row in reports) == 2
     assert {row['type'] for row in reports} == {'domain_query'}
     assert engine.counter.state.used_seconds == 3
+    assert engine.browser_timing.used(engine.counter.state.period, DomainCategory(category), None) == 2
+    # Persisted local counters, rather than query counts or child duration
+    # claims, enforce category allowances even after the timing object restarts.
+    from agent.domain_filter import DomainFilter
+    restarted = BrowserTiming(cache)
+    limited = engine.policy.model_copy(update={'category_rules': tuple(
+        rule.model_copy(update={'daily_limit_seconds': 2}) if rule.category.value == category else rule
+        for rule in engine.policy.category_rules)})
+    filtering = DomainFilter(limited, school_portals=limited.nt6_allowlist.school_portals,
+        used_seconds=lambda cat, domain: restarted.used(engine.counter.state.period, cat, domain))
+    assert filtering.decision(host).blocked
+    login(client)
+    report = client.get(f'/api/v1/children/{ids["child"]}/reports').json()
+    assert report['top_domains'] == [{'subject': registrable, 'duration_sec': 2}]
+    assert report['category_seconds'][category] == 2
 
 
 def test_queue_pressure_warns_visibly_and_keeps_quota_enforcement(cache):

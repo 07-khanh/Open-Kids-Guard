@@ -1,4 +1,4 @@
-# Requested Milestone 4: local DNS and classification
+# DNS and classification — Milestone 12
 
 This implements the user's DNS scope (NT2, NT6, F2/F3, Appendix, decisions
 28–31). The older [milestone plan](../AGENTS.md) calls this Milestone 12;
@@ -149,14 +149,15 @@ as recorded in the existing contract.
 
 ## Safe datasets and evidence
 
-[categories.csv](./dns_data/categories.csv) contains 239 neutral reserved
-`.example` entries assigned to all six categories. These are explicitly
-simulated lab classifications, not evidence of real-world content coverage.
-No real age-inappropriate domains were added, visited or resolved.
+[categories.csv](./dns_data/categories.csv) contains 422 entries: 239 neutral
+reserved `.example` scenarios and 183 real service/publisher domains, covering
+all six categories. See the [directory notes](./dns_data/README.md) for curation,
+category aliases and review limits. No real age-inappropriate domains are added,
+visited or resolved; that category is strictly `.example` and loader-enforced.
 [generate_corpus.py](./dns_data/generate_corpus.py) deterministically rebuilds
-the table, [corpus.json](./dns_data/corpus.json), and the five-entry known
-[DoH endpoint list](./dns_data/doh.txt). The DoH names are real DNS service
-endpoints; tests evaluate them locally without contacting them.
+synthetic rows, [corpus.json](./dns_data/corpus.json), and the five-entry known
+[DoH endpoint list](./dns_data/doh.txt), preserving the real directory.
+The DoH names are real DNS service endpoints; tests evaluate them locally.
 
 The Appendix fixtures contain 20 education, 10 child entertainment, 8 social,
 7 games, 5 DoH and 10 neutral simulated blocked names (60 total). The separate
@@ -196,3 +197,20 @@ refresh, nslookup and browser SafeSearch, static/DHCP restoration, partial apply
 service crash/restart and uninstall, icon loss, and explanation display. Check
 NT6 destinations under conflicting policy and verify the active adapter has no
 alternate IPv6 resolver bypass. These tests cannot be established on macOS.
+
+## Integrated v1 directory and counters (2026-11-30)
+
+The current [classification directory](./dns_data/README.md) supplements the
+original synthetic fixtures with 183 real learning/children's publisher,
+social/game and safety destinations (422 entries total). All age-inappropriate
+entries remain `.example`. Fixture regeneration preserves the curated rows.
+
+The [service composition](./service_runtime.py) now supplies persisted
+[measured browser-domain counters](./browser_timing.py) to `DomainFilter`.
+Authenticated extension observations decorate foreground, unlocked/non-idle
+elapsed time; DNS counts never create duration. Category attribution travels in
+a narrow delivery envelope before PSL minimization, so reporting retains the
+same category used locally without persisting the browsing hostname. Parent
+and child share the [v1 dashboards and reporting contract](../docs/v1-dashboards-and-reports.md).
+The earlier component-only integration note is historical; Windows browser and
+network acceptance remains pending as listed above.

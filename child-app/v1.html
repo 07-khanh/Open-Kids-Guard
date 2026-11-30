@@ -1,15 +1,7 @@
-<!doctype html>
-<html lang="en" data-mmt-dashboard="child">
-<meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>My device — MMT</title>
-<style>body{font:18px system-ui;max-width:640px;margin:3rem auto;padding:1rem}label{display:block;margin:1rem 0}input,button{font:inherit;padding:.5rem}pre{white-space:pre-wrap}</style>
-<h1>My device</h1>
-<p>The visible agent keeps time and applies rules independently of this page and the extension.</p>
-<form id="login"><label>Device ID <input name="device_id" required autocomplete="off"></label>
-<label>Device PIN <input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off"></label>
-<button>Sign in</button></form>
-<button id="connect" disabled>Connect timing extension</button>
-<button id="logout" disabled>Sign out</button>
-<p role="status" id="status"></p><pre id="reports"></pre>
-<script src="v1.js"></script>
-</html>
+<!doctype html><html lang="en" data-mmt-dashboard="child"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Today on my computer — MMT</title><link rel="stylesheet" href="/assets/v1.css"></head><body>
+<h1>Today on my computer</h1><p>The visible agent keeps time and applies rules independently of this page and the extension. You and your parent see the same reports and rule history.</p>
+<p role="status" id="status" aria-live="polite"></p><form id="login"><label>Device ID<input name="device_id" required autocomplete="off"></label><label>Device PIN<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off"></label><button>Sign in</button></form>
+<main id="workspace" hidden><button id="connect">Connect timing extension</button><button id="logout">Sign out</button><button id="refresh">Refresh my reports</button>
+<section><h2>Your voice matters</h2><p>Ask for more time, a manual unlock, or explain a website/app block you think is wrong. Sending a request does not bypass a rule. Your parent will see it and can explain a decision.</p>
+<form id="request"><label>Your request<textarea name="reason" required maxlength="2000" placeholder="Please add time for my homework, or explain a block…"></textarea></label><button>Send request</button></form></section>
+<label>Report range<select id="range"><option value="7">7 days</option><option value="28">28 days</option><option value="90">90 days</option></select></label><section id="reports"></section></main><script type="module" src="v1.js"></script></body></html>
