@@ -18,6 +18,9 @@ if os.name == 'nt':
         _svc_display_name_ = 'OGK-Agent — Visible Child Support Service'
         _svc_description_ = 'Parent-authorized policy service; stops when the visible companion is unavailable.'
         _svc_reg_class_ = str(Path(__file__).resolve().with_suffix('')) + '.OGKAgentService'
+        if getattr(sys, 'frozen', False):
+            _exe_name_ = sys.executable
+            _svc_reg_class_ = 'agent.windows_service.OGKAgentService'
 
         def __init__(self, args):
             super().__init__(args)

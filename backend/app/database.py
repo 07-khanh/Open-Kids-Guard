@@ -14,6 +14,7 @@ engine = create_engine(
 def configure_sqlite(connection, record):
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA busy_timeout=10000")
+    connection.execute("PRAGMA secure_delete=ON")
     # Legacy tables have historical dangling references. V1 queries and writes
     # enforce their ownership chain independently until legacy tables retire.
 

@@ -1,0 +1,25 @@
+# Build only on Windows x64 Python 3.13. No enrollment secrets in this bundle.
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+root = Path(SPECPATH).parent
+datas = [(str(root / 'agent' / 'dns_data'), 'agent/dns_data')]
+binaries = []
+hiddenimports = ['agent.windows_service', 'agent.child_tray', 'win32timezone',
+                 'servicemanager', 'win32service', 'win32serviceutil', 'win32ts',
+                 'win32profile', 'win32process', 'win32security', 'win32crypt',
+                 'win32gui', 'win32api', 'win32con', 'ntsecuritycon', 'uvicorn.logging',
+                 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto',
+                 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on']
+for package in ('dns', 'publicsuffix2', 'tzdata', 'websockets', 'cryptography'):
+    package_data, package_bins, package_hidden = collect_all(package)
+    datas += package_data
+    binaries += package_bins
+    hiddenimports += package_hidden
+a = Analysis([str(root / 'agent' / 'bundle_entry.py')], pathex=[str(root)],
+    datas=datas, binaries=binaries, hiddenimports=hiddenimports,
+    excludes=['agent.ai_filter', 'agent.kiosk_lock', 'agent.anti_tamper', 'torch', 'transformers'])
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='OGK-Agent',
+    console=True, debug=False, strip=False, upx=False)
+coll = COLLECT(exe, a.binaries, a.datas, name='OGK-Agent', strip=False, upx=False)

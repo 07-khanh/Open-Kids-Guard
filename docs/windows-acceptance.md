@@ -1,0 +1,199 @@
+# Windows 10/11 x64 release acceptance and two-device demonstration
+
+Status: **not executed**. Run on both Windows 10 x64 and Windows 11 x64, using
+Python 3.13 and declared current Chrome/Edge versions. Record actual OS builds,
+browser versions, bundle SHA-256, test date, tester, observed/expected result,
+elapsed measurement and local evidence path for every checkbox. A checklist
+entry without evidence is pending, not a pass. Do not use real children's data.
+
+Prerequisites: [trust provisioning](./auth-and-trust.md),
+[service operation](../agent/SERVICE.md), [offline timing](./offline-and-timing.md),
+[dashboard/report operation](./v1-dashboards-and-reports.md),
+[DNS implementation](../agent/DNS.md), [lifecycle/legal use](./lifecycle-and-release.md).
+Use one trusted-LAN HTTPS server, two separately enrolled Windows devices for
+one synthetic child, a separate sibling profile, and a non-administrator child
+account on each device. Keep a consenting administrator and emergency phone or
+separate unrestricted emergency device available. No public relay or telemetry.
+
+## Build and installation (decision 5; milestones 6/7/14)
+
+1. On a clean Windows x64 host install CPython 3.13 (including Tk), create
+   `.venv` with `py -3.13 -m venv .venv`, then run
+   `powershell -ExecutionPolicy Bypass -File packaging/build-windows.ps1`.
+   Review the script before choosing the execution-policy exception. It installs
+   locked runtime/build sets, runs pip check and builds an onedir bundle.
+   Build requirements are separate from production runtime requirements;
+   `requirements/compile.py` recompiles all four input/lock sets with pip-tools.
+2. Check `dist/OGK-Agent/OGK-Agent.exe` and its entire `_internal` directory,
+   the DNS corpus/PSL, tzdata, Tk runtime, cryptography and pywin32 DLLs are
+   present. Inspect PyInstaller's warnings and exercise hidden imports before
+   accepting the build. Record hashes from `dist/windows-bundle-sha256.csv`.
+   Optionally sign using the lab's separately managed Authenticode certificate;
+   record signing verification. No credentials, private keys, bootstrap,
+   database, content inspector or AI model belongs in the distributable.
+3. Copy the **whole directory** to `C:\Program Files\OGK-Agent`, using an
+   administrator. Apply inherited read/execute for Users and full control only
+   for SYSTEM/Administrators; children must not write the executable, DLLs or
+   parent directory. Check `icacls` output. Retain console diagnostics; do not
+   introduce hidden operation. A service executable is not an interactive UI.
+4. Create `%ProgramData%\OGK-Agent\service.json` and the separate bootstrap file
+   using the exact schema in the service instructions, with provisioned CA,
+   verified SPKI pins, Ed25519 public keys, IDs, LAN resolver and actual IPv4/IPv6
+   adapter indices. `python_executable` is used by source launchers; the frozen
+   build launches its own executable with `--companion`. Paths and CA files
+   must be readable by SYSTEM; secrets must be SYSTEM/Admin only.
+5. In an elevated terminal run:
+
+   ```powershell
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' --startup auto install
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' start
+   sc.exe qc OGKAgentService
+   ```
+
+   Confirm LocalSystem, signed/protected configuration, correct binary path and
+   no uncontrolled restart loop. Provisioning/DPAPI wrapping must occur as
+   SYSTEM, not as the installing administrator. After successful provisioning,
+   securely remove the bootstrap plaintext. Source `python -m
+   agent.windows_service` remains the development alternative, not bundle proof.
+
+## Trust and credential acceptance (milestone 6)
+
+- [ ] Real HTTPS/WSS accepts only installed CA + expected pin, refuses TLS 1.1,
+  untrusted CA, unknown/retired pin **before sending credentials**, redirects and
+  environment proxies. Record packet/endpoint observations without tokens.
+- [ ] Old/new pin and signing-key overlap works; retirement rejects old material.
+  Tampered/wrong-device/expired/rollback policies fail visibly.
+- [ ] SYSTEM can reopen cache after reboot. A standard user and the installing
+  administrator under another DPAPI identity cannot decrypt the SYSTEM key.
+  Inspect ACLs after atomic configuration replacement and key/cache creation.
+- [ ] Access expiry rotates refresh once; replay revokes the family. Removal,
+  PIN reset and re-pairing revoke relevant sessions/extension access. Browser
+  certificate trust and Chrome/Edge PIN handoff work without agent tokens.
+
+## Service, visibility and session acceptance (milestone 7)
+
+- [ ] Boot before login collects/enforces nothing. On standard-user logon,
+  observe startup notice and genuine notification-area icon, including overflow.
+  Verify the child can open remaining time, reports, audit and appeals.
+- [ ] Stop/kill/freeze companion, remove its icon, restart Explorer and test
+  hidden-icon settings. Observe bounded recovery then visible stop within the
+  agreed visibility deadline (15 seconds); no ongoing silent enforcement or
+  collection, and SCM recovery does not defeat the stop.
+- [ ] Other sessions cannot read handoff files or reuse loopback tokens. Token
+  rotates on service/session restart and handoff disappears on pickup. Reject
+  remote peers, forged Origin/Host and mismatched session IDs.
+- [ ] Logoff, fast user switching and RDP/concurrent sessions: support is one
+  active console session per device; mismatches must stop the current service
+  run safely, not observe a different user. Record actual behavior and restart
+  through administrator action if required. Do not claim concurrent-session
+  coverage beyond this declared scope.
+- [ ] Orderly stop, crash/reboot and lost Explorer restore DNS and leave no
+  orphan companion or privileged IPC capability.
+
+## Synchronization, offline and time (milestones 8/9/10)
+
+- [ ] Use a stopwatch/monotonic trace to measure publish-to-application ≤60s and
+  connected lock/unlock/grant ≤5s over real WSS, then repeat during outbox drain,
+  disconnect/reconnect and token rotation. Show pending/applied/expired/failed
+  states, stale lock ordering and no double grant after duplicate delivery.
+- [ ] Set three-minute quota: saving grace is the final minute, lock at 180s,
+  no extra minute. Separate long-quota run shows 10/5/1-minute warnings.
+  Schedule warns 60s before boundary and locks within 5s after it. Immediate
+  remote lock adds no grace. Preserve emergency OS functions.
+- [ ] Measure one hour of known unlocked input activity with independent timer;
+  absolute error ≤30 seconds/hour. Stop timing after five minutes without input,
+  including audible video; locked time/sleep adds zero. Timing continues after
+  browser/dashboard logout/expiry and with extension disabled. Domain timing
+  replaces browser attribution; it never adds to overall device-seconds.
+- [ ] Repeat across suspend/resume, process/service restart, reboot, midnight,
+  wall clock +/-3h, household timezone changes and a DST repeated/skipped slot.
+  No second daily reset; ambiguous reboot/reset requires reconciliation or
+  local parent recovery. Daily grants expire at household midnight.
+- [ ] Disconnect LAN on both devices, use them concurrently, restart/reboot,
+  reconnect in both orders. Online quota is shared device-seconds; offline
+  counters are independent and may overspend. Upload/reconciliation applies
+  each interval exactly once and reconnect exhaustion locks promptly.
+- [ ] Exercise seven trusted days offline using a controlled lab elapsed-time
+  harness (record method separately from wall clock edits): visibly fail open,
+  retain emergency access, do not renew cached policy. Local recovery preserves
+  consumed quota/replay state. Physical elapsed/sleep/reboot measurements are
+  still required even if the long-duration harness passes.
+- [ ] Fill protected queue to 100 MiB and age samples beyond 30 trusted days.
+  Preserve quota, critical occurrence evidence and receipts; show degraded
+  collection and documented retention loss, drain stable IDs exactly once.
+
+## Apps and DNS (milestones 11/12)
+
+- [ ] On child-owned benign test processes, block by name OR enrolled SHA-256,
+  rename the binary and verify hash recognition, replace/update it and verify
+  cache invalidation. Enroll/update hashes through parent policy editor with
+  `Get-FileHash -Algorithm SHA256`; no familiar filename is proof of safety.
+- [ ] Acknowledge the child-visible reason/author before termination. Simulate
+  access denied/unreadable executable and companion loss during hashing: visible
+  fault and safe stop. Never terminate emergency/system/foreign-session processes.
+- [ ] Bind UDP/TCP 127.0.0.1:53; test A/AAAA, CNAME chains, TTL expiry, timeouts
+  and port conflicts. Verify both IPv4/IPv6 adapters and configured LAN upstream.
+- [ ] Chrome/Edge Secure DNS controls refresh correctly and previous settings
+  are recorded/restored. Test bypass scope honestly: no comprehensive arbitrary
+  DoH/VPN prevention claim. No cloud classification, interception or arbitrary
+  HTTPS redirection. Refusal has a companion explanation without extension.
+- [ ] Verify Google/Bing SafeSearch DNS mappings with nslookup **and browsers**,
+  including mapping failure, proxy failure/crash, reboot and uninstall restoration.
+- [ ] Execute the safe 50-domain blocking corpus: ≥48/50 (≥95%); separately run
+  twenty education domains: 0/20 false positives. Record exact dataset/version,
+  expected/actual results and configured policies. The current synthetic 50/50
+  and 0/20 unit-test results do not prove browser filtering. Never visit adult
+  domains. Keep six categories and ≥200 curated entries. Preserve the documented
+  instructor question about the appendix's 60 suggested entries; do not silently
+  substitute acceptance criteria. Appeals must not instantly bypass a block.
+
+## Lifecycle, uninstall and recovery (milestone 14)
+
+- [ ] Insert dated synthetic activity at 90 days minus/plus one second in a
+  disposable lab database. Observe startup/hourly automatic cleanup and CLI
+  trigger; recent activity survives, old attribution goes, audit/requests 90d
+  and security 30d expire. Never change a production clock or reset its database.
+- [ ] On the parent portal delete the child with one device online and one
+  offline. Server activity, policy, requests, sessions, PIN and extension/device
+  credentials disappear immediately; both devices show pending wipe until
+  applied. Sibling data survives. Late offline uploads and refresh cannot
+  resurrect the profile. Bring the second device back after access expiry.
+- [ ] Interrupt network after local wipe but before receipt; restart the service
+  and confirm only narrow receipt retry, then applied status. Replay the receipt
+  and attempt use for upload: duplicate receipt succeeds; upload is rejected.
+  Check protected local outbox/history/counters/tokens are gone and DNS restored.
+- [ ] Complete backup inventory expiry and deletion/restore rejection tests from
+  the lifecycle guide. No deleted profile returns through an old snapshot.
+- [ ] Stop with `OGK-Agent.exe stop`; verify resolver/browser settings restored
+  (including after simulated crash/reboot), then `OGK-Agent.exe remove`. If DNS
+  restoration fails, retain the protected journal and use the recovery steps in
+  DNS/service docs before removing files. Never delete the rollback journal first.
+- [ ] With SCM stopped/removed, administrator removes the installation directory,
+  protected ProgramData cache/bootstrap/handoff and any lab-specific firewall or
+  trust material installed solely for this application. Do not remove shared
+  certificates or unrelated firewall/DNS settings. Confirm normal networking,
+  no process/service/listener/scheduled recovery remains and no user data survives.
+- [ ] Reinstall into fresh protected paths requires explicit new enrollment,
+  fresh bootstrap and consent; no old tombstone reset or production-key fallback.
+  Test failed install/start/upgrade and recover through source launcher/local
+  administrator tools without weakening TLS, ACLs or visible operation.
+
+## Manual two-device demo and sign-off
+
+1. Record consent, versions and installation/trust evidence. Show both genuine
+   tray icons, child transparency and absence of covert/content inspection.
+2. Display one child's online shared quota across two devices; demonstrate
+   simultaneous use charges two device-seconds per second and separate app/domain
+   reports agree between parent and child, including requests and policy audit.
+3. Publish a policy; time ≤60s. Issue lock and +15m; time ≤5s and show exactly-once
+   delivery. Exercise schedule, safe app/domain block, explanation, appeal and
+   immutable emergency destination/alternate access path while quota locked.
+4. Disconnect both devices, demonstrate independent offline use/accepted possible
+   overspending, restart, reconnect, deduplicate and reconcile without new quota.
+5. Delete the profile with one device offline; show immediate server erasure,
+   pending wipe, quarantined uploads, reconnect wipe and durable acknowledgement.
+6. Uninstall both devices and prove DNS/normal networking restoration. Record all
+   measured values and unresolved failures. Release sign-off requires every
+   relevant Windows 10/11/browser row above, the actual Windows-built directory
+   bundle and this two-device demonstration; automated macOS tests alone cannot
+   close those gates.

@@ -1,0 +1,264 @@
+"""Lifecycle acceptance against real SQLite transactions and mounted endpoints."""
+import asyncio
+import base64
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+import httpx
+from sqlalchemy import text
+from app import core_models as m
+from app.services import retention, core_auth as auth
+from test_server_core import server, login, enroll, publish, bearer
+from test_agent_service import cache, enrolled_engine, ServerTransport
+
+
+def populate(client, sessions, ids, headers, tokens):
+    envelope = publish(client, ids, tokens, headers)
+    client.post('/api/v1/requests', headers=bearer(tokens), json={'reason': 'Private request'})
+    client.post(f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers, json={'action': 'add_15m'})
+    with sessions.begin() as db:
+        db.add(m.Activity(delivery_id=str(uuid4()), device_id=tokens['device_id'], child_id=ids['child'],
+            ts=auth.now(), type='app_stop', subject='test.exe', duration_sec=10,
+            policy_id=envelope['policy']['policy_id'], canonical='{}'))
+        db.add(m.SecurityRecord(id=str(uuid4()), device_id=tokens['device_id'], child_id=ids['child'],
+            ts=auth.now(), document='{}'))
+        db.add(m.CollectionHealth(device_id=tokens['device_id'], document='{}'))
+    return envelope
+
+
+def test_atomic_erasure_revokes_all_credentials_quarantines_uploads_and_is_owned(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    second, _ = enroll(client, ids, headers)
+    assert client.delete(f"/api/v1/devices/{second['device_id']}", headers=headers).status_code == 204
+    envelope = populate(client, sessions, ids, headers, tokens)
+    response = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
+    child_headers = {'X-CSRF-Token': response.json()['csrf_token']}
+    extension = client.post('/api/v1/auth/extension-credential', headers=child_headers).json()['extension_token']
+    assert client.delete(f"/api/v1/children/{ids['child']}", headers=child_headers).status_code == 403
+    headers = login(client, 'other')
+    assert client.delete(f"/api/v1/children/{ids['child']}", headers=headers).status_code == 404
+    headers = login(client)
+    assert client.delete(f"/api/v1/children/{ids['child']}").status_code == 403
+    deleted = client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()['pending_wipes'] == 2
+    assert {r['status'] for r in client.get('/api/v1/deletions').json()} == {'pending wipe'}
+    for token in (tokens, second):
+        assert client.get('/api/v1/agent/deletion/' + token['device_id'], headers=bearer(token)).status_code == 200
+        for path, payload in [('events/batch', {'batch_id': str(uuid4()), 'device_id': token['device_id'],
+                'child_id': ids['child'], 'events': [{'idempotency_key': str(uuid4()), 'event': {
+                    'ts': datetime.now(timezone.utc).isoformat(), 'device_id': token['device_id'],
+                    'child_id': ids['child'], 'type': 'app_stop', 'subject': 'late.exe',
+                    'duration_sec': 10, 'policy_id': envelope['policy']['policy_id']}}]}), ('security/batch', {'events': []}),
+                ('requests', {'reason': 'Late secret'}), ('agent/usage', []),
+                ('agent/appeals', {'request_id': str(uuid4()), 'kind': 'extra_time', 'label': 'late'})]:
+            assert client.post('/api/v1/' + path, headers=bearer(token), json=payload).status_code == 401
+        assert client.post('/api/v1/auth/refresh', json={'refresh_token': token['refresh_token']}).status_code == 401
+        assert client.get('/api/v1/policy', headers=bearer(token)).status_code == 401
+    assert client.get('/api/v1/extension/status', headers={'Authorization': 'Bearer ' + extension}).status_code == 401
+    assert client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'}).status_code == 401
+    with sessions() as db:
+        assert db.get(m.Child, ids['child']) is None
+        assert db.get(m.Child, ids['sibling']) is not None
+        assert db.get(m.Child, ids['foreign']) is not None
+        for model in (m.Device, m.DeviceToken, m.ExtensionCredential, m.ChildPIN, m.Pairing, m.PolicyRecord,
+                      m.Activity, m.SecurityRecord, m.ChildRequest, m.RequestState, m.PendingCommand,
+                      m.QuotaGrant, m.AuditRecord, m.CollectionHealth):
+            assert db.query(model).count() == 0, model.__name__
+        assert db.get(m.Account, ids['viewer']) is None
+        assert db.query(m.DeletionWipe).count() == 2
+
+
+def test_pending_wipe_reconnect_and_duplicate_ack_after_credentials_revoked(server, cache):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    cache.enqueue('activity', {'secret': 'queued'})
+    client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    with pytest.raises(ValueError, match='profile deleted'):
+        asyncio.run(engine.cycle())
+    assert engine.wiped
+    assert cache.get('tokens') is None and cache.get('policy') is None
+    assert cache.rows('activity') == []
+    assert cache.get('wiped')['ack']['status'] == 'applied'
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
+    with pytest.raises(ValueError, match='resurrection'):
+        cache.put('policy', envelope)
+
+
+def test_wipe_delivery_binding_receipt_retry_and_owner_visibility(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    path = '/api/v1/agent/deletion/' + tokens['device_id']
+    assert client.get(path).status_code == 401
+    response = client.get(path, headers=bearer(tokens))
+    assert response.status_code == 200
+    command = response.json()['command']
+    ack = {key: command[key] for key in ('command_id', 'device_id', 'sequence')}
+    ack.update(ts=datetime.now(timezone.utc).isoformat(), status='failed', error_code='command_effect_failed')
+    assert client.post('/api/v1/commands/wipe-ack', headers=bearer(tokens), json=ack).status_code == 204
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'pending wipe'
+    ack.update(status='applied', error_code=None)
+    wrong = {**ack, 'sequence': ack['sequence'] + 1}
+    assert client.post('/api/v1/commands/wipe-ack', headers=bearer(tokens), json=wrong).status_code == 403
+    for _ in range(2):
+        assert client.post('/api/v1/commands/wipe-ack', headers=bearer(tokens), json=ack).status_code == 204
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
+    assert client.post('/api/v1/commands/wipe-ack', headers=bearer(tokens), json={**ack, 'ts': '2026-01-01T00:00:00Z'}).status_code == 409
+    login(client, 'other')
+    assert client.get('/api/v1/deletions').json() == []
+
+
+def test_inflight_previous_wipe_ticket_survives_profile_deletion(server, cache):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    command = client.post(f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers,
+                          json={'action': 'wipe_local_data'}).json()
+    ticket = client.post(f"/api/v1/commands/{command['command_id']}/wipe-ticket", headers=bearer(tokens)).json()['wipe_token']
+    ack = asyncio.run(engine.commands.apply(command, wipe_token=ticket)).model_dump(mode='json')
+    client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    narrow = {'Authorization': 'Bearer ' + ticket}
+    assert client.get('/api/v1/agent/deletion/' + tokens['device_id'], headers=narrow).status_code == 401
+    assert client.post('/api/v1/commands/wipe-ack', headers=narrow, json=ack).status_code == 204
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
+
+
+def test_lost_wipe_ack_retries_on_actual_source_service_restart(server, cache, tmp_path, monkeypatch):
+    from agent import service_cli
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    transport = engine.transport
+    original_request = transport.request
+    async def lose_ack(method, path, **kwargs):
+        if path == 'commands/wipe-ack':
+            raise httpx.ReadTimeout('offline before receipt')
+        return await original_request(method, path, **kwargs)
+    monkeypatch.setattr(transport, 'request', lose_ack)
+    client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(engine.cycle())
+    assert cache.get('wiped')['wipe_token']
+    assert cache.get('tokens') is None
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'pending wipe'
+    config = {'tls_pins': ['sha256/' + base64.b64encode(b'p' * 32).decode()],
+              'signing_keys': {'sign-v1': base64.b64encode(engine.keys['sign-v1'].public_bytes_raw()).decode()},
+              'server_url': 'https://testserver/api/v1', 'ca_file': 'unused-test-ca'}
+    config_path = tmp_path / 'service.json'
+    config_path.write_text(json.dumps(config))
+    monkeypatch.setattr(service_cli, 'SecureTransport', lambda *args, **kwargs: ServerTransport(client))
+    asyncio.run(service_cli.run(config_path, directory=tmp_path / 'local', diagnostic=True))
+    assert 'wipe_token' not in cache.get('wiped')
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
+    with sessions.begin() as db:
+        retention.cleanup(db, auth.now() + 91 * retention.DAY)
+    with sessions() as db:
+        assert db.query(m.DeletionWipe).count() == 0
+    assert client.get('/api/v1/agent/status', headers=bearer(tokens)).status_code == 401
+
+
+def test_deletion_rollback_keeps_profile_credentials_and_data(server):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    from app.services import lifecycle
+    with sessions() as db:
+        db.execute(text('PRAGMA foreign_keys=ON'))
+        db.execute(text('BEGIN IMMEDIATE'))
+        lifecycle.delete_child(db, db.get(m.Child, ids['child']))
+        db.rollback()  # Simulate failure before transaction commit.
+    with sessions() as db:
+        assert db.get(m.Child, ids['child']) is not None
+        assert db.get(m.DeviceToken, auth.digest(tokens['access_token'])) is not None
+        assert db.query(m.DeletionWipe).count() == 0
+    assert client.get('/api/v1/agent/status', headers=bearer(tokens)).status_code == 200
+
+
+def test_hourly_worker_and_cli_cleanup_preserve_boundary_and_pending_wipes(server, monkeypatch):
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    instant = auth.now()
+    cutoff = instant - 90 * retention.DAY
+    delivery_ids = [str(uuid4()) for _ in range(3)]
+    with sessions.begin() as db:
+        for delivery_id, ts in zip(delivery_ids, [cutoff - 1, cutoff, instant]):
+            db.add(m.Activity(delivery_id=delivery_id, device_id=tokens['device_id'], child_id=ids['child'],
+                ts=ts, type='domain_query', subject='school.example', duration_sec=1,
+                policy_id=envelope['policy']['policy_id'], canonical='{}'))
+        db.flush()
+        db.add(m.DomainAttribution(delivery_id=delivery_ids[0], category='education'))
+        for ts in [cutoff - 1, instant]:
+            req = m.ChildRequest(child_id=ids['child'], reason='request')
+            db.add(req); db.flush()
+            db.add(m.RequestState(request_id=req.id, device_id=tokens['device_id'], created_at=ts))
+            db.add(m.AuditRecord(parent_id=ids['parent'], child_id=ids['child'], ts=ts, document='{}'))
+            db.add(m.SecurityRecord(id=str(uuid4()), device_id=tokens['device_id'], child_id=ids['child'], ts=ts, document='{}'))
+    monkeypatch.setattr(auth, 'now', lambda: instant)
+    monkeypatch.setattr(retention, 'INTERVAL_SECONDS', .01)
+    async def exercise_worker():
+        worker = asyncio.create_task(retention.worker())
+        try:
+            for _ in range(100):
+                await asyncio.sleep(.01)
+                with sessions() as db:
+                    if db.get(m.Activity, delivery_ids[0]) is None:
+                        return
+            pytest.fail('automatic worker did not clean old activity')
+        finally:
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+    asyncio.run(exercise_worker())
+    with sessions() as db:
+        assert db.query(m.Activity).count() == 2  # Exact frozen-clock boundary survives.
+    result = subprocess.run([sys.executable, '-m', 'backend.scripts.retention'],
+        env={**os.environ, 'MMT_DB_PATH': sessions.kw['bind'].url.database},
+        capture_output=True, text=True, check=True)
+    assert 'v1_activity' in result.stdout
+    with sessions() as db:
+        assert db.query(m.Activity).count() == 1  # Real CLI time has advanced past that boundary.
+        assert db.query(m.DomainAttribution).count() == 0
+        assert db.query(m.ChildRequest).count() == db.query(m.SecurityRecord).count() == 1
+        assert db.query(m.AuditRecord).filter(m.AuditRecord.ts < cutoff).count() == 0
+        assert db.query(m.AuditRecord).filter_by(document='{}').count() == 1
+    client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    with sessions.begin() as db:
+        retention.cleanup(db, instant + 1000 * retention.DAY)
+    with sessions() as db:
+        assert db.query(m.DeletionWipe).count() == 1  # Still pending after years offline.
+
+
+def test_local_transparency_retention_and_wiped_cache_cannot_be_repopulated(cache):
+    from datetime import timedelta
+    instant = datetime.now(timezone.utc)
+    for kind in ('events', 'audit', 'requests'):
+        field = 'created_at' if kind == 'requests' else 'ts'
+        def value(day):
+            stamp = instant - timedelta(days=day)
+            return stamp.timestamp() if kind == 'requests' else stamp.isoformat()
+        cache.put('transparency:' + kind, [{field: value(91)}, {field: value(89)}])
+    cache.maintain(instant)
+    for kind in ('events', 'audit', 'requests'):
+        assert len(cache.get('transparency:' + kind)) == 1
+    cache.wipe({'ack': 'minimal receipt'})
+    cache.maintain(instant + timedelta(days=100))
+    assert cache.get('queue_time') is None
+    assert cache.get('transparency:events') is None

@@ -209,3 +209,21 @@ class CollectionHealth(Base):
     __tablename__ = 'v1_collection_health'
     device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
     document = Column(Text, nullable=False)
+
+
+class DeletionWipe(Base):
+    """No child/device foreign keys: survives immediate profile erasure.
+
+    Contains opaque bindings and delivery authority only, never activity or names.
+    Pending rows do not expire: an offline device still needs its authenticated wipe.
+    """
+    __tablename__ = 'v1_deletion_wipes'
+    device_id = Column(String, primary_key=True)
+    parent_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False, index=True)
+    deletion_id = Column(String, nullable=False, index=True)
+    created_at = Column(Float, nullable=False)
+    command = Column(Text, nullable=False)
+    delivery_digests = Column(Text, nullable=False)
+    prior_receipts = Column(Text, nullable=False, default='[]')
+    acknowledgement = Column(Text)
+    completed_at = Column(Float)

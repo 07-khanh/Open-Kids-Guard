@@ -28,6 +28,24 @@ function dom() {
     document.createTextNode = value => { const node = new Element('#text'); node.textContent = value; return node; };
     return elements;
 }
+test('profile deletion requires confirmation, uses DELETE and retains visible pending wipe status safely', async () => {
+    dom();
+    const {deleteProfile, loadWipes} = await moduleAt('parent-app/lifecycle.js');
+    const calls = [];
+    const api = {call: async (...args) => { calls.push(args); return [{deletion_id: 'opaque-delete', device_id: '<script>', status: 'pending wipe'}]; }};
+    assert.equal(await deleteProfile(api, '', () => true), false);
+    assert.equal(await deleteProfile(api, 'child-id', () => false), false);
+    assert.equal(calls.length, 0);
+    assert.equal(await deleteProfile(api, 'child-id', () => true), true);
+    assert.deepEqual(calls[0], ['children/child-id', undefined, 'DELETE']);
+    const holder = new Element('div');
+    await loadWipes(api, holder);
+    assert.match(holder.textContent, /pending wipe/);
+    assert.match(holder.textContent, /<script>/);
+    assert.equal(holder.childNodes[0].tag, 'table');
+    const failed = {call: async () => { throw Error('403: CSRF verification failed'); }};
+    await assert.rejects(deleteProfile(failed, 'child-id', () => true), /403/);
+});
 test('API sends only same-origin cookies and in-memory synchronizer CSRF; surfaces errors', async () => {
     const {API} = await moduleAt('backend/app/assets/v1-api.js');
     const calls = [];

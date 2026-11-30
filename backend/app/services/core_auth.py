@@ -31,6 +31,7 @@ def transaction(db=Depends(database.get_db)):
     # SQLite serializes read-modify-write transitions: lockout, single-use
     # pairing/refresh, policy versions and deduplication cannot race.
     db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
     db.execute(text('BEGIN IMMEDIATE'))
     try:
         yield db

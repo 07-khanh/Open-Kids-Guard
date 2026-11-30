@@ -21,6 +21,21 @@ async def daily_rollover_worker():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from .services.retention import worker
+    retention_task = asyncio.create_task(worker())
+    try:
+        async with legacy_lifespan(app):
+            yield
+    finally:
+        retention_task.cancel()
+        try:
+            await retention_task
+        except asyncio.CancelledError:
+            pass
+
+
+@asynccontextmanager
+async def legacy_lifespan(app: FastAPI):
     if security.core_provisioned():
         yield
         return

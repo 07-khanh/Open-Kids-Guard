@@ -154,6 +154,29 @@ def create_child(payload: s.NewChild, account=Depends(auth.parent), db=Depends(a
     return {'id': child.id, 'name': child.name}
 
 
+@router.delete('/children/{child_id}')
+def delete_profile(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
+    from ..services.lifecycle import delete_child
+    return delete_child(db, auth.owned_child(db, account, child_id, write=True))
+
+
+@router.get('/deletions')
+def deletion_status(account=Depends(auth.parent), db=Depends(auth.transaction)):
+    return [{'deletion_id': row.deletion_id, 'device_id': row.device_id,
+             'status': 'applied' if row.completed_at is not None else 'pending wipe'}
+            for row in db.query(m.DeletionWipe).filter_by(parent_id=account.id).order_by(
+                m.DeletionWipe.created_at, m.DeletionWipe.device_id)]
+
+
+@router.get('/agent/deletion/{device_id}')
+def deletion_delivery(device_id: UUID, request: Request, response: Response, db=Depends(auth.transaction)):
+    from ..services.lifecycle import authorize_wipe
+    row = authorize_wipe(db, device_id, request.headers.get('authorization'))
+    response.headers['Cache-Control'] = 'no-store'
+    return {'command': json.loads(row.command), 'server_time': service.stamp(),
+            'wipe_token': request.headers['authorization'].partition(' ')[2]}
+
+
 @router.post('/children/{child_id}/pairing')
 def pairing(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
     return service.create_pairing(db, auth.owned_child(db, account, child_id, write=True))
@@ -430,6 +453,11 @@ def wipe_ticket(command_id: UUID, device=Depends(auth.agent), db=Depends(auth.tr
 
 @router.post('/commands/wipe-ack', status_code=204)
 def wipe_ack(payload: CommandAcknowledgement, request: Request, db=Depends(auth.transaction)):
+    from ..services import lifecycle
+    if db.get(m.DeletionWipe, str(payload.device_id)) is not None:
+        row = lifecycle.authorize_wipe(db, payload.device_id, request.headers.get('authorization'), receipt=payload)
+        lifecycle.acknowledge(db, row, payload)
+        return
     from ..services import commands
     import secrets
     row = db.get(m.PendingCommand, str(payload.command_id))

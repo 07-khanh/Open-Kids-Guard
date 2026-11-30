@@ -1,6 +1,7 @@
 import {API, node, table} from '/assets/v1-api.js';
 import {loadTransparency} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
+import {loadWipes, deleteProfile} from './lifecycle.js';
 const api = new API(), editor = new PolicyEditor(document.querySelector('#policy'));
 const child = document.querySelector('#child'), device = document.querySelector('#device');
 const status = document.querySelector('#status');
@@ -15,7 +16,11 @@ async function commands() {
     if (selected !== device.value) return;
     document.querySelector('#commands').replaceChildren(table(['Command', 'Sequence', 'Delivery expiry', 'State'], rows.map(row => [row.command.action, row.command.sequence, new Date(row.command.expires_at).toLocaleString(), row.status])));
 }
+async function deletions() {
+    await loadWipes(api, document.querySelector('#deletions'));
+}
 async function refresh() {
+    await deletions();
     if (!child.value) return;
     const selected = child.value, seq = ++generation;
     // Render into a detached element so stale asynchronous responses cannot
@@ -55,6 +60,9 @@ async function refresh() {
 async function loadPolicy() { editor.current = null; if (device.value) { const id = device.value, result = await api.call(devicePath() + '/policy'); if (id === device.value) editor.load(result); } }
 async function loadChild() {
     generation++; document.querySelector('#transparency').replaceChildren(); document.querySelector('#request-controls').replaceChildren();
+    editor.current = null; device.replaceChildren(); document.querySelector('#commands').replaceChildren();
+    document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => { button.disabled = !child.value; });
+    await deletions();
     document.querySelector('#pairing').textContent = '';
     if (!child.value) return;
     const id = child.value, rows = await api.call(`children/${id}/devices`);
@@ -71,7 +79,7 @@ document.querySelector('#login').onsubmit = event => { event.preventDefault(); r
 document.querySelector('#logout').onclick = () => run(async () => {
     await api.logout(); generation++; editor.current = null;
     document.querySelector('#workspace').hidden = true; document.querySelector('#login').hidden = false;
-    for (const id of ['transparency', 'request-controls', 'commands', 'schedule', 'app-rules', 'domain-rules', 'category-rules', 'child', 'device']) document.querySelector('#' + id).replaceChildren();
+    for (const id of ['transparency', 'request-controls', 'commands', 'schedule', 'app-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions']) document.querySelector('#' + id).replaceChildren();
     document.querySelector('#policy').reset(); document.querySelector('#pairing').textContent = ''; message('Signed out.');
 });
 child.onchange = () => run(loadChild); device.onchange = () => run(async () => { await Promise.all([loadPolicy(), commands()]); });
@@ -96,4 +104,16 @@ document.querySelector('#new-child').onsubmit = event => { event.preventDefault(
 }); };
 document.querySelector('#pair').onclick = () => run(async () => { if (!child.value) throw Error('Choose a child first.'); const result = await api.call(`children/${child.value}/pairing`, {}); document.querySelector('#pairing').textContent = `Pairing code: ${result.code} — expires in 10 minutes. Verify server trust before enrollment.`; });
 // Poll only delivery state; avoid discarding unsaved policy edits.
-setInterval(() => { if (api.csrf && !document.hidden) run(commands); }, 3000);
+setInterval(() => { if (api.csrf && !document.hidden) run(async () => { await Promise.all([commands(), deletions()]); }); }, 3000);
+document.querySelector('#delete-child').onclick = () => run(async () => {
+    const selected = child.value;
+    const button = document.querySelector('#delete-child'); button.disabled = true;
+    try {
+        if (!await deleteProfile(api, selected, window.confirm.bind(window))) return;
+        generation++; editor.current = null;
+        document.querySelector('#policy').reset();
+        for (const id of ['schedule', 'app-rules', 'domain-rules', 'category-rules']) document.querySelector('#' + id).replaceChildren();
+        await children();
+        message('Server data deleted and credentials revoked. Check pending wipe status for every device.');
+    } finally { button.disabled = !child.value; }
+});

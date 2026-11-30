@@ -102,7 +102,9 @@ def launch_companion(session_id, handoff, *, working_directory, python_executabl
         environment = win32profile.CreateEnvironmentBlock(token, False)
         startup = win32process.STARTUPINFO()
         startup.lpDesktop = r'winsta0\default'
-        command = subprocess.list2cmdline([python_executable or sys.executable, '-m', 'agent.child_tray', '--handoff', str(handoff)])
+        arguments = ([sys.executable, '--companion'] if getattr(sys, 'frozen', False) else
+                     [python_executable or sys.executable, '-m', 'agent.child_tray'])
+        command = subprocess.list2cmdline([*arguments, '--handoff', str(handoff)])
         process, thread, _, _ = win32process.CreateProcessAsUser(token, None, command, None, None, False,
             win32con.CREATE_UNICODE_ENVIRONMENT, environment, str(working_directory), startup)
         thread.Close()

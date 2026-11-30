@@ -22,3 +22,7 @@ agent/config.json
 # Local Agent enrollment credentials
 agent/config.local.json
 agent/.config-*
+
+# Generated Windows bundles and build intermediates
+/build/
+/dist/

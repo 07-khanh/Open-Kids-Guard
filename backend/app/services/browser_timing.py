@@ -7,6 +7,12 @@ _pulses = {}
 _cleaning = False
 
 
+def forget(device_ids):
+    with _lock:
+        for key in [key for key, value in _pulses.items() if value[0] in device_ids]:
+            del _pulses[key]
+
+
 def expire(now):
     for key in [key for key, (_, _, _, ts, deadline) in _pulses.items()
                 if now - ts >= 10 or time.monotonic() >= deadline]:

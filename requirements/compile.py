@@ -17,7 +17,7 @@ def main():
     if sys.version_info[:2] != (3, 13):
         raise SystemExit('Compile with Python 3.13')
     os.chdir(Path(__file__).resolve().parent.parent)
-    for name in ('backend', 'windows-agent', 'dev'):
+    for name in ('backend', 'windows-agent', 'dev', 'windows-build'):
         source = Path('requirements') / f'{name}.in'
         target = source.with_suffix('.txt')
         subprocess.run([sys.executable, '-m', 'piptools', 'compile',

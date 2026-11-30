@@ -8,6 +8,7 @@ import hashlib
 import os
 import sqlite3
 import threading
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -153,6 +154,8 @@ class LocalCache:
         """
         instant = trusted_time.timestamp()
         with self.lock, self.db:
+            if self.db.execute("SELECT 1 FROM state WHERE key='wiped'").fetchone():
+                return
             high = max(instant, self.get('queue_time', instant))
             if self._maintained_at is not None and high - self._maintained_at < 1:
                 return
@@ -169,6 +172,24 @@ class LocalCache:
             for key, kind, data in rows:
                 self._loss(kind, 'retention', 1, self.open(key, data).get('type'))
                 self.db.execute('DELETE FROM outbox WHERE id=?', (key,))
+            if high - self.get('transparency_time', 0) >= 3600:
+                for kind in ('events', 'audit', 'requests'):
+                    key = 'transparency:' + kind
+                    snapshot = self.get(key)
+                    if snapshot is None:
+                        continue
+                    def retained(row):
+                        try:
+                            value = row.get('created_at') if kind == 'requests' else row.get('ts')
+                            timestamp = (datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
+                                         if isinstance(value, str) else float(value))
+                            return timestamp >= high - 90 * 86400
+                        except (AttributeError, TypeError, ValueError):
+                            return False
+                    self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
+                        (key, self.seal(key, [row for row in snapshot if retained(row)])))
+                self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
+                    ('transparency_time', self.seal('transparency_time', high)))
             self._maintained_at = high
 
     def rows(self, kind, limit=500):

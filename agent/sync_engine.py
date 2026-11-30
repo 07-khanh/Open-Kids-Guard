@@ -97,6 +97,7 @@ class SyncEngine:
         self.io_guard = asyncio.Lock()
         self.quota_guard = asyncio.Lock()
         self.delivery_guard = asyncio.Lock()
+        self.deletion_guard = asyncio.Lock()
         self.wakeup = asyncio.Event()
         self.browser_timing = None
         self.commands = CommandProcessor(cache, clock, device_id=identity['device_id'],
@@ -141,6 +142,10 @@ class SyncEngine:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 401:
                 raise
+        # After profile erasure these secrets have no ordinary authority. The
+        # pinned transport may use them only to retrieve this device's wipe.
+        if await self.deletion_check(tokens):
+            raise ValueError('profile deleted; local data wiped')
         # Ordinary requests remain concurrent so event/report uploads cannot
         # block urgent work. Only rotating refresh is serialized.
         async with self.io_guard:
@@ -161,9 +166,39 @@ class SyncEngine:
             self.cache.put_many({'tokens': replacement, 'refresh_pending': False})
             return await self.transport.request(method, path, token=replacement['access_token'], json=payload)
 
+    async def deletion_check(self, tokens):
+        async with self.deletion_guard:
+            if self.wiped or self.cache.get('wiped'):
+                return True
+            try:
+                result = await self.transport.request('GET', 'agent/deletion/' + self.identity['device_id'],
+                    token=tokens['refresh_token'])
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 401:
+                    return False
+                raise
+            command = TypeAdapter(Command).validate_python(result['command'])
+            if command.action != 'wipe_local_data':
+                raise ValueError('deletion endpoint returned a non-wipe command')
+            # Authenticated server time permits an overdue offline wipe even
+            # after reboot left the local trusted-time anchor uncertain.
+            self.clock.reconcile(datetime.fromisoformat(result['server_time'].replace('Z', '+00:00')))
+            ack = await self.commands.apply(result['command'], wipe_token=result['wipe_token'])
+            if ack.status != 'applied':
+                raise ValueError('wipe failed; parent recovery required')
+            self.wiped = True
+            await self.transport.request('POST', 'commands/wipe-ack', token=result['wipe_token'],
+                                         json=ack.model_dump(mode='json'))
+            tombstone = self.cache.get('wiped')
+            tombstone.pop('wipe_token', None)
+            self.cache.put('wiped', tombstone)
+            return True
+
     async def upload(self):
         if not self.clock.uncertain:
             self.cache.maintain(self.clock.now())
+            for kind in self.bridge.transparency:
+                self.bridge.transparency[kind] = self.cache.get('transparency:' + kind, [])
         gaps = self.cache.get('collection_gaps')
         if gaps:
             await self.request('POST', 'agent/collection-health', {'gaps': gaps})
