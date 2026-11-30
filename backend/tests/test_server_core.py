@@ -65,6 +65,8 @@ def enroll(client, ids, headers, child='child'):
     assert len(code) == 8
     paired = client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'lab-machine'})
     assert paired.status_code == 201, paired.text
+    assert client.put(f'/api/v1/devices/{paired.json()["device_id"]}/child-pin',
+        json={'pin': '123456'}, headers=headers).status_code == 204
     return paired.json(), code
 
 
@@ -171,7 +173,7 @@ def test_idor_admin_and_child_scope(server):
     assert client.get(f'/api/v1/children/{ids["child"]}/audit').status_code == 403
     client.cookies.clear()
     assert client.post('/api/v1/auth/login', json={'username': 'viewer', 'password': PASSWORD}).status_code == 401
-    response = client.post('/api/v1/auth/child-login', json={'username': 'viewer', 'password': PASSWORD}, headers=bearer(tokens))
+    response = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
     assert response.status_code == 200
     assert client.get('/api/v1/children').json() == [{'id': ids['child'], 'name': 'Private child'}]
     assert client.get(f'/api/v1/children/{ids["child"]}/audit').status_code == 200
@@ -232,7 +234,7 @@ def test_policy_signing_versions_audit_and_device_binding(server):
     assert change['actor']['principal_id'] == ids['parent']
     assert change['source_ip'] == '127.0.0.1' and change['ts']
     client.cookies.clear()
-    assert client.post('/api/v1/auth/child-login', json={'username': 'viewer', 'password': PASSWORD}, headers=bearer(tokens)).status_code == 200
+    assert client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'}).status_code == 200
     assert client.get(f'/api/v1/children/{ids["child"]}/audit').json() == audits
 
 
@@ -366,7 +368,7 @@ def test_explicit_repair_revokes_tokens_and_child_sessions(server):
     client, sessions, ids = server
     headers = login(client)
     tokens, _ = enroll(client, ids, headers)
-    child_login = client.post('/api/v1/auth/child-login', json={'username': 'viewer', 'password': PASSWORD}, headers=bearer(tokens))
+    child_login = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
     assert child_login.status_code == 200
     child_cookie = client.cookies.get(auth.COOKIE)
     headers = login(client)

@@ -34,17 +34,50 @@ def login(payload: s.Login, request: Request, response: Response, db=Depends(aut
 
 
 @router.post('/auth/child-login')
-def child_login(payload: s.Login, request: Request, response: Response,
-                device=Depends(auth.agent), db=Depends(auth.transaction)):
-    account = db.query(m.Account).filter_by(username=payload.username, role='child-view',
-        child_id=device.child_id, parent_id=device.parent_id).first()
-    if account is None:
-        raise HTTPException(401, 'Child account does not match device')
-    token, csrf = auth.login(db, payload.username, payload.password, source_ip(request))
-    db.flush()
-    db.get(m.Session, auth.digest(token)).device_id = device.id
+def child_login(payload: s.ChildLogin, request: Request, response: Response,
+                db=Depends(auth.transaction)):
+    from ..services.children import login_device_pin
+    if request.headers.get('origin') not in {None, f'{request.url.scheme}://{request.url.netloc}'}:
+        raise HTTPException(403, 'Invalid login origin')
+    token, csrf = login_device_pin(db, payload.device_id, payload.pin, source_ip(request))
     response.set_cookie(auth.COOKIE, token, max_age=43200, secure=True, httponly=True, samesite='lax', path='/api/v1')
+    response.headers['Cache-Control'] = 'no-store'
     return {'csrf_token': csrf, 'expires_in': 43200}
+
+
+@router.put('/devices/{device_id}/child-pin', status_code=204)
+def set_child_pin(device_id: UUID, payload: s.SetChildPIN, request: Request,
+                  account=Depends(auth.parent), db=Depends(auth.transaction)):
+    from ..services.children import set_device_pin
+    device = service.device_query(db, account, device_id, write=True)
+    set_device_pin(db, device, payload.pin)
+    service.audit(db, account, db.get(m.Child, device.child_id), source_ip(request), 'credentials_reset',
+                  after=AuditSnapshot(device_id=device.id, enabled=True))
+
+
+@router.post('/auth/extension-credential')
+def issue_extension(request: Request, account=Depends(auth.principal), db=Depends(auth.transaction)):
+    return auth.issue_extension(db, account, request.state.core_session)
+
+
+@router.post('/extension/pulse', status_code=204)
+def extension_pulse(payload: s.TimingPulse, request: Request,
+                    device=Depends(auth.extension), db=Depends(auth.transaction)):
+    request.state.extension_credential.last_pulse = auth.now()
+
+
+@router.get('/extension/status')
+def extension_status(device=Depends(auth.extension), db=Depends(auth.transaction)):
+    record = service.latest_policy(db, device.id)
+    return {'device_id': device.id, 'policy_version': record.version if record else None}
+
+
+@router.get('/extension/notices')
+def extension_notices(device=Depends(auth.extension), db=Depends(auth.transaction)):
+    # Only block notices for this device, never sibling reports or policy controls.
+    return [json.loads(row.canonical) for row in db.query(m.Activity).filter(
+        m.Activity.device_id == device.id, m.Activity.type.in_(['blocked_app', 'blocked_domain'])).order_by(
+        m.Activity.ts.desc()).limit(20)]
 
 
 @router.post('/auth/logout', status_code=204)
@@ -86,7 +119,9 @@ def revoke(device_id: UUID, request: Request, account=Depends(auth.parent), db=D
     device = service.device_query(db, account, device_id, write=True)
     device.revoked = 1
     db.query(m.DeviceToken).filter_by(device_id=device.id).update({'revoked': 1})
-    db.query(m.Session).filter_by(device_id=device.id).delete()
+    from ..services.children import revoke_child_access
+    revoke_child_access(db, device.id)
+    db.query(m.ChildPIN).filter_by(device_id=device.id).delete()
     service.audit(db, account, db.get(m.Child, device.child_id), source_ip(request), 'device_revoked',
                   before=AuditSnapshot(device_id=device.id, enabled=True),
                   after=AuditSnapshot(device_id=device.id, enabled=False))
@@ -96,7 +131,9 @@ def revoke(device_id: UUID, request: Request, account=Depends(auth.parent), db=D
 def repair(device_id: UUID, request: Request, account=Depends(auth.parent), db=Depends(auth.transaction)):
     device = service.device_query(db, account, device_id, write=True)
     db.query(m.DeviceToken).filter_by(device_id=device.id).update({'revoked': 1})
-    db.query(m.Session).filter_by(device_id=device.id).delete()
+    from ..services.children import revoke_child_access
+    revoke_child_access(db, device.id)
+    db.query(m.ChildPIN).filter_by(device_id=device.id).delete()
     db.query(m.Pairing).filter_by(device_id=device.id).delete()
     child = db.get(m.Child, device.child_id)
     service.audit(db, account, child, source_ip(request), 'device_revoked',

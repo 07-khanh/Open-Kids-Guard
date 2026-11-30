@@ -1,6 +1,7 @@
 """Closed request models for the server core API."""
 from typing import Annotated, Literal
 from datetime import date
+from uuid import UUID
 from pydantic import Field
 from shared.contracts.base import Contract
 
@@ -38,3 +39,16 @@ class UsageObservation(Contract):
 
 class RequestFeedback(Contract):
     feedback: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class SetChildPIN(Contract):
+    pin: Annotated[str, Field(pattern=r'^[0-9]{6,12}$')]
+
+
+class ChildLogin(SetChildPIN):
+    device_id: UUID
+
+
+class TimingPulse(Contract):
+    # An empty liveness signal. No URLs, text, claims of usage or identity.
+    pass

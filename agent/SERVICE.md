@@ -44,6 +44,10 @@ Shell_NotifyIconGetRect. An accessible overflow icon counts as present.
 
 ## Parent-controlled provisioning and launch
 
+The supported HTTPS launcher, child PIN pages, scoped extension credentials,
+certificate generation and staged/retired trust commands are documented in
+[Milestones 5–6 authentication and trust](../docs/auth-and-trust.md).
+
 Use the existing versioned server under `/api/v1`, served over provisioned TLS
 1.2+. The server uses its existing environment-provided encryption/signing keys
 and clean-schema creation; this change adds command/grant tables without copying

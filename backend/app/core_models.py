@@ -155,3 +155,19 @@ class QuotaGrant(Base):
     child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
     period_id = Column(String, nullable=False)
     seconds = Column(Integer, nullable=False)
+
+
+class ChildPIN(Base):
+    __tablename__ = 'v1_child_pins'
+    device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
+    pin_hash = Column(String, nullable=False)
+    failures = Column(Integer, nullable=False, default=0)
+    locked_until = Column(Float, nullable=False, default=0)
+
+
+class ExtensionCredential(Base):
+    __tablename__ = 'v1_extension_credentials'
+    digest = Column(String, primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
+    expires = Column(Float, nullable=False)
+    last_pulse = Column(Float)

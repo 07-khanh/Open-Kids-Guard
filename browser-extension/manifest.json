@@ -3,6 +3,7 @@
   "name": "MMT – Theo dõi và lọc web",
   "description": "Duyệt web tự do có lọc, cảnh báo 18+ và theo dõi hạn mức web.",
   "version": "1.3.0",
+  "action": { "default_popup": "notices.html" },
   "permissions": [
     "alarms",
     "declarativeNetRequest",

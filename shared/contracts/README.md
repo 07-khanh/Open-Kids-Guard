@@ -1,5 +1,13 @@
 # MMT protocol v1 — Milestone 1 contract freeze
 
+**Milestones 5–6 authentication update:** the v1 child login now takes a device
+UUID and per-device PIN, never an account password or agent bearer. The extension
+has a separate opaque capability for empty timing pulses, device status and
+device-only block notices. See [authentication and trust](../../docs/auth-and-trust.md)
+for exact endpoints, TTLs, persisted limits, revocation semantics, HTTPS launch,
+and administrator-controlled TLS/signing-key overlap. These additions do not
+alter F3 event fields or policy signing bytes.
+
 **Implementation update:** the explicitly authorized Milestone 5 agent integration
 now consumes these contracts through the versioned `/api/v1` server and the
 authenticated loopback service. See [agent service integration](../../agent/SERVICE.md)

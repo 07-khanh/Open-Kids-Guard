@@ -17,9 +17,29 @@ def key(name):
         raise RuntimeError(f'{name} must contain a base64-encoded 32-byte key') from exc
 
 
-def signing_key():
+def signing_key(key_id=None):
+    """Active plus explicitly staged keys; removing an ID revokes its authority.
+
+    MMT_SIGNING_KEYS is an optional JSON object of key ID -> base64 private
+    seed. It replaces (rather than merges) the legacy single-key setting.
+    """
+    import json
     encryption = key('MMT_DATA_KEY')
-    signing = key('MMT_SIGNING_KEY')
+    active = os.environ.get('MMT_SIGNING_KEY_ID', 'sign-v1')
+    key_id = key_id or active
+    if 'MMT_SIGNING_KEYS' in os.environ:
+        keys = json.loads(os.environ['MMT_SIGNING_KEYS'])
+        if not isinstance(keys, dict) or active not in keys:
+            raise RuntimeError('Active signing key must be provisioned')
+        if key_id not in keys:
+            raise KeyError(key_id)
+        signing = base64.b64decode(keys[key_id], validate=True)
+        if len(signing) != 32:
+            raise RuntimeError('Signing keys require 32-byte seeds')
+    else:
+        if key_id != active:
+            raise KeyError(key_id)
+        signing = key('MMT_SIGNING_KEY')
     if encryption == signing:
         raise RuntimeError('Encryption and signing keys must differ')
     return Ed25519PrivateKey.from_private_bytes(signing)

@@ -10,7 +10,6 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent.dns_proxy import Upstream
@@ -69,8 +68,8 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
     if os.name != 'nt' and not diagnostic:
         raise OSError('native enforcement requires Windows; use --diagnostic elsewhere')
     config = json.loads(Path(config_path).read_text(encoding='utf-8'))
-    keys = {name: Ed25519PublicKey.from_public_bytes(base64.b64decode(value, validate=True))
-            for name, value in config['signing_keys'].items()}
+    from agent.trust import validate_trust
+    keys = validate_trust(config)
     protection = DevelopmentProtection(directory) if diagnostic else WindowsProtectedFiles(directory)
     cache = LocalCache(directory, protection)
     elapsed, boot_id = boot_clock()

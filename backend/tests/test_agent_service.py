@@ -433,6 +433,79 @@ def enrolled_engine(cache, client, ids, tokens, envelope):
     return engine
 
 
+@pytest.mark.parametrize('end_session', ['logout', 'expiry'])
+def test_dashboard_session_end_does_not_stop_timing_or_lock_enforcement(server, cache, end_session):
+    from app import core_models as m
+    from app.services import core_auth as auth
+    from test_pin_extension import extension
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    envelope = publish(client, ids, tokens, parent)
+    command = client.post(f'/api/v1/devices/{tokens["device_id"]}/commands',
+        json={'action': 'lock_now'}, headers=parent).json()
+    extension_headers, result = extension(client, tokens)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    cache.put('counter', engine.counter.state.dump())
+    from app.crypto import signing_key
+    bridge = engine.bridge
+    bridge.observe = lambda: SessionObservation(True, 0)
+    effects = []
+    bridge.notice = lambda decision: effects.append('explanation')
+    bridge.lock = lambda: effects.append('native_lock')
+    runtime = AgentService(cache=cache, clock=engine.clock, transport=engine.transport,
+        identity=engine.identity, keys={'sign-v1': signing_key().public_key()}, bridge=bridge,
+        processes=lambda: [], dns_upstream=lambda _: None, dns_port=0)
+    # Rebase the observation clock to make measurement deterministic.
+    runtime.counter = TimeEnforcer(runtime.counter.policy, runtime.counter.state, monotonic=0,
+        observation=SessionObservation(True, 0))
+    runtime.engine.counter = runtime.counter
+    start = runtime.counter.state.used_seconds
+    if end_session == 'logout':
+        assert client.post('/api/v1/auth/logout', headers={'X-CSRF-Token': result.json()['csrf_token']}).status_code == 204
+    else:
+        with sessions.begin() as db:
+            db.get(m.Session, auth.digest(client.cookies.get(auth.COOKIE))).expires = auth.now()-1
+    assert client.get('/api/v1/children').status_code == 401
+    assert runtime.active()
+    for elapsed in range(1, 6):
+        runtime.counter.tick(monotonic=elapsed, wall_time=runtime.clock.now()+timedelta(seconds=elapsed),
+            observation=SessionObservation(True, 0))
+    assert runtime.counter.state.used_seconds == start+5
+    async def exercise():
+        await runtime.engine.quota_heartbeat()
+        await runtime.engine.commands.apply(command)
+    asyncio.run(exercise())
+    assert effects == ['explanation', 'native_lock']
+    assert client.post('/api/v1/extension/pulse', headers=extension_headers, json={}).status_code == 204
+    assert client.get('/api/v1/agent/status', headers=bearer(tokens)).status_code == 200
+
+
+def test_agent_policy_overlap_rejects_retired_cached_key_and_rollback(server, cache):
+    from app.crypto import signing_key
+    from test_server_core import policy_data
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    old = publish(client, ids, tokens, parent)
+    engine = enrolled_engine(cache, client, ids, tokens, old)
+    next_key = Ed25519PrivateKey.generate()
+    engine.keys['next'] = next_key.public_key()
+    from shared.contracts.policy import sign_policy
+    next_policy = Policy.model_validate({**policy_data(ids, tokens, 2), 'key_id': 'next'})
+    next_envelope = sign_policy(next_policy, next_key).model_dump(mode='json')
+    engine.accept_policy(next_envelope)
+    engine.keys = {'next': next_key.public_key()}
+    engine.accept_policy(next_envelope, cached=True)
+    with pytest.raises(PolicyVerificationError):
+        engine.accept_policy(old, cached=True)
+    with pytest.raises(PolicyVerificationError):
+        engine.accept_policy(sign_policy(next_policy.model_copy(update={'policy_version': 1}), next_key).model_dump(mode='json'))
+    engine.keys = {'sign-v1': signing_key().public_key()}
+    with pytest.raises(PolicyVerificationError):
+        engine.accept_policy(next_envelope, cached=True)
+
+
 def test_two_device_offline_usage_reconciles_once_and_grant_is_shared(server, cache, tmp_path):
     client, sessions, ids = server
     headers = login(client)

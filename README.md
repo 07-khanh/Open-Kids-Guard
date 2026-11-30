@@ -128,8 +128,8 @@ python3.13 -m venv .venv
 
 Trên Windows, dùng `py -3.13 -m venv .venv` và đường dẫn `.venv\Scripts\python.exe` theo [hướng dẫn thiết lập](./docs/windows-development.md).
 
-Để chạy Backend trực tiếp, có thể dùng `python -m backend.serve`. Lệnh hỏi mật khẩu nếu `MMT_PARENT_PASSWORD` chưa được đặt. Nếu gọi Uvicorn trực tiếp, đặt biến này trước khi chạy. Dùng HTTPS khi triển khai bên ngoài mạng LAN tin cậy để bảo vệ thông tin đăng nhập và ghép nối.
+Backend lab bắt buộc dùng HTTPS/TLS 1.2+, kể cả trên LAN. Tạo chứng chỉ cục bộ bằng `python -m backend.scripts.lab_tls --out lab-tls --host localhost --host 127.0.0.1 --host 192.168.1.10 --include-signing-keys` sau khi cung cấp khóa server qua môi trường. Chạy `python -m backend.serve --cert lab-tls/cert.pem --key lab-tls/key.pem` hoặc đặt `MMT_TLS_CERT`/`MMT_TLS_KEY` trước khi dùng launcher Windows. Xác minh CA, fingerprint và public key ngoài băng trước khi gửi thông tin ghép nối. Xem [quy trình PIN, chứng chỉ và luân phiên khóa](./docs/auth-and-trust.md).
 
 Khi thêm lớp Tailwind vào dashboard, dùng Tailwind CSS 3.4.19 để tạo lại `backend/app/assets/dashboard.css` từ HTML và JavaScript của hai dashboard, `backend/app/main.py` và `backend/app/services/classification.py`.
 
-Chạy kiểm thử của tiện ích với Node.js 20 trở lên bằng lệnh `node --test browser-extension/tests/worker.test.cjs`.
+Chạy kiểm thử của tiện ích với Node.js 20 trở lên bằng lệnh `node --test browser-extension/tests/worker.test.cjs browser-extension/tests/v1.test.cjs`.

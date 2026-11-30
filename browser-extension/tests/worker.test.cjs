@@ -33,7 +33,7 @@ function fakeBrowser(policy) {
         alarms: { get: async () => null, create: async () => {}, onAlarm: event("alarm") },
         windows: { getLastFocused: async () => ({ focused, id: 1 }), onFocusChanged: event("focus") },
         idle: { queryState: async () => activity, setDetectionInterval() {}, onStateChanged: event("idle") },
-        storage: { session: {
+        storage: { local: {get: async () => ({})}, session: {
             get: async key => ({ [key]: structuredClone(storage[key]) }),
             set: async value => { Object.assign(storage, structuredClone(value)); },
             remove: async key => { delete storage[key]; },

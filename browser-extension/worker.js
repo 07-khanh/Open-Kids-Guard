@@ -4,6 +4,23 @@ const MAX_SAMPLE_MS = 35_000;
 let work = Promise.resolve();
 let adultRules;
 
+async function useAgentEnforcement() {
+    // Retire this extension's legacy redirects in v1. The visible SYSTEM agent
+    // owns filtering, safety exemptions and timing even without this browser.
+    const previous = await chrome.declarativeNetRequest.getDynamicRules();
+    await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: previous.filter(rule => rule.id >= 100 && rule.id < 4000 || rule.id === 10001).map(rule => rule.id),
+        addRules: []
+    });
+    await chrome.declarativeNetRequest.updateEnabledRulesets({disableRulesetIds: ['adult']});
+}
+
+async function startup() {
+    const mode = await chrome.storage.local.get('protocol');
+    if (mode.protocol === 'v1') return useAgentEnforcement();
+    return installPolicy({}, null);
+}
+
 function enqueue(task) {
     work = work.then(task).catch(error => console.warn("MMT web policy", error));
     return work;
@@ -199,6 +216,15 @@ async function sendPendingUsage(tracking) {
 async function track({ flush = false, refresh = false } = {}) {
     const { tracking } = await chrome.storage.session.get("tracking");
     if (!tracking) return;
+    if (tracking.protocol === "v1") {
+        // Liveness only. SYSTEM session observation owns overall usage; this
+        // credential cannot submit activity events or change enforcement.
+        const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+        });
+        if (response.status === 401) await chrome.storage.session.remove("tracking");
+        return;
+    }
     const now = Date.now();
     if (tracking.active) {
         const elapsed = Math.min(MAX_SAMPLE_MS, Math.max(0, now - tracking.since));
@@ -234,6 +260,19 @@ async function reportBlockedAdultHost(tracking, host) {
 
 async function connect(message, sender) {
     const page = new URL(sender.url);
+    if (message.protocol === "v1") {
+        if (page.protocol !== "https:" || page.origin !== message.origin || page.pathname !== "/child/v1.html") return false;
+        if (!/^[A-Za-z0-9_-]{43}$/.test(message.token)) return false;
+        const tracking = { origin: message.origin, token: message.token, protocol: "v1" };
+        const response = await backendRequest(tracking, "/api/v1/extension/status");
+        if (!response.ok) return false;
+        await useAgentEnforcement();
+        await chrome.storage.local.set({protocol: 'v1'});
+        await chrome.storage.session.set({ tracking });
+        await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+        return true;
+    }
+    if ((await chrome.storage.local.get('protocol')).protocol === 'v1') return false;
     if (page.origin !== message.origin || !["/child/", "/child/index.html"].includes(page.pathname)) return false;
     if (!/^[0-9a-f-]{36}\.[0-9]{1,12}\.[0-9a-f]{64}$/.test(message.token)) return false;
     const { tracking: old } = await chrome.storage.session.get("tracking");
@@ -266,6 +305,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         enqueue(async () => {
             const { tracking } = await chrome.storage.session.get("tracking");
             const host = hostname("https://" + message.host);
+            if (tracking?.protocol === "v1") return { origin: tracking.origin };
             if (tracking && message.kind === "adult" && host) await reportBlockedAdultHost(tracking, host);
             if (!tracking) return null;
             return {
@@ -278,8 +318,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
 });
 
-chrome.runtime.onInstalled.addListener(() => enqueue(() => installPolicy({}, null)));
-chrome.runtime.onStartup.addListener(() => enqueue(() => installPolicy({}, null)));
+chrome.runtime.onInstalled.addListener(() => enqueue(startup));
+chrome.runtime.onStartup.addListener(() => enqueue(startup));
 chrome.tabs.onActivated.addListener(() => enqueue(() => track({ flush: true })));
 chrome.tabs.onUpdated.addListener((_tab, changes) => {
     if (changes.url || changes.audible !== undefined) enqueue(() => track({ flush: true }));

@@ -80,12 +80,13 @@ def publish_policy(db, account, device, policy, ip):
         raise HTTPException(409, 'Policy version must increase by one')
     if abs((policy.issued_at - stamp()).total_seconds()) > 60:
         raise HTTPException(422, 'Policy issue time must be current')
-    import os
-    if policy.key_id != os.environ.get('MMT_SIGNING_KEY_ID', 'sign-v1'):
+    try:
+        private_key = signing_key(policy.key_id)
+    except KeyError:
         raise HTTPException(422, 'Unconfigured signing key ID')
     if db.get(m.PolicyRecord, str(policy.policy_id)):
         raise HTTPException(409, 'Policy ID already exists')
-    envelope = sign_policy(policy, signing_key())
+    envelope = sign_policy(policy, private_key)
     db.add(m.PolicyRecord(id=str(policy.policy_id), device_id=device.id,
                           version=policy.policy_version, envelope=envelope.model_dump_json()))
     child = db.get(m.Child, device.child_id)

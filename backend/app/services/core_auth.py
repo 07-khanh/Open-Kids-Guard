@@ -42,17 +42,8 @@ def transaction(db=Depends(database.get_db)):
 
 def login(db, username, password, ip):
     instant = now()
-    rate = db.get(m.LoginRate, ip)
-    if rate is None:
-        rate = m.LoginRate(ip=ip, window=instant, attempts=0)
-        db.add(rate)
-    if instant - rate.window >= 900:
-        rate.window, rate.attempts = instant, 0
-    rate.attempts += 1
+    limit_login_ip(db, ip)
     account = db.query(m.Account).filter_by(username=username).first()
-    if rate.attempts > 20:
-        db.commit()
-        raise HTTPException(429, 'IP login limit; retry after fifteen minutes')
     if account and account.locked_until > instant:
         db.commit()
         raise HTTPException(429, 'Account temporarily locked')
@@ -152,3 +143,37 @@ def rotate(db, token):
     record.used = 1
     db.query(m.DeviceToken).filter_by(family=record.family, kind='access').update({'revoked': 1})
     return issue_tokens(db, device, record.family)
+
+
+def limit_login_ip(db, ip):
+    instant = now()
+    rate = db.get(m.LoginRate, ip)
+    if rate is None:
+        rate = m.LoginRate(ip=ip, window=instant, attempts=0)
+        db.add(rate)
+    if instant - rate.window >= 900:
+        rate.window, rate.attempts = instant, 0
+    rate.attempts += 1
+    if rate.attempts > 20:
+        db.commit()
+        raise HTTPException(429, 'IP login limit; retry after fifteen minutes')
+
+
+def extension(request: Request, db=Depends(transaction)):
+    scheme, _, token = request.headers.get('authorization', '').partition(' ')
+    record = db.get(m.ExtensionCredential, digest(token)) if scheme.lower() == 'bearer' else None
+    device = db.query(m.Device).filter_by(id=record.device_id, revoked=0).first() if record else None
+    if record is None or record.expires <= now() or device is None:
+        raise HTTPException(401, 'Valid extension credential required')
+    request.state.extension_credential = record
+    return device
+
+
+def issue_extension(db, account, session):
+    if account.role != 'child-view':
+        raise HTTPException(403, 'Device-bound child session required')
+    db.query(m.ExtensionCredential).filter_by(device_id=session.device_id).delete()
+    token = secrets.token_urlsafe(32)
+    db.add(m.ExtensionCredential(digest=digest(token), device_id=session.device_id, expires=now()+43200))
+    return {'extension_token': token, 'expires_in': 43200, 'device_id': session.device_id,
+            'scopes': ['timing-pulse', 'status', 'notice-display']}
