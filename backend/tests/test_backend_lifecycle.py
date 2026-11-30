@@ -70,6 +70,35 @@ def test_lifespan_performs_initial_reset_and_awaits_worker_cancellation(monkeypa
     asyncio.run(scenario())
 
 
+def test_retention_worker_waits_for_in_flight_cleanup_before_shutdown(monkeypatch):
+    import threading
+    from app.services import retention
+
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_cleanup():
+        entered.set()
+        assert release.wait(2)
+        finished.set()
+
+    monkeypatch.setattr(retention, "run_once", slow_cleanup)
+
+    async def scenario():
+        task = asyncio.create_task(retention.worker())
+        assert await asyncio.to_thread(entered.wait, 1)
+        task.cancel()
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        release.set()
+        try:
+            await asyncio.wait_for(task, timeout=1)
+        except asyncio.CancelledError:
+            pass
+        assert finished.is_set()
+
+    asyncio.run(scenario())
+
+
 def test_routers_and_services_share_the_same_connection_manager():
     for module in (control, dashboard_ws, relay, alerts, children, requests, resets):
         assert module.manager is manager

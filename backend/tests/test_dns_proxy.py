@@ -19,7 +19,7 @@ from shared.contracts.policy import Policy
 
 
 NOW = datetime(2026, 11, 29, tzinfo=timezone.utc)
-CORPUS = json.loads((DATA / "corpus.json").read_text())
+CORPUS = json.loads((DATA / "corpus.json").read_text(encoding="utf-8"))
 
 
 def policy(**changes):

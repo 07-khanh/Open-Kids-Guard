@@ -84,10 +84,11 @@ def client(mock_db, parent_credentials):
     app.dependency_overrides[database.get_db] = override_get_db
 
     credential = b64encode(":".join(parent_credentials).encode()).decode()
-    with TestClient(app, headers={"Authorization": f"Basic {credential}"}) as test_client:
-        yield test_client
-
-    app.dependency_overrides.clear()
+    try:
+        with TestClient(app, headers={"Authorization": f"Basic {credential}"}) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
 
 
 @pytest.fixture

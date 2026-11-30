@@ -1,6 +1,7 @@
 """F2 executable identity and process enforcement; no network or GUI imports."""
 import hashlib
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,33 +13,65 @@ class IdentityFault(OSError):
 
 
 class ExecutableHashes:
-    """Cache by path + file identity; mutation while reading fails visibly."""
-    def __init__(self):
+    """Cache by path + file identity; mutation while reading fails visibly.
+
+    Stat-only cache hits require a nonzero filesystem identity and a write
+    timestamp strictly older than the filesystem timestamp granularity window
+    (preventing stale hits when a file is rewritten in-place with the same size
+    inside one Windows NTFS/FAT clock tick) without clock rollback.
+    """
+    RACY_WINDOW_NS = 2_000_000_000
+
+    def __init__(self, *, clock_ns=time.time_ns, racy_window_ns=RACY_WINDOW_NS):
         self._cache = {}
+        self._clock_ns = clock_ns
+        self._racy_window_ns = racy_window_ns
 
     @staticmethod
     def signature(stat):
         return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
+    @staticmethod
+    def _has_identity(sig):
+        return bool(sig[0] and sig[1])
+
+    def _cacheable(self, sig, now_ns):
+        return self._has_identity(sig) and now_ns - sig[3] >= self._racy_window_ns
+
     def digest(self, filename):
         path = Path(filename)
         try:
+            now_ns = self._clock_ns()
             before = self.signature(path.stat())
             key = os.path.normcase(str(path.absolute()))
             cached = self._cache.get(key)
-            if cached and cached[0] == before:
+            if (cached and cached[0] == before
+                    and now_ns >= cached[2]
+                    and self._cacheable(before, cached[2])):
                 return cached[1]
             with path.open("rb") as stream:
-                if self.signature(os.fstat(stream.fileno())) != before:
+                opened = self.signature(os.fstat(stream.fileno()))
+                if self._has_identity(before):
+                    if opened != before:
+                        raise IdentityFault("executable_changed")
+                elif opened[2:] != before[2:]:
                     raise IdentityFault("executable_changed")
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                if self.signature(os.fstat(stream.fileno())) != before:
+                if self.signature(os.fstat(stream.fileno())) != opened:
                     raise IdentityFault("executable_changed")
-            if self.signature(path.stat()) != before:
+            after = self.signature(path.stat())
+            if self._has_identity(after):
+                if after != opened:
+                    raise IdentityFault("executable_changed")
+            elif after[2:] != opened[2:]:
                 raise IdentityFault("executable_changed")
         except OSError as exc:
             raise IdentityFault("executable_identity_unavailable") from exc
-        self._cache[key] = before, digest
+        cached_at = self._clock_ns()
+        if self._cacheable(opened, cached_at):
+            self._cache[key] = opened, digest, cached_at
+        else:
+            self._cache.pop(key, None)
         return digest
 
 

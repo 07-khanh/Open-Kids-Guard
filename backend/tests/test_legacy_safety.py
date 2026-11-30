@@ -116,12 +116,35 @@ def test_existing_lookalike_hosts_entry_does_not_suppress_real_block(tmp_path, m
 
 def test_source_cleanup_launcher_works_outside_project_directory(tmp_path):
     hosts = tmp_path / "hosts"
-    hosts.write_text("127.0.0.1 youtube.com\n::1 youtube.com # MMT_BLOCK\n")
+    hosts.write_text("127.0.0.1 youtube.com\n::1 youtube.com # MMT_BLOCK\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+    env.update({"MMT_HOSTS_PATH": str(hosts), "PYTHONIOENCODING": "cp1252:strict"})
     result = subprocess.run([sys.executable, str(ROOT / "agent" / "blocker.py"), "--unblock-all"],
-                            cwd=tmp_path, env={**os.environ, "MMT_HOSTS_PATH": str(hosts)},
-                            capture_output=True, timeout=5)
+                            cwd=tmp_path, env=env, capture_output=True, timeout=5)
     assert result.returncode == 0, result.stderr
-    assert hosts.read_text() == "127.0.0.1 youtube.com\n"
+    assert hosts.read_text(encoding="utf-8") == "127.0.0.1 youtube.com\n"
+
+
+def test_blocker_console_output_survives_strict_cp1252_stream(tmp_path, monkeypatch):
+    import io
+    hosts = tmp_path / "hosts"
+    hosts.write_text("127.0.0.1 youtube.com\n", encoding="utf-8")
+    monkeypatch.setattr(blocker, "HOSTS_PATH", str(hosts))
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert not blocker.enforce_block_policy("game.example", "Bị chặn", "Phụ huynh")
+    blocker.block_websites(["game.example"])
+    assert "127.0.0.1 game.example # MMT_BLOCK" in hosts.read_text(encoding="utf-8")
+    blocker.unblock_websites(["game.example"])
+    assert blocker.MMT_TAG not in hosts.read_text(encoding="utf-8")
+    blocker.block_websites(["other.example"])
+    assert blocker.unblock_all_websites() is True
+    stream.flush()
+    remaining = hosts.read_text(encoding="utf-8")
+    assert "127.0.0.1 youtube.com" in remaining
+    assert blocker.MMT_TAG not in remaining
+    assert buffer.getvalue()
 
 
 def test_retired_widget_stops_synchronously_even_with_desktop_available(monkeypatch):
@@ -140,7 +163,7 @@ def test_retired_launchers_exit_unsuccessfully_without_waiting(module):
 
 
 def test_extension_pulse_remains_visibility_only():
-    pulse = (ROOT / "browser-extension" / "pulse.js").read_text()
+    pulse = (ROOT / "browser-extension" / "pulse.js").read_text(encoding="utf-8")
     assert 'type: "pulse"' in pulse
     # Strip comments before checking executable DOM access.
     code = "\n".join(line for line in pulse.splitlines() if not line.lstrip().startswith("//"))

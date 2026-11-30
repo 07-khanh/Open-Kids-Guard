@@ -1,14 +1,27 @@
 import platform
 import os
+import sys
 import psutil
 from urllib.parse import urlsplit
 
 if __package__ in (None, ""):  # Historical source cleanup launcher.
-    import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.domain_filter import hostname, matches, PERMANENT_SAFE
+
+
+def _emit(message: str) -> None:
+    """Write console status without crashing under narrow encodings like cp1252."""
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        print(message, file=stream)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        safe = message.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        print(safe, file=stream)
 
 # Cấu hình IP chuyển hướng cho cả IPv4 và IPv6
 REDIRECT_IP_V4 = "127.0.0.1"
@@ -54,7 +67,7 @@ def enforce_block_policy(target_name: str, reason: str, author: str, *,
     """Immutable NT6 exemptions precede all ordinary rules."""
     if emergency_exempt(target_name, school_portals=school_portals, emergency_domains=emergency_domains):
         return True
-    print(f"[NT4] {target_name}: {reason} — {author}")
+    _emit(f"[NT4] {target_name}: {reason} — {author}")
     return False
 
 PROTECTED_PROCESSES = {
@@ -151,11 +164,11 @@ def block_websites(website_list: list, *, school_portals=(), emergency_domains=(
         if entries_to_add:
             with open(HOSTS_PATH, "a", encoding="utf-8") as file:
                 file.write("\n" + "\n".join(entries_to_add) + "\n")
-            print(f"🛑 [HOSTS] Đã chặn website mức mạng qua hosts: {', '.join(clean_domains)}")
+            _emit(f"🛑 [HOSTS] Đã chặn website mức mạng qua hosts: {', '.join(clean_domains)}")
     except PermissionError:
-        print(f"⚠️ [HOSTS] Không đủ quyền chỉnh sửa file {HOSTS_PATH}. Cần quyền Root/Sudo để ghi hosts trực tiếp.")
+        _emit(f"⚠️ [HOSTS] Không đủ quyền chỉnh sửa file {HOSTS_PATH}. Cần quyền Root/Sudo để ghi hosts trực tiếp.")
     except Exception as e:
-        print(f"⚠️ [HOSTS] Không thể cập nhật file hosts: {e}")
+        _emit(f"⚠️ [HOSTS] Không thể cập nhật file hosts: {e}")
 
 def owned_hosts_line(line: str) -> bool:
     """Only an exact trailing ownership tag on a loopback mapping is ours."""
@@ -198,11 +211,11 @@ def unblock_websites(website_list: list):
         if modified:
             with open(HOSTS_PATH, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
                 file.writelines(new_lines)
-            print(f"✅ [HOSTS] Đã gỡ chặn file hosts cho: {', '.join(clean_domains)}")
+            _emit(f"✅ [HOSTS] Đã gỡ chặn file hosts cho: {', '.join(clean_domains)}")
     except PermissionError:
-        print(f"⚠️ [HOSTS] Cần quyền Administrator/Root để chỉnh sửa file {HOSTS_PATH} gỡ chặn: {', '.join(clean_domains)}")
+        _emit(f"⚠️ [HOSTS] Cần quyền Administrator/Root để chỉnh sửa file {HOSTS_PATH} gỡ chặn: {', '.join(clean_domains)}")
     except Exception as e:
-        print(f"⚠️ [HOSTS] Không thể gỡ chặn file hosts: {e}")
+        _emit(f"⚠️ [HOSTS] Không thể gỡ chặn file hosts: {e}")
 
 def unblock_all_websites() -> bool:
     """
@@ -226,16 +239,16 @@ def unblock_all_websites() -> bool:
         if modified:
             with open(HOSTS_PATH, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
                 file.writelines(new_lines)
-            print("✅ [HOSTS] Đã xóa sạch toàn bộ danh sách chặn trong file hosts khi tắt app!")
+            _emit("✅ [HOSTS] Đã xóa sạch toàn bộ danh sách chặn trong file hosts khi tắt app!")
             return True
         else:
-            print("ℹ️ [HOSTS] File hosts sạch, không có quy tắc chặn nào tồn đọng.")
+            _emit("ℹ️ [HOSTS] File hosts sạch, không có quy tắc chặn nào tồn đọng.")
             return True
     except PermissionError:
-        print(f"⚠️ [HOSTS] Cần quyền Administrator/Root để xóa quy tắc chặn trong {HOSTS_PATH}!")
+        _emit(f"⚠️ [HOSTS] Cần quyền Administrator/Root để xóa quy tắc chặn trong {HOSTS_PATH}!")
         return False
     except Exception as e:
-        print(f"⚠️ [HOSTS] Lỗi khi dọn dẹp file hosts: {e}")
+        _emit(f"⚠️ [HOSTS] Lỗi khi dọn dẹp file hosts: {e}")
         return False
 
 def lock_system():
@@ -246,17 +259,16 @@ def lock_system():
         if platform.system() == "Windows":
             import ctypes
             ctypes.windll.user32.LockWorkStation()
-            print("🔒 [BLOCKER] Đã khóa màn hình Windows.")
+            _emit("🔒 [BLOCKER] Đã khóa màn hình Windows.")
         elif platform.system() == "Linux":
             os.system("loginctl lock-session 2>/dev/null || xdg-screensaver lock 2>/dev/null")
-            print("🔒 [BLOCKER] Đã gọi lệnh khóa màn hình Linux.")
+            _emit("🔒 [BLOCKER] Đã gọi lệnh khóa màn hình Linux.")
     except Exception as e:
-        print(f"⚠️ [BLOCKER] Không thể khóa hệ thống: {e}")
+        _emit(f"⚠️ [BLOCKER] Không thể khóa hệ thống: {e}")
 
 if __name__ == "__main__":
-    import sys
     if "--unblock-all" in sys.argv or "-u" in sys.argv:
-        print("🧹 Đang gỡ bỏ toàn bộ quy tắc chặn trong file hosts...")
+        _emit("🧹 Đang gỡ bỏ toàn bộ quy tắc chặn trong file hosts...")
         unblock_all_websites()
     else:
-        print("Sử dụng: python blocker.py --unblock-all (để gỡ bỏ toàn bộ danh sách chặn)")
+        _emit("Sử dụng: python blocker.py --unblock-all (để gỡ bỏ toàn bộ danh sách chặn)")

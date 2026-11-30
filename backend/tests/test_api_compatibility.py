@@ -57,12 +57,12 @@ def test_route_order_methods_mounts_and_middleware_are_unchanged():
     # byte-for-byte and assert the one approved addition explicitly.
     mount = next(route for route in app.routes if getattr(route, 'path', None) == '/api/v1')
     assert mount.name == 'server-core-v1'
-    assert api_surface() == json.loads((FIXTURES / "api_surface.json").read_text())
+    assert api_surface() == json.loads((FIXTURES / "api_surface.json").read_text(encoding="utf-8"))
 
 
 def test_openapi_is_unchanged():
-    assert app.openapi() == json.loads((FIXTURES / "openapi.json").read_text())
+    assert app.openapi() == json.loads((FIXTURES / "openapi.json").read_text(encoding="utf-8"))
 
 
 def test_portal_content_negotiation_is_unchanged():
-    assert portal_responses() == json.loads((FIXTURES / "portal.json").read_text())
+    assert portal_responses() == json.loads((FIXTURES / "portal.json").read_text(encoding="utf-8"))

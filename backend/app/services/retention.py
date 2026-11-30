@@ -58,8 +58,15 @@ def run_once():
 
 async def worker():
     while True:
+        task = asyncio.ensure_future(asyncio.to_thread(run_once))
         try:
-            await asyncio.to_thread(run_once)
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await task
+            except Exception:
+                logging.exception('Retention cleanup failed during shutdown')
+            raise
         except Exception:
             logging.exception('Retention cleanup failed; retry in one hour')
         await asyncio.sleep(INTERVAL_SECONDS)

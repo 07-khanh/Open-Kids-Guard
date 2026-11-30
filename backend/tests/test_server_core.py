@@ -26,30 +26,34 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setenv('MMT_DATA_KEY_ID', 'data-v1')
     monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
     engine = create_engine(f'sqlite:///{tmp_path / "core.db"}', connect_args={'check_same_thread': False})
-    connection = engine.raw_connection()
-    database.configure_sqlite(connection, None)
-    connection.close()
-    m.Base.metadata.create_all(engine)
-    sessions = sessionmaker(bind=engine, autoflush=False)
-    monkeypatch.setattr(database, 'SessionLocal', sessions)
-    ids = {name: str(uuid4()) for name in ('parent', 'other', 'child', 'sibling', 'foreign', 'viewer', 'admin')}
-    with sessions.begin() as db:
-        for name in ('parent', 'other'):
-            household = m.Household(id=str(uuid4()))
-            db.add(household)
+    try:
+        connection = engine.raw_connection()
+        try:
+            database.configure_sqlite(connection, None)
+        finally:
+            connection.close()
+        m.Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine, autoflush=False)
+        monkeypatch.setattr(database, 'SessionLocal', sessions)
+        ids = {name: str(uuid4()) for name in ('parent', 'other', 'child', 'sibling', 'foreign', 'viewer', 'admin')}
+        with sessions.begin() as db:
+            for name in ('parent', 'other'):
+                household = m.Household(id=str(uuid4()))
+                db.add(household)
+                db.flush()
+                db.add(m.Account(id=ids[name], username=name, password_hash=auth.hash_password(PASSWORD),
+                                 role='parent', household_id=household.id))
             db.flush()
-            db.add(m.Account(id=ids[name], username=name, password_hash=auth.hash_password(PASSWORD),
-                             role='parent', household_id=household.id))
-        db.flush()
-        for name in ('child', 'sibling', 'foreign'):
-            db.add(m.Child(id=ids[name], parent_id=ids['other' if name == 'foreign' else 'parent'], name='Private ' + name))
-        db.flush()
-        db.add(m.Account(id=ids['viewer'], username='viewer', password_hash=auth.hash_password(PASSWORD),
-                         role='child-view', parent_id=ids['parent'], child_id=ids['child']))
-        db.add(m.Account(id=ids['admin'], username='admin', role='admin', password_hash=auth.hash_password(PASSWORD)))
-    with TestClient(app, base_url='https://testserver') as client:
-        yield client, sessions, ids
-    engine.dispose()
+            for name in ('child', 'sibling', 'foreign'):
+                db.add(m.Child(id=ids[name], parent_id=ids['other' if name == 'foreign' else 'parent'], name='Private ' + name))
+            db.flush()
+            db.add(m.Account(id=ids['viewer'], username='viewer', password_hash=auth.hash_password(PASSWORD),
+                             role='child-view', parent_id=ids['parent'], child_id=ids['child']))
+            db.add(m.Account(id=ids['admin'], username='admin', role='admin', password_hash=auth.hash_password(PASSWORD)))
+        with TestClient(app, base_url='https://testserver') as client:
+            yield client, sessions, ids
+    finally:
+        engine.dispose()
 
 
 def login(client, username='parent'):

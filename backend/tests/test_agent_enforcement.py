@@ -186,7 +186,7 @@ def test_renamed_notepad_to_game_is_blocked_by_enrolled_hash(tmp_path):
     process = Process(renamed)
     events, notices = [], []
     AppEnforcer([rule("notepad.exe", digest)]).scan([process], blocked=events.append, notice=notices.append)
-    assert process.terminated
+    assert process.terminated, notices
     assert events == ["game.exe"]  # basename only, no local path
     assert notices[0].name == "game.exe"
     assert notices[0].author == "Phụ huynh"
@@ -224,6 +224,71 @@ def test_cache_invalidates_on_rewrite_and_atomic_replacement(tmp_path):
     replacement.write_bytes(b"newest")
     replacement.replace(path)
     assert hashes.digest(path) == hashlib.sha256(b"newest").hexdigest()
+
+
+def test_executable_hash_cache_hits_settled_files_and_rejects_same_tick_rewrite(tmp_path, monkeypatch):
+    import os
+
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"old")
+    # Pin clock to the file's mtime to simulate Windows NTFS 15.6ms tick granularity.
+    mtime_ns = path.stat().st_mtime_ns
+    clock = [mtime_ns]
+    reads = []
+    real_digest = hashlib.file_digest
+
+    def counted_digest(stream, algorithm):
+        reads.append(algorithm)
+        return real_digest(stream, algorithm)
+
+    monkeypatch.setattr(hashlib, "file_digest", counted_digest)
+    hashes = ExecutableHashes(clock_ns=lambda: clock[0])
+
+    # Within the timestamp-granularity window, same-size rewrite with identical mtime must not return stale digest.
+    first = hashes.digest(path)
+    path.write_bytes(b"new")
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+    second = hashes.digest(path)
+    assert second == hashlib.sha256(b"new").hexdigest() != first
+
+    # Once wall clock advances past the granularity window, steady-state file hits cache without re-reading.
+    clock[0] = mtime_ns + ExecutableHashes.RACY_WINDOW_NS + 1
+    assert hashes.digest(path) == second
+    reads_after_populate = len(reads)
+    assert hashes.digest(path) == second
+    assert len(reads) == reads_after_populate
+
+    # Wall-clock rollback never trusts a cached digest.
+    clock[0] -= 10
+    assert hashes.digest(path) == second
+    assert len(reads) == reads_after_populate + 1
+
+    # Atomic replacement with preserved old mtime still invalidates via inode/file-id change.
+    clock[0] = mtime_ns + ExecutableHashes.RACY_WINDOW_NS + 10
+    assert hashes.digest(path) == second
+    replacement = tmp_path / "replacement.exe"
+    replacement.write_bytes(b"rep")
+    os.utime(replacement, ns=(mtime_ns, mtime_ns))
+    replacement.replace(path)
+    assert hashes.digest(path) == hashlib.sha256(b"rep").hexdigest()
+
+
+def test_executable_hash_handles_windows_findfirstfile_zero_identity_fallback(tmp_path, monkeypatch):
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"enrolled executable")
+    real_stat = path.__class__.stat
+
+    def fallback_stat(self, *args, **kwargs):
+        result = real_stat(self, *args, **kwargs)
+        if self == path:
+            return SimpleNamespace(
+                st_dev=0, st_ino=0, st_size=result.st_size,
+                st_mtime_ns=result.st_mtime_ns, st_ctime_ns=result.st_ctime_ns,
+            )
+        return result
+
+    monkeypatch.setattr(path.__class__, "stat", fallback_stat)
+    assert ExecutableHashes().digest(path) == hashlib.sha256(b"enrolled executable").hexdigest()
 
 
 def test_unreadable_identity_and_termination_failure_are_visible(tmp_path):

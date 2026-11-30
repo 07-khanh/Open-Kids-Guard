@@ -1,5 +1,6 @@
 """Exercise the explicit CLI against a throwaway database, never the real DB."""
 import base64
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -16,7 +17,7 @@ def test_explicit_seed_reset_and_recovery(tmp_path):
         return subprocess.run([sys.executable, '-m', 'backend.scripts.database', *args], env=env,
                               cwd=root, text=True, capture_output=True)
     def snapshot():
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db:
             return (db.execute('SELECT id, username, role FROM v1_accounts ORDER BY id').fetchall(),
                     db.execute('SELECT id, parent_id FROM v1_children ORDER BY id').fetchall(),
                     db.execute('SELECT id, child_id, parent_id FROM v1_devices ORDER BY id').fetchall())
@@ -29,13 +30,13 @@ def test_explicit_seed_reset_and_recovery(tmp_path):
     assert snapshot() == first
     assert run('seed', '--reset', '--confirm-reset').returncode == 0
     assert snapshot() == first
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         parent_id, = db.execute("SELECT id FROM v1_accounts WHERE username='parent'").fetchone()
         db.execute('INSERT INTO v1_sessions (digest,account_id,csrf_digest,expires) VALUES (?,?,?,?)',
                    ('test-session', parent_id, 'test-csrf', 3000000000))
         db.execute('UPDATE v1_accounts SET failures=5,locked_until=3000000000 WHERE id=?', (parent_id,))
     assert run('reset-password', 'parent').returncode == 0
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db:
         assert db.execute('SELECT count(*) FROM v1_sessions').fetchone()[0] == 0
         assert db.execute('SELECT failures,locked_until FROM v1_accounts').fetchone() == (0, 0)
         assert db.execute('SELECT count(*) FROM v1_audit').fetchone()[0] == 1

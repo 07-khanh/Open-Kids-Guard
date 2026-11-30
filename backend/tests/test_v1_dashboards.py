@@ -110,9 +110,9 @@ def test_dashboard_routes_templates_policy_controls_csrf_and_owned_devices(serve
     for path in ('/assets/v1-api.js', '/assets/v1-reports.js', '/assets/v1.css', '/parent/policy-editor.js', '/parent/script.js', '/child/v1.js'):
         assert client.get(path).status_code == 200
     for path in ('parent-app/script.js', 'child-app/v1.js'):
-        source = (ROOT/path).read_text()
+        source = (ROOT/path).read_text(encoding='utf-8')
         assert 'localStorage' not in source and 'Basic ' not in source
-    assert 'script.js' not in (ROOT/'child-app/index.html').read_text()
+    assert 'script.js' not in (ROOT/'child-app/index.html').read_text(encoding='utf-8')
     parent = login(client)
     tokens, _ = enroll(client, ids, parent)
     path = f'/api/v1/devices/{tokens["device_id"]}'
