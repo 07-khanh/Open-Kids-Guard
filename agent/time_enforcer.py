@@ -7,6 +7,7 @@ retains usage and freezes day rollover until trusted reconciliation.
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from shared.quota_period import advance
 
 
 @dataclass(frozen=True)
@@ -42,11 +43,12 @@ class CounterState:
     warned: set[int] = field(default_factory=set)
     rollover_trusted: bool = True
     schedule_warned: str | None = None
+    reset_state: dict | None = None
 
     def dump(self):
         return {"trusted_time": self.trusted_time.isoformat(), "period": self.period,
                 "used_seconds": self.used_seconds, "warned": sorted(self.warned),
-                "schedule_warned": self.schedule_warned}
+                "schedule_warned": self.schedule_warned, "reset_state": self.reset_state}
 
     @classmethod
     def restore(cls, value):
@@ -55,7 +57,7 @@ class CounterState:
             raise ValueError("invalid persisted counter")
         # Offline process/reboot duration is ambiguous. Never mint a new day.
         return cls(anchor, value["period"], value["used_seconds"], set(value["warned"]),
-                   False, value.get("schedule_warned"))
+                   False, value.get("schedule_warned"), value.get('reset_state'))
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,10 @@ class TimeEnforcer:
         self._rollback = False
         self._reboot_reported = state.rollover_trusted
         self.remaining_override = None
+        self.schedule_override = lambda: False
+        if self.state.reset_state is None:
+            self.state.reset_state = advance(None, self.state.trusted_time, self.policy.timezone)
+            self.state.reset_state['day'] = self.state.period
 
     @classmethod
     def provision(cls, policy, trusted_time, *, monotonic, observation):
@@ -137,17 +143,22 @@ class TimeEnforcer:
         cursor = start
         while cursor < end:
             local = cursor.astimezone(zone)
-            boundary = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), zone).astimezone(timezone.utc)
+            boundary = datetime.fromisoformat(self.state.reset_state['reset_at'])
+            if boundary <= cursor:
+                self.state.reset_state = advance(self.state.reset_state, cursor, self.policy.timezone)
+                boundary = datetime.fromisoformat(self.state.reset_state['reset_at'])
             stop = min(end, boundary)
-            period = local.date().isoformat()
+            period = self.state.reset_state['day']
             if self.state.rollover_trusted and period > self.state.period:
                 self.state.period, self.state.used_seconds = period, 0
                 self.state.warned.clear()
             self.state.used_seconds += max(0, min(active, (stop - start).total_seconds()) - (cursor - start).total_seconds())
             cursor = stop
         local = end.astimezone(zone)
-        if self.state.rollover_trusted and local.date().isoformat() > self.state.period:
-            self.state.period, self.state.used_seconds = local.date().isoformat(), 0
+        if self.state.rollover_trusted:
+            self.state.reset_state = advance(self.state.reset_state, end, self.policy.timezone)
+        if self.state.rollover_trusted and self.state.reset_state['day'] > self.state.period:
+            self.state.period, self.state.used_seconds = self.state.reset_state['day'], 0
             self.state.warned.clear()
         # During ambiguous reboot retain both the budget period and its quota type.
         quota_day = datetime.fromisoformat(self.state.period).weekday()
@@ -158,12 +169,14 @@ class TimeEnforcer:
         warnings = tuple(t for t in (600, 300, 60) if 0 < remaining <= t <= quota and t not in self.state.warned)
         self.state.warned.update(warnings)
         slot = local.weekday() * 48 + local.hour * 2 + local.minute // 30
-        allowed = self.policy.weekly_schedule[slot] == "1"
+        allowed = self.policy.weekly_schedule[slot] == "1" or self.schedule_override()
         # Schedule warning in the last sixty seconds of an allowed slot.
         seconds_in_slot = (local.minute % 30) * 60 + local.second + local.microsecond / 1e6
         boundary_id = local.strftime("%Y-%m-%dT%H:") + str(local.minute // 30)
-        schedule_warning = (allowed and seconds_in_slot >= 1740 and
-                            self.policy.weekly_schedule[(slot + 1) % 336] == "0" and
+        next_local = (end + timedelta(seconds=1800 - seconds_in_slot)).astimezone(zone)
+        next_slot = next_local.weekday() * 48 + next_local.hour * 2 + next_local.minute // 30
+        schedule_warning = (allowed and not self.schedule_override() and seconds_in_slot >= 1740 and
+                            self.policy.weekly_schedule[next_slot] == "0" and
                             self.state.schedule_warned != boundary_id)
         if schedule_warning:
             self.state.schedule_warned = boundary_id

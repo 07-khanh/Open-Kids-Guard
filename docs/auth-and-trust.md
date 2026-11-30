@@ -41,7 +41,7 @@ The extension bearer authorizes exactly these operations:
 
 | Endpoint | Permission and stored data |
 | --- | --- |
-| `POST /api/v1/extension/pulse` | Empty `{}` liveness signal; updates one latest receipt timestamp. Rejects hostnames, URLs, text, durations and identity claims. |
+| `POST /api/v1/extension/pulse` | Scoped active `domain`/`browser` observation (or empty liveness signal); stores one receipt timestamp and relays the hostname transiently. Rejects URLs, text, durations and identity claims. Service observation alone measures usage. |
 | `GET /api/v1/extension/status` | Bound device ID and latest policy version only. |
 | `GET /api/v1/extension/notices` | Latest twenty blocked app/domain F3 notices for this device only. |
 
@@ -174,7 +174,10 @@ token scoping/revocation, dashboard-independent counter advancement and native
 lock invocation (injected Windows adapter), key staging/retirement, signed
 policy rollback, and real HTTPS/WSS pin checks before bearer disclosure. TLS
 1.1 handshakes are rejected by the production launcher context. Node tests cover
-the v1 HTTPS handoff, empty pulses, session expiry, and legacy-rule retirement.
+the v1 HTTPS handoff, initially empty pulses, session expiry, and legacy-rule retirement.
+Milestone 10 adds minimal domain/browser pulses and foreground attribution; current
+verification and local parent recovery are recorded in
+[offline and timing operations](./offline-and-timing.md).
 
 Live Windows VM acceptance remains for SYSTEM DPAPI/ACL protection (including
 trust-config replacement ACL inheritance), and Chrome/Edge certificate trust,

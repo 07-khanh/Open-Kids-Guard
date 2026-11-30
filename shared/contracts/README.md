@@ -2,11 +2,14 @@
 
 **Milestones 5–6 authentication update:** the v1 child login now takes a device
 UUID and per-device PIN, never an account password or agent bearer. The extension
-has a separate opaque capability for empty timing pulses, device status and
+has a separate opaque capability for scoped timing pulses, device status and
 device-only block notices. See [authentication and trust](../../docs/auth-and-trust.md)
 for exact endpoints, TTLs, persisted limits, revocation semantics, HTTPS launch,
 and administrator-controlled TLS/signing-key overlap. These additions do not
 alter F3 event fields or policy signing bytes.
+
+Milestone 10 extends the pulse with a domain/browser observation, without client
+duration or device identity claims; see [offline and timing operations](../../docs/offline-and-timing.md).
 
 **Implementation update:** the explicitly authorized Milestone 5 agent integration
 now consumes these contracts through the versioned `/api/v1` server and the
@@ -157,7 +160,7 @@ latest policy version, authoritative quota snapshot and ordered pending commands
 The local usage field is reconciliation information, **not** an additive counter
 update on each heartbeat. Commands use the same schema via WSS or heartbeat.
 
-Command actions are `lock_now`, `unlock`, `add_15m`, `wipe_local_data`, with UUID
+Command actions are `lock_now`, `unlock`, `add_15m`, `wipe_local_data`, `schedule_exception`, with UUID
 `command_id`, device/child binding, increasing per-device `sequence`, issue and
 expiry times. `add_15m` is exactly 900 seconds for the shared child/day `period_id`;
 device ID identifies the delivery target. `wipe_local_data` also has `deletion_id`.
@@ -169,6 +172,25 @@ unlocks. Do not drop an unapplied grant/wipe solely because a higher unrelated
 sequence arrived; process each ID once. Online urgent delivery/apply target is
 under five seconds. Delivery expiry is not a grant's lifetime: grants end at
 household midnight; wipe requests may be reissued until acknowledged.
+
+`schedule_exception` is a device-only `device_schedule` override whose explicit
+`expires_at` is both its delivery deadline and override end. Parent issuance
+requires a future expiry within seven days, records actor/IP/expiry in audit, and
+uses a separate persisted sequence to prevent stale exceptions extending newer
+ones. It never bypasses quota/manual locks or app/domain rules. Trusted expiry
+continues offline and through restart; an uncertain boot does not enable it.
+
+Milestones 9–10 add `SecurityBatch` with stable `security_event_id` deduplication,
+separate from the exact seven F3 fields. Thirty-day security/activity/appeal queue
+retention and 100-MiB charged admission preserve quota and protocol state and
+leave explicit, durable collection-gap/critical-occurrence counters. See
+[queue sizing, local recovery and control procedures](../../docs/offline-and-timing.md).
+The extension timing capability now accepts only `domain` (canonical hostname or
+null) and `browser` (`chrome.exe` or `msedge.exe`, default Chrome), with no claimed
+duration or identity. Full hosts pass through a bounded transient relay; only
+registrable domains and configured-rule/category counters persist. An agent
+observation expires locally after three seconds, and service-measured foreground
+intervals replace browser executable attribution without changing overall usage.
 
 While online use the authoritative child-wide quota; concurrent devices consume
 device-seconds. On disconnect preserve the last confirmed remaining quota minus

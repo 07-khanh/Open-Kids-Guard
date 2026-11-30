@@ -1,11 +1,12 @@
 """Versioned server APIs; workflows and security live in services."""
 import json
 import asyncio
+from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from shared.contracts.commands import HeartbeatRequest, HeartbeatResponse, CommandAcknowledgement
 from shared.contracts.ipc import ChildAppeal
-from shared.contracts.events import ActivityBatch, BatchReceipt, AuditSnapshot
+from shared.contracts.events import ActivityBatch, BatchReceipt, AuditSnapshot, SecurityBatch
 from shared.contracts.policy import Policy, SignedPolicyEnvelope
 from .. import core_models as m, core_schemas as s
 from ..services import core as service, core_auth as auth
@@ -64,6 +65,15 @@ def issue_extension(request: Request, account=Depends(auth.principal), db=Depend
 def extension_pulse(payload: s.TimingPulse, request: Request,
                     device=Depends(auth.extension), db=Depends(auth.transaction)):
     request.state.extension_credential.last_pulse = auth.now()
+    from ..services import browser_timing
+    browser_timing.record(request.state.extension_credential, payload.domain, payload.browser, auth.now())
+
+
+@router.get('/agent/browser-domain')
+def browser_domain(browser: Literal['chrome.exe', 'msedge.exe'] = 'chrome.exe',
+                   device=Depends(auth.agent), db=Depends(auth.transaction)):
+    from ..services import browser_timing
+    return {'domain': browser_timing.current(db, device.id, browser, auth.now())}
 
 
 @router.get('/extension/status')
@@ -167,6 +177,31 @@ def events(payload: ActivityBatch, device=Depends(auth.agent), db=Depends(auth.t
     return service.upload(db, device, payload)
 
 
+@router.post('/security/batch')
+def security_events(payload: SecurityBatch, device=Depends(auth.agent), db=Depends(auth.transaction)):
+    return service.upload_security(db, device, payload)
+
+
+@router.post('/agent/collection-health', status_code=204)
+def collection_health(payload: s.CollectionHealth, device=Depends(auth.agent), db=Depends(auth.transaction)):
+    row = db.get(m.CollectionHealth, device.id)
+    value = json.loads(row.document) if row else {}
+    for key, count in payload.gaps.items():
+        value[key] = max(value.get(key, 0), count)
+    if row:
+        row.document = json.dumps(value)
+    else:
+        db.add(m.CollectionHealth(device_id=device.id, document=json.dumps(value)))
+
+
+@router.get('/children/{child_id}/collection-health')
+def read_collection_health(child_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
+    child = auth.owned_child(db, account, child_id)
+    return [{'device_id': row.device_id, 'gaps': json.loads(row.document)}
+        for row in db.query(m.CollectionHealth).join(m.Device, m.Device.id == m.CollectionHealth.device_id).filter(
+            m.Device.child_id == child.id).order_by(m.CollectionHealth.device_id)]
+
+
 @router.get('/children/{child_id}/audit')
 def audit(child_id: UUID, offset: int = 0, limit: int = 100,
           account=Depends(auth.principal), db=Depends(auth.transaction)):
@@ -208,7 +243,7 @@ def issue_command(device_id: UUID, payload: s.NewCommand, request: Request,
                   account=Depends(auth.parent), db=Depends(auth.transaction)):
     from ..services import commands
     return commands.create(db, account, service.device_query(db, account, device_id, write=True),
-                           payload.action, source_ip(request))
+                           payload.action, source_ip(request), payload.expires_at)
 
 
 @router.get('/devices/{device_id}/commands')
@@ -306,7 +341,7 @@ def reply_to_child(child_id: UUID, request_id: UUID, payload: s.RequestFeedback,
 
 @router.get('/agent/status')
 def agent_status(device=Depends(auth.agent), db=Depends(auth.transaction)):
-    return {'server_time': service.stamp(), 'device_id': device.id, 'child_id': device.child_id}
+    return service.agent_status(db, device)
 
 
 @router.post('/agent/usage', status_code=204)
@@ -317,7 +352,7 @@ def cumulative_usage(payload: list[s.UsageObservation], device=Depends(auth.agen
     if record is None or len(payload) > 31:
         raise HTTPException(422, 'Invalid usage reconciliation')
     policy = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
-    today = service.stamp().astimezone(ZoneInfo(policy.timezone)).date()
+    _, today = service.quota_period(device.child_id, policy.timezone, db)
     for item in payload:
         if item.day > today:
             raise HTTPException(422, 'Future usage day')

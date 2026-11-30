@@ -74,6 +74,11 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
     cache = LocalCache(directory, protection)
     elapsed, boot_id = boot_clock()
     clock = TrustedClock(cache, elapsed=elapsed, boot_id=boot_id)
+    recovery_path = directory / 'parent-recovery.json'
+    if recovery_path.exists():
+        from agent.local_recovery import recover
+        recover(cache, clock, config, keys, json.loads(recovery_path.read_text(encoding='utf-8')))
+        recovery_path.unlink()
     transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
     handoff = process = bridge = None
     try:

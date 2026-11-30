@@ -169,7 +169,11 @@ def create_ipc(bridge):
             raise HTTPException(403, 'Session mismatch')
         if bridge.appeal_sink is None:
             raise HTTPException(503, 'Appeal storage unavailable')
-        bridge.appeal_sink(body)
+        from agent.local_cache import QueuePressure
+        try:
+            bridge.appeal_sink(body)
+        except QueuePressure:
+            raise HTTPException(503, 'Collection degraded; request not stored, please retry') from None
         return AppealReceipt(request_id=body.request_id)
 
     @app.get('/v1/tray/transparency/{kind}')

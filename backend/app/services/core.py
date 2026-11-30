@@ -86,6 +86,9 @@ def publish_policy(db, account, device, policy, ip):
         raise HTTPException(422, 'Unconfigured signing key ID')
     if db.get(m.PolicyRecord, str(policy.policy_id)):
         raise HTTPException(409, 'Policy ID already exists')
+    # Freeze this child's current reset boundary before a zone can change.
+    old_policy = SignedPolicyEnvelope.model_validate_json(old.envelope).policy if old else policy
+    quota_period(device.child_id, old_policy.timezone, db)
     envelope = sign_policy(policy, private_key)
     db.add(m.PolicyRecord(id=str(policy.policy_id), device_id=device.id,
                           version=policy.policy_version, envelope=envelope.model_dump_json()))
@@ -118,11 +121,46 @@ def upload(db, device, batch):
     return {'batch_id': batch.batch_id, 'receipts': receipts}
 
 
-def quota_period(child_id, timezone_name):
+def quota_period(child_id, timezone_name, db=None):
     from uuid import uuid5, NAMESPACE_URL
     from zoneinfo import ZoneInfo
     day = stamp().astimezone(ZoneInfo(timezone_name)).date()
+    if db is not None:
+        from shared.quota_period import advance
+        row = db.get(m.QuotaPeriodState, str(child_id))
+        value = advance(json.loads(row.document) if row else None, stamp(), timezone_name)
+        day = datetime.fromisoformat(value['day']).date()
+        if row:
+            row.document = json.dumps(value)
+        else:
+            db.add(m.QuotaPeriodState(child_id=str(child_id), document=json.dumps(value)))
+            db.flush()
     return str(uuid5(NAMESPACE_URL, f'mmt-quota:{child_id}:{day.isoformat()}')), day
+
+
+def upload_security(db, device, batch):
+    from datetime import timedelta
+    # Security payloads and deduplication evidence have a bounded 30-day window.
+    cutoff = stamp() - timedelta(days=30)
+    db.query(m.SecurityRecord).filter(m.SecurityRecord.ts <= cutoff.timestamp()).delete()
+    receipts = []
+    for event in batch.events:
+        if (str(event.device_id), str(event.child_id)) != (device.id, device.child_id):
+            raise HTTPException(403, 'Security event binding mismatch')
+        if event.ts > stamp() + timedelta(minutes=1) or event.ts <= cutoff:
+            raise HTTPException(422, 'Security event outside retention window')
+        if event.policy_id and not db.query(m.PolicyRecord).filter_by(
+                id=str(event.policy_id), device_id=device.id).first():
+            raise HTTPException(422, 'Unknown device policy')
+        document = event.model_dump_json()
+        row = db.get(m.SecurityRecord, str(event.security_event_id))
+        if row and (row.document != document or row.device_id != device.id):
+            raise HTTPException(409, 'Security event ID conflict')
+        if not row:
+            db.add(m.SecurityRecord(id=str(event.security_event_id), device_id=device.id,
+                child_id=device.child_id, ts=event.ts.timestamp(), document=document))
+        receipts.append(str(event.security_event_id))
+    return {'accepted': receipts}
 
 
 def heartbeat(db, device, payload):
@@ -132,7 +170,7 @@ def heartbeat(db, device, payload):
     if record is None:
         raise HTTPException(409, 'Publish a policy before heartbeats')
     policy = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
-    period, day = quota_period(device.child_id, policy.timezone)
+    period, day = quota_period(device.child_id, policy.timezone, db)
     if (str(payload.device_id), str(payload.child_id)) != (device.id, device.child_id):
         raise HTTPException(403, 'Heartbeat binding mismatch')
     if str(payload.period_id) != period:
@@ -159,3 +197,14 @@ def heartbeat(db, device, payload):
         latest_policy_version=record.version, quota=QuotaSnapshot(period_id=period, day=day,
         limit_seconds=limit, used_seconds=used, remaining_seconds=max(0, limit-used)),
         commands=commands.pending(db, device))
+
+
+def agent_status(db, device):
+    record = latest_policy(db, device.id)
+    reset = None
+    if record:
+        policy = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
+        quota_period(device.child_id, policy.timezone, db)
+        reset = json.loads(db.get(m.QuotaPeriodState, device.child_id).document)
+    return {'server_time': stamp(), 'device_id': device.id, 'child_id': device.child_id,
+            'quota_reset': reset}

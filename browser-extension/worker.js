@@ -217,10 +217,13 @@ async function track({ flush = false, refresh = false } = {}) {
     const { tracking } = await chrome.storage.session.get("tracking");
     if (!tracking) return;
     if (tracking.protocol === "v1") {
-        // Liveness only. SYSTEM session observation owns overall usage; this
-        // credential cannot submit activity events or change enforcement.
+        // Only a hostname; SYSTEM measures all duration from foreground/idle
+        // observations. Never submit a URL, page content or claimed seconds.
+        const page = await activePage();
         const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ domain: page?.host || null,
+                browser: typeof navigator !== 'undefined' && navigator.userAgent.includes('Edg/') ? 'msedge.exe' : 'chrome.exe' })
         });
         if (response.status === 401) await chrome.storage.session.remove("tracking");
         return;

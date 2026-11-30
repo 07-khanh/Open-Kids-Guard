@@ -5,11 +5,12 @@ const test = require('node:test');
 const vm = require('node:vm');
 const source = readFileSync(path.join(__dirname, '../worker.js'), 'utf8');
 
-function browser() {
+function browser(userAgent = 'Chrome/100') {
     const handlers = {}, storage = {}, local = {}, calls = [], rules = [];
     let status = 200;
+    const ui = {focused: true, activity: 'active'};
     const event = name => ({addListener: callback => {handlers[name] = callback;}});
-    const context = vm.createContext({URL, AbortSignal, console,
+    const context = vm.createContext({URL, AbortSignal, console, navigator: {userAgent},
         fetch: async (url, options) => {
             calls.push({url, options});
             return {ok: status === 200, status, json: async () => ({device_id: 'fixture', policy_version: 1})};
@@ -25,13 +26,14 @@ function browser() {
             },
             declarativeNetRequest: {getDynamicRules: async () => [{id: 1000}, {id: 9000}],
                 updateDynamicRules: async value => rules.push(value), updateEnabledRulesets: async value => rules.push(value)},
-            tabs: {onActivated: event('activated'), onUpdated: event('updated'), onRemoved: event('removed')},
-            windows: {onFocusChanged: event('focus')},
-            idle: {setDetectionInterval() {}, onStateChanged: event('idle')}
+            tabs: {query: async () => [{id: 1, url: 'https://news.example.org/private?q=secret'}],
+                onActivated: event('activated'), onUpdated: event('updated'), onRemoved: event('removed')},
+            windows: {getLastFocused: async () => ({id: 1, focused: ui.focused}), onFocusChanged: event('focus')},
+            idle: {queryState: async () => ui.activity, setDetectionInterval() {}, onStateChanged: event('idle')}
         }
     });
     vm.runInContext(source, context);
-    return {handlers, calls, storage, local, rules, status: value => {status = value;},
+    return {handlers, calls, storage, local, rules, ui, status: value => {status = value;},
         settle: () => vm.runInContext('work', context),
         connect: (origin = 'https://lab.example', pathname = '/child/v1.html') =>
             new Promise(resolve => handlers.message({type: 'connect', protocol: 'v1', origin, token: 'a'.repeat(43)},
@@ -50,7 +52,24 @@ test('v1 credentials connect only from the HTTPS child PIN page', async () => {
         {removeRuleIds: [1000], addRules: []}, {disableRulesetIds: ['adult']}]);
 });
 
-test('v1 pulses are empty, omit cookies, and cannot invoke legacy collection', async () => {
+test('v1 Edge observations clear on blur and lock without submitting time', async () => {
+    const app = browser('Chrome/100 Edg/100');
+    await app.connect();
+    app.handlers.alarm({name: 'mmt-web-usage'});
+    await app.settle();
+    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {domain: 'news.example.org', browser: 'msedge.exe'});
+    app.ui.focused = false;
+    app.handlers.focus();
+    await app.settle();
+    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {domain: null, browser: 'msedge.exe'});
+    app.ui.focused = true;
+    app.ui.activity = 'locked';
+    app.handlers.idle();
+    await app.settle();
+    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {domain: null, browser: 'msedge.exe'});
+});
+
+test('v1 pulses contain only a domain, omit cookies, and cannot invoke legacy collection', async () => {
     const app = browser();
     await app.connect();
     app.handlers.alarm({name: 'mmt-web-usage'});
@@ -58,7 +77,7 @@ test('v1 pulses are empty, omit cookies, and cannot invoke legacy collection', a
     assert.equal(app.calls.length, 2);
     const {url, options} = app.calls[1];
     assert.equal(url, 'https://lab.example/api/v1/extension/pulse');
-    assert.equal(options.body, '{}');
+    assert.deepEqual(JSON.parse(options.body), {domain: 'news.example.org', browser: 'chrome.exe'});
     assert.equal(options.credentials, 'omit');
     assert.equal(options.headers.Authorization, 'Bearer ' + 'a'.repeat(43));
     app.status(401);

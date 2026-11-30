@@ -181,11 +181,13 @@ the authoritative shared snapshot. No second local 900-second addition occurs.
 Each activity has a stable delivery UUID outside its exact seven F3 fields.
 Partial receipts must match the full submitted batch; only accepted/duplicate
 receipts remove events. Lost receipts retry the same event IDs. Conflicts and
-deleted-profile receipts retain the queue and surface failure. The 100-MiB
-encrypted-outbox target is an admission limit: pressure preserves existing
-records/counters, sets a durable fault and stops collection visibly instead of
-silently evicting data. Thirty days is the supported queue/reconnect target;
-volume tuning and retention/deletion automation remain release work.
+deleted-profile receipts retain the queue and surface failure. Milestone 9 adds
+100-MiB charged admission (including metadata/page overhead), a critical reserve,
+thirty-trusted-day raw retention, separate deduplicated security uploads and
+explicit durable collection-gap/critical-occurrence counters. Quota and protocol
+state remain writable during pressure. See [queue sizing and elevated local parent
+recovery](../docs/offline-and-timing.md) for measured capacity, visible degradation,
+retention deletion evidence and the SYSTEM recovery procedure.
 
 Command IDs, sequences, desired manual-lock state, grant identities and receipts
 survive restart. Stale manual lock/unlock deliveries cannot undo newer desired
@@ -218,10 +220,13 @@ today's usage in household timezone, policy change history and request feedback.
 Appeals are durable/idempotent and never unlock immediately. Foreground
 attribution uses basenames and completed intervals, separately from the overall
 counter. No title, URL, screenshot, keystroke or content is read. DNS queries
-carry zero browsing duration; browser-domain duration attribution needs a
-separate authenticated producer and is not inferred from DNS traffic. Existing
-domain/category timing allowances still require that producer's counters; this
-integration does not invent usage from query counts.
+carry zero browsing duration. Milestone 10 connects scoped extension hostname
+observations through a transient authenticated relay. Only service-measured
+foreground intervals feed domain/category counters; domain intervals replace
+browser executable attribution without charging overall usage again. Reports
+persist only registrable domains. Explicit expiry-bound `schedule_exception`
+commands override only device schedule restrictions. See [timing and exception
+controls](../docs/offline-and-timing.md) for scope, expiry, period IDs and DST rules.
 
 Server additions are confined to the versioned API: authenticated WSS commands,
 parent-owned command issue/state, command receipts, narrow wipe receipts,

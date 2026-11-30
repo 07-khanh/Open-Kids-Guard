@@ -57,6 +57,10 @@ class CommandProcessor:
                 else:
                     state['grants'][str(command.command_id)] = {
                         'period_id': str(command.period_id), 'seconds': 900}
+            elif command.action == 'schedule_exception':
+                if command.sequence > state.get('schedule_sequence', 0):
+                    state['schedule_sequence'] = command.sequence
+                    state['schedule_until'] = command.expires_at.isoformat()
             state['sequence'] = max(state['sequence'], command.sequence)
             ack = CommandAcknowledgement(command_id=command.command_id, device_id=self.device_id,
                 sequence=command.sequence, ts=instant, status=status, error_code=error)
@@ -94,6 +98,7 @@ class SyncEngine:
         self.quota_guard = asyncio.Lock()
         self.delivery_guard = asyncio.Lock()
         self.wakeup = asyncio.Event()
+        self.browser_timing = None
         self.commands = CommandProcessor(cache, clock, device_id=identity['device_id'],
             child_id=identity['child_id'], period_id=self.period_id, changed=on_command, visible=bridge.visible)
 
@@ -117,6 +122,9 @@ class SyncEngine:
                 raise ValueError('conflicting policy version')
         self.cache.put('policy', envelope.model_dump(mode='json'))
         self.policy = policy
+        from agent.time_enforcer import TimePolicy
+        self.counter.policy = TimePolicy(policy.daily_quotas.weekday_seconds,
+            policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
         self.on_policy(policy)
 
     async def request(self, method, path, payload=None):
@@ -154,11 +162,42 @@ class SyncEngine:
             return await self.transport.request(method, path, token=replacement['access_token'], json=payload)
 
     async def upload(self):
+        if not self.clock.uncertain:
+            self.cache.maintain(self.clock.now())
+        gaps = self.cache.get('collection_gaps')
+        if gaps:
+            await self.request('POST', 'agent/collection-health', {'gaps': gaps})
+        while rows := self.cache.rows('security'):
+            response = await self.request('POST', 'security/batch', {'events': [event for _, event in rows]})
+            if response != {'accepted': [event['security_event_id'] for _, event in rows]}:
+                raise ValueError('security receipt mismatch')
+            self.cache.discard([delivery_id for delivery_id, _ in rows])
         while batch := self.cache.batch(self.identity['device_id'], self.identity['child_id']):
             self.cache.receipt(batch, await self.request('POST', 'events/batch', batch.model_dump(mode='json')))
         for delivery_id, appeal in self.cache.rows('appeal', limit=100):
             await self.request('POST', 'agent/appeals', appeal)
             self.cache.discard([delivery_id])
+
+    def schedule_allowed(self):
+        state = self.cache.get('command_state', {})
+        until = state.get('schedule_until')
+        return bool(until and not self.clock.uncertain and self.clock.now() < datetime.fromisoformat(until))
+
+    async def browser_loop(self):
+        while not self.wiped:
+            await self.poll_browser()
+            await asyncio.sleep(1)
+
+    async def poll_browser(self):
+        try:
+            executable = (self.bridge.foreground_app or '').lower()
+            if executable in {'chrome.exe', 'msedge.exe'}:
+                value = await self.request('GET', 'agent/browser-domain?browser=' + executable)
+                self.browser_timing.observe(value['domain'], executable)
+            else:
+                self.browser_timing.observe(None)
+        except (httpx.HTTPError, OSError, ValueError):
+            self.browser_timing.observe(None)
 
     def remaining(self):
         snapshot = self.cache.get('quota')
@@ -180,8 +219,25 @@ class SyncEngine:
             observations = [dict(day=day, used_seconds=seconds) for day, seconds in self.cache.get('usage', {}).items()]
             for start in range(0, len(observations), 31):
                 await self.request('POST', 'agent/usage', observations[start:start+31])
-            if not self.counter.state.rollover_trusted:
-                self.counter.reconcile_time(max(instant, self.counter.state.trusted_time))
+            # Fetch the effective zone before the first heartbeat. Otherwise a
+            # policy changed during an outage can leave peers retrying different
+            # period IDs forever. Old cumulative periods are already reconciled.
+            self.accept_policy(await self.request('GET', 'policy'))
+            self.counter.reconcile_time(max(instant, self.counter.state.trusted_time))
+            if reset := status.get('quota_reset'):
+                day = reset['day']
+                if day != self.counter.state.period:
+                    recorded = self.cache.get('usage', {}).get(day, 0)
+                    carry = self.counter.state.used_seconds if day < self.counter.state.period else 0
+                    self.counter.state.used_seconds = max(recorded, carry)
+                    self.counter.state.period = day
+                    self.counter.state.warned.clear()
+                self.counter.state.reset_state = reset
+            from agent.time_enforcer import SessionObservation
+            from agent.local_cache import SQLiteCounterStore
+            self.counter.tick(monotonic=self.counter._mono, wall_time=instant,
+                              observation=SessionObservation(False, 300))
+            SQLiteCounterStore(self.cache).save(self.counter.state)
         if self.policy is None:
             # CA + SPKI validated before this authenticated server time is read.
             value = await self.request('GET', 'policy')

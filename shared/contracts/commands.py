@@ -64,7 +64,12 @@ class WipeLocalData(CommandBase):
     deletion_id: UUID
 
 
-Command = Annotated[LockNow | Unlock | Add15Minutes | WipeLocalData, Field(discriminator="action")]
+class ScheduleException(CommandBase):
+    action: Literal['schedule_exception']
+    scope: Literal['device_schedule'] = 'device_schedule'
+
+
+Command = Annotated[LockNow | Unlock | Add15Minutes | WipeLocalData | ScheduleException, Field(discriminator="action")]
 
 
 class CommandAcknowledgement(Contract):

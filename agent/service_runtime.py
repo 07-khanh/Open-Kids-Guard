@@ -2,17 +2,20 @@
 import asyncio
 import time
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from agent.app_enforcer import AppDecision
 from agent.dns_proxy import DNSProxy, Upstream
 from agent.domain_filter import DomainFilter
 from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
-from agent.local_cache import SQLiteCounterStore
+from agent.local_cache import SQLiteCounterStore, QueuePressure
+from agent.browser_timing import BrowserTiming
 from agent.loopback import create_ipc
 from agent.sync_engine import SyncEngine
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from shared.contracts.ipc import RemainingTime
 from shared.contracts.policy import SignedPolicyEnvelope
+from shared.contracts.events import SecurityEvent
 
 
 class AgentService:
@@ -35,13 +38,18 @@ class AgentService:
         time_policy = TimePolicy(policy.daily_quotas.weekday_seconds, policy.daily_quotas.weekend_seconds,
                                  policy.weekly_schedule, policy.timezone)
         state = self.store.load()  # Missing state must not mint fresh quota.
+        if cache.get('local_recovery_boot') == clock.boot_id and not clock.uncertain:
+            state.rollover_trusted = True
         self.counter = TimeEnforcer(time_policy, state, monotonic=time.monotonic(),
                                     observation=SessionObservation(False, 300))
         self.engine = SyncEngine(cache=cache, clock=clock, transport=transport, identity=identity,
             keys=keys, counter=self.counter, bridge=bridge, on_policy=self.on_policy, on_command=self.on_command)
         self.engine.accept_policy(saved, cached=True)
         self.counter.remaining_override = self.engine.remaining
-        self.bridge.appeal_sink = lambda appeal: cache.enqueue('appeal', appeal.model_dump(mode='json'), appeal.request_id)
+        self.counter.schedule_override = self.engine.schedule_allowed
+        self.browser_timing = BrowserTiming(cache)
+        self.engine.browser_timing = self.browser_timing
+        self.bridge.appeal_sink = self.queue_appeal
         for kind in self.bridge.transparency:
             self.bridge.transparency[kind] = cache.get('transparency:' + kind, [])
         self.ipc_app = create_ipc(bridge)
@@ -69,10 +77,30 @@ class AgentService:
                 await asyncio.to_thread(self.bridge.lock)
 
     async def fault(self, code):
-        self.cache.enqueue('security', {'type': code})
+        self.security('dns_unavailable', code)
+
+    def security(self, kind, code):
+        event = SecurityEvent(security_event_id=uuid4(), ts=self.clock.now(),
+            device_id=self.engine.identity['device_id'], child_id=self.engine.identity['child_id'],
+            policy_id=self.engine.policy.policy_id, type=kind, reason_code=code)
+        self.collect('security', event.model_dump(mode='json'), event.security_event_id)
+
+    def collect(self, kind, value, delivery_id=None):
+        if not self.clock.uncertain:
+            self.cache.maintain(self.clock.now())
+        try:
+            return self.cache.enqueue(kind, value, delivery_id)
+        except QueuePressure:
+            # The durable admission/retention gap and supervisor's acknowledged
+            # warning are independent of the full outbox. Keep quota enforcement.
+            return None
+
+    def queue_appeal(self, appeal):
+        if self.collect('appeal', appeal.model_dump(mode='json'), appeal.request_id) is None:
+            raise QueuePressure('Appeal not stored; reconnect and retry')
 
     async def activity(self, event):
-        self.cache.activity(event)
+        self.collect('activity', event.model_dump(mode='json'))
 
     async def components(self):
         """Restart enforcers on verified policy change; stop old hash scans first."""
@@ -82,11 +110,14 @@ class AgentService:
             self.counter.policy = TimePolicy(policy.daily_quotas.weekday_seconds,
                 policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
             self.worker = EnforcementWorker(policy=policy, counter=self.counter, store=self.store,
-                session=self.bridge, processes=self.processes, activity_sink=self.cache.activity,
-                security_sink=lambda value: self.cache.enqueue('security', value.model_dump(mode='json')),
+                session=self.bridge, processes=self.processes,
+                activity_sink=lambda value: self.collect('activity', value.model_dump(mode='json')),
+                security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
                 tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app)
+            self.worker.browser_timing = self.browser_timing
+            self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')
             domain_filter = DomainFilter(policy, school_portals=policy.nt6_allowlist.school_portals,
-                                        used_seconds=lambda category, domain: 0)
+                used_seconds=lambda category, domain: self.browser_timing.used(self.counter.state.period, category, domain))
             self.dns = DNSProxy(domain_filter, upstream=self.dns_upstream,
                 activity_sink=self.activity, tray=self.bridge, trusted_now=self.clock.now,
                 fault_sink=self.fault, settings=self.settings, port=self.dns_port,
@@ -102,6 +133,8 @@ class AgentService:
 
     async def supervise(self):
         missing_since = None
+        reported_gap = None
+        gap_notice_at = float('-inf')
         while not self.stopping:
             now = time.monotonic()
             if not await asyncio.to_thread(self.session_check):
@@ -112,6 +145,14 @@ class AgentService:
                     raise VisibilityUnavailable('companion heartbeat missing for fifteen seconds')
             else:
                 missing_since = None
+            if not self.clock.uncertain:
+                self.cache.maintain(self.clock.now())
+            gaps = self.cache.get('collection_gaps')
+            if gaps and gaps != reported_gap and now - gap_notice_at >= 60 and self.bridge.visible():
+                await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe',
+                    'Thu thập suy giảm: hàng đợi đầy hoặc quá 30 ngày. Nhật ký có khoảng trống; bộ đếm thời gian vẫn được giữ.'))
+                reported_gap = gaps
+                gap_notice_at = now
             expired = self.clock.expired(self.engine.policy)
             self.bridge.remaining = RemainingTime(session_id=self.bridge.session.session_id,
                 child_id=self.engine.identity['child_id'], remaining_seconds=int(self.engine.remaining()),
@@ -144,9 +185,13 @@ class AgentService:
                     raise RuntimeError('IPC listener stopped')
                 await asyncio.sleep(0.1)
             await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe', 'OGK-Agent đã khởi động. Em có thể xem hoạt động và quy tắc.'))
+            if self.cache.get('local_recovery_notice'):
+                await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe',
+                    'Phụ huynh đã khôi phục thời gian/chính sách tại máy. Thời gian đã dùng vẫn được giữ.'))
+                self.cache.put('local_recovery_notice', False)
             tasks.extend(asyncio.create_task(coro) for coro in (
                 self.components(), self.supervise(), self.engine.heartbeat_loop(),
-                self.engine.outbox_loop(), self.engine.websocket_loop()))
+                self.engine.outbox_loop(), self.engine.websocket_loop(), self.engine.browser_loop()))
             stop = asyncio.create_task(self.stop_event.wait())
             tasks.append(stop)
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

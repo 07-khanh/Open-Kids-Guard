@@ -44,6 +44,7 @@ class EnforcementWorker:
         self.foreground = foreground
         self._foreground = None
         self._fraction = 0
+        self.browser_timing = None
 
     def event(self, kind, subject="mmt-agent.exe"):
         self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
@@ -70,18 +71,25 @@ class EnforcementWorker:
                 self._expired_notice = True
             return result
         name = self.foreground() if observation.unlocked and observation.idle_seconds < 300 else None
-        if name != self._foreground or previous_period != self.counter.state.period:
+        domain = self.browser_timing.active(name) if self.browser_timing else None
+        target = ('domain', domain) if domain else ('app', name)
+        if target != self._foreground or previous_period != self.counter.state.period:
             self._fraction = 0
-            if name:
+            if name and not domain:
                 self.event('app_start', name)
         elif name:
             self._fraction += max(0, self.counter.state.used_seconds - previous_used)
             if seconds := int(self._fraction):
                 self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
                     device_id=self.policy.device_id, child_id=self.policy.child_id,
-                    type='app_stop', subject=name, duration_sec=seconds, policy_id=self.policy.policy_id))
+                    type='domain_query' if domain else 'app_stop',
+                    subject=self.browser_timing.table.registrable(domain) if domain else name,
+                    duration_sec=seconds, policy_id=self.policy.policy_id))
                 self._fraction -= seconds
-        self._foreground = name
+            if domain:
+                self.browser_timing.add(self.policy, self.counter.state.period, domain,
+                    max(0, self.counter.state.used_seconds - previous_used))
+        self._foreground = target
         for seconds in result.warnings:
             self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))
             self.event("quota_warning")

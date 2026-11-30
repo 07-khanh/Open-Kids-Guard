@@ -30,17 +30,21 @@ def authenticate(db, authorization):
     return device
 
 
-def create(db, account, device, action, ip):
+def create(db, account, device, action, ip, expires_at=None):
     record = core.latest_policy(db, device.id)
     if record is None:
         raise HTTPException(409, 'Publish policy before commands')
     policy = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
     sequence = db.query(func.coalesce(func.max(m.PendingCommand.sequence), 0)).filter_by(device_id=device.id).scalar() + 1
     instant = core.stamp()
+    if action == 'schedule_exception' and (expires_at is None or not instant < expires_at <= instant + timedelta(days=7)):
+        raise HTTPException(422, 'Schedule exception needs a future expiry within seven days')
     data = dict(command_id=uuid4(), device_id=device.id, child_id=device.child_id,
         sequence=sequence, issued_at=instant, expires_at=instant + timedelta(minutes=5), action=action)
+    if action == 'schedule_exception':
+        data['expires_at'] = expires_at
     if action == 'add_15m':
-        data['period_id'], _ = core.quota_period(device.child_id, policy.timezone)
+        data['period_id'], _ = core.quota_period(device.child_id, policy.timezone, db)
     if action == 'wipe_local_data':
         data['deletion_id'] = uuid4()
     command = adapter.validate_python(data)
@@ -52,6 +56,9 @@ def create(db, account, device, action, ip):
                             period_id=str(command.period_id), seconds=900))
         core.audit(db, account, db.get(m.Child, device.child_id), ip, 'override_granted',
                    after=AuditSnapshot(child_id=device.child_id, grant_seconds=900))
+    elif action == 'schedule_exception':
+        core.audit(db, account, db.get(m.Child, device.child_id), ip, 'override_granted',
+                   after=AuditSnapshot(device_id=device.id, schedule_expires_at=expires_at))
     return command
 
 

@@ -55,6 +55,7 @@ class AppEnforcer:
         self.hashes = hashes or ExecutableHashes()
         # Trusted installation identities only; policy cannot replace exemptions.
         self.emergency_hashes = frozenset(emergency_hashes)
+        self.fault = lambda: None
 
     def decision(self, name, digest):
         if digest in self.emergency_hashes:
@@ -93,6 +94,7 @@ class AppEnforcer:
             except psutil.NoSuchProcess:
                 continue
             except (psutil.AccessDenied, OSError):
+                self.fault()
                 notice(AppDecision("mmt-agent.exe", "Không thể xác minh hoặc chặn ứng dụng: lỗi thực thi"))
                 continue
             if decision:

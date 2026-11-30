@@ -84,6 +84,7 @@ class AuditSnapshot(Contract):
     device_id: UUID | None = None
     enabled: bool | None = None
     grant_seconds: Seconds | None = None
+    schedule_expires_at: Timestamp | None = None
 
 
 class AuditLog(Contract):
@@ -105,7 +106,7 @@ class SecurityEvent(Contract):
     device_id: UUID
     child_id: UUID
     type: Literal["clock_rollback", "clock_jump", "untrusted_reboot_time", "policy_rejected",
-                  "tray_unavailable", "dns_unavailable", "queue_pressure"]
+                  "tray_unavailable", "dns_unavailable", "queue_pressure", "enforcement_fault", "local_recovery"]
     policy_id: UUID | None = None
     reason_code: Code
 
@@ -115,3 +116,16 @@ class ClockTamperEvent(SecurityEvent):
     previous_wall_time: Timestamp
     observed_wall_time: Timestamp
     elapsed_monotonic_sec: Seconds
+
+
+class SecurityBatch(Contract):
+    events: Annotated[tuple[ClockTamperEvent | SecurityEvent, ...], Field(min_length=1, max_length=500)]
+
+    @model_validator(mode='after')
+    def unique_ids(self):
+        if len({e.security_event_id for e in self.events}) != len(self.events):
+            raise ValueError('duplicate security event IDs')
+        if any(event.type in {'clock_rollback', 'clock_jump', 'untrusted_reboot_time'} and
+               not isinstance(event, ClockTamperEvent) for event in self.events):
+            raise ValueError('clock events require trusted diagnostic fields')
+        return self

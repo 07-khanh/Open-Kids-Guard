@@ -331,7 +331,7 @@ def test_native_components_cancel_and_restore_when_tray_liveness_is_lost(cache):
             dns_upstream=lambda _: None, settings=None, dns_port=0, recovery_seconds=0.01)
         async def idle():
             await asyncio.Future()
-        service.engine.heartbeat_loop = service.engine.websocket_loop = service.engine.outbox_loop = idle
+        service.engine.heartbeat_loop = service.engine.websocket_loop = service.engine.outbox_loop = service.engine.browser_loop = idle
         task = asyncio.create_task(service.run(serve_ipc=False))
         deadline = time.monotonic() + 2
         while (service.dns is None or service.dns.tcp is None) and time.monotonic() < deadline:

@@ -171,3 +171,24 @@ class ExtensionCredential(Base):
     device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
     expires = Column(Float, nullable=False)
     last_pulse = Column(Float)
+
+
+class SecurityRecord(Base):
+    __tablename__ = 'v1_security'
+    id = Column(String, primary_key=True)
+    device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False)
+    ts = Column(Float, nullable=False, index=True)
+    document = Column(Text, nullable=False)
+
+
+class QuotaPeriodState(Base):
+    __tablename__ = 'v1_quota_periods'
+    child_id = Column(String, ForeignKey('v1_children.id'), primary_key=True)
+    document = Column(Text, nullable=False)
+
+
+class CollectionHealth(Base):
+    __tablename__ = 'v1_collection_health'
+    device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
+    document = Column(Text, nullable=False)
