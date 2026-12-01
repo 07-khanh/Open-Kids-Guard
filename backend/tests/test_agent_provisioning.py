@@ -576,3 +576,102 @@ def test_bundle_self_check_succeeds_without_optional_sniffio_wmi_or_trio(monkeyp
     assert report['async_dns_ipc']['dns_backend'] == 'asyncio'
     assert report['async_dns_ipc']['uvicorn_http'] == 'H11Protocol'
     assert report['async_dns_ipc']['dns_ephemeral_port'] > 0
+
+
+def test_ipc_server_config_loads_and_logs_safely_with_none_stdio_and_worker_thread(tmp_path):
+    import logging
+    import threading
+    import uvicorn
+    from agent.loopback import CompanionBridge, create_ipc
+    from agent.service_platform import issue_session
+    from agent.service_runtime import create_ipc_server_config
+    from agent.startup_diagnostics import LOG_FILENAME
+
+    data_dir = tmp_path / 'ogk-service'
+    data_dir.mkdir(mode=0o700)
+    preserved = {
+        'service.json': b'{"server_url":"https://127.0.0.1:8008/api/v1"}',
+        'bootstrap.json': b'{"tokens":{"access_token":"preserve_me_0123456789abcdef01234567"}}',
+        'cache.key': b'dpapi-wrapped-key',
+        'agent.sqlite3': b'sqlite-bytes',
+    }
+    for name, payload in preserved.items():
+        (data_dir / name).write_bytes(payload)
+
+    logger_names = ('uvicorn', 'uvicorn.error', 'uvicorn.asgi', 'uvicorn.access')
+    saved_loggers = {
+        name: (list(logging.getLogger(name).handlers), logging.getLogger(name).level, logging.getLogger(name).propagate)
+        for name in logger_names
+    }
+    orig_stdin, orig_stdout, orig_stderr = sys.stdin, sys.stdout, sys.stderr
+    leaked_token = 'tok_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0'
+    result = {}
+    errors = []
+
+    def worker():
+        try:
+            assert threading.current_thread() is not threading.main_thread()
+            assert sys.stdin is None and sys.stdout is None and sys.stderr is None
+            bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'))
+            ipc_app = create_ipc(bridge)
+            config = create_ipc_server_config(ipc_app, host='127.0.0.1', port=8765, log_dir=data_dir)
+            config.load()
+            server = uvicorn.Server(config)
+            with server.capture_signals():
+                logging.getLogger('uvicorn.error').warning(
+                    'IPC bind warning Authorization: Bearer %s', leaked_token
+                )
+                logging.getLogger('uvicorn.access').info('127.0.0.1 - "GET /ipc/status HTTP/1.1" 200')
+            result['loaded'] = config.loaded
+            result['log_config'] = config.log_config
+            result['access_log'] = config.access_log
+            result['proxy_headers'] = config.proxy_headers
+            result['use_colors'] = config.use_colors
+            result['host'] = config.host
+            result['port'] = config.port
+            result['http'] = config.http_protocol_class.__name__
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        sys.stdin = None
+        sys.stdout = None
+        sys.stderr = None
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    finally:
+        sys.stdin, sys.stdout, sys.stderr = orig_stdin, orig_stdout, orig_stderr
+        for name, (handlers, level, propagate) in saved_loggers.items():
+            logger = logging.getLogger(name)
+            logger.handlers = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+    assert sys.stdin is orig_stdin
+    assert sys.stdout is orig_stdout
+    assert sys.stderr is orig_stderr
+    assert not errors, f'Worker thread failed: {errors!r}'
+    assert result == {
+        'loaded': True,
+        'log_config': None,
+        'access_log': False,
+        'proxy_headers': False,
+        'use_colors': False,
+        'host': '127.0.0.1',
+        'port': 8765,
+        'http': 'H11Protocol',
+    }
+
+    log_path = data_dir / LOG_FILENAME
+    assert log_path.is_file()
+    log_text = log_path.read_text(encoding='utf-8')
+    assert 'IPC bind warning' in log_text
+    assert 'Authorization: <redacted>' in log_text
+    assert leaked_token not in log_text
+    assert '/ipc/status' not in log_text
+    if os.name != 'nt':
+        assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+    for name, payload in preserved.items():
+        assert (data_dir / name).read_bytes() == payload

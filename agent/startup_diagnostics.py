@@ -5,11 +5,13 @@ details and formatted traceback without logging credentials, bootstrap payloads,
 encryption keys, or other secrets. Never invokes DPAPI or modifies cache/config.
 """
 from datetime import datetime, timezone
+import logging
 import os
 from pathlib import Path
 import re
 import sys
 import threading
+import time
 import traceback
 
 LOG_FILENAME = 'startup-diagnostics.log'
@@ -192,3 +194,49 @@ class StartupTracker:
         except Exception:
             log_path = None
         return self.format_event_summary(exc, log_path=log_path), log_path
+
+
+class ProtectedDiagnosticLogHandler(logging.Handler):
+    """Console-less redacted log handler writing bounded entries into data_dir.
+
+    Never touches sys.stdout/sys.stderr and never invokes DPAPI.
+    """
+
+    def __init__(self, data_dir: Path, *, level: int = logging.WARNING):
+        super().__init__(level=level)
+        self.data_dir = Path(data_dir)
+        formatter = logging.Formatter('%(asctime)sZ %(levelname)s %(name)s: %(message)s', '%Y-%m-%dT%H:%M:%S')
+        formatter.converter = time.gmtime
+        self.setFormatter(formatter)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            rendered = sanitize_diagnostic_text(self.format(record))
+            _ensure_protected_dir(self.data_dir)
+            _append_bounded(self.data_dir / LOG_FILENAME, rendered + '\n')
+        except Exception:
+            # Never emit to sys.stderr (which is None under Windows SCM).
+            pass
+
+
+def configure_ipc_logging(data_dir: Path | None = None, *, level: int = logging.WARNING) -> logging.Handler:
+    """Route Uvicorn service warnings/errors safely without console streams.
+
+    Disables uvicorn.access completely and prevents fallback to logging.lastResort
+    (which writes to sys.stderr and fails when sys.stderr is None).
+    """
+    handler: logging.Handler = (
+        ProtectedDiagnosticLogHandler(data_dir, level=level)
+        if data_dir is not None
+        else logging.NullHandler()
+    )
+    for name in ('uvicorn', 'uvicorn.error', 'uvicorn.asgi'):
+        logger = logging.getLogger(name)
+        logger.handlers = [handler]
+        logger.setLevel(level)
+        logger.propagate = False
+    access = logging.getLogger('uvicorn.access')
+    access.handlers = [logging.NullHandler()]
+    access.setLevel(logging.CRITICAL + 1)
+    access.propagate = False
+    return handler

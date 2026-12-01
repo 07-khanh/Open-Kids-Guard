@@ -197,11 +197,11 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
     import anyio._core._eventloop as anyio_loop
     import dns.asyncbackend
     import httpcore._synchronization as httpcore_sync
-    import uvicorn
     from agent.dns_proxy import DNSProxy, Upstream
     from agent.domain_filter import DomainFilter, DomainTable, defaults_6_11
     from agent.loopback import CompanionBridge, create_ipc
     from agent.service_platform import issue_session
+    from agent.service_runtime import create_ipc_server_config
     from shared.contracts.policy import Policy
 
     async def exercise():
@@ -211,9 +211,9 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
         if httpcore_lib != 'asyncio' or dns_backend != 'asyncio':
             raise RuntimeError(f'Unexpected async backends: httpcore={httpcore_lib}, dns={dns_backend}')
 
-        # Verify Uvicorn IPC configuration loads loop/protocol/lifespan classes.
+        # Verify Uvicorn IPC configuration loads loop/protocol/lifespan classes without console stdio.
         bridge = CompanionBridge(issue_session(1, 'S-1-5-21-0'))
-        config = uvicorn.Config(create_ipc(bridge), host='127.0.0.1', port=0, access_log=False, proxy_headers=False)
+        config = create_ipc_server_config(create_ipc(bridge), host='127.0.0.1', port=0, log_dir=None)
         config.load()
 
         # Optionally bind/close DNSProxy on ephemeral loopback port 0 (never port 53, settings=None).

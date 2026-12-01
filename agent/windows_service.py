@@ -60,7 +60,7 @@ if os.name == 'nt':
                 asyncio.run(serve())
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:
                 import servicemanager
                 report_service_failure(exc, tracker, data_dir=data_dir, log_error=servicemanager.LogErrorMsg)
 

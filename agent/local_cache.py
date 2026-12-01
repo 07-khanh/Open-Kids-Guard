@@ -24,6 +24,7 @@ class QueuePressure(RuntimeError):
 class LocalCache:
     def __init__(self, directory, protection, *, max_bytes=100 * 1024 * 1024):
         directory = Path(directory)
+        self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
         key_path = directory / 'cache.key'
         if not key_path.exists():

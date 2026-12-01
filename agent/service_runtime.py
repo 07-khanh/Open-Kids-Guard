@@ -11,6 +11,7 @@ from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
 from agent.local_cache import SQLiteCounterStore, QueuePressure
 from agent.browser_timing import BrowserTiming
 from agent.loopback import create_ipc
+from agent.startup_diagnostics import configure_ipc_logging
 from agent.sync_engine import SyncEngine
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from shared.contracts.ipc import RemainingTime
@@ -18,11 +19,33 @@ from shared.contracts.policy import SignedPolicyEnvelope
 from shared.contracts.events import SecurityEvent
 
 
+def create_ipc_server_config(ipc_app, *, host='127.0.0.1', port=8765, log_dir=None):
+    """Build a console-less loopback Uvicorn config safe when stdio is None.
+
+    Uses log_config=None so Uvicorn never runs dictConfig on its default
+    colorized/StreamHandler(sys.stderr|sys.stdout) config, keeps IPC access
+    logging disabled, and routes warnings/errors to protected redacted logging.
+    """
+    import uvicorn
+    configure_ipc_logging(log_dir)
+    return uvicorn.Config(
+        ipc_app,
+        host=host,
+        port=port,
+        access_log=False,
+        proxy_headers=False,
+        log_config=None,
+        log_level='warning',
+        use_colors=False,
+    )
+
+
 class AgentService:
     def __init__(self, *, cache, clock, transport, identity, keys, bridge,
                  processes, dns_upstream, settings=None, dns_port=53, session_check=lambda: True,
-                 recovery_seconds=15, startup_tracker=None):
+                 recovery_seconds=15, startup_tracker=None, log_dir=None):
         self.startup_tracker = startup_tracker
+        self.log_dir = log_dir if log_dir is not None else getattr(cache, 'directory', None)
         self.cache, self.clock, self.transport = cache, clock, transport
         self.bridge, self.processes, self.settings = bridge, processes, settings
         self.dns_upstream, self.dns_port, self.session_check = dns_upstream, dns_port, session_check
@@ -181,8 +204,9 @@ class AgentService:
     async def run(self, *, serve_ipc=True):
         import uvicorn
         self._mark('init_ipc_server')
-        server = uvicorn.Server(uvicorn.Config(self.ipc_app, host='127.0.0.1', port=8765,
-            access_log=False, proxy_headers=False, log_level='warning')) if serve_ipc else None
+        server = uvicorn.Server(
+            create_ipc_server_config(self.ipc_app, host='127.0.0.1', port=8765, log_dir=self.log_dir)
+        ) if serve_ipc else None
         tasks = []
         try:
             if self.settings:
