@@ -356,29 +356,61 @@ def test_enroll_rejects_untrusted_tls_pin_before_sending_pairing_code(tmp_path, 
 
 
 def test_frozen_bundle_entry_exposes_enroll_and_spec_includes_hidden_imports(monkeypatch):
-    from agent import local_recovery, trust
+    from agent import bundle_check, local_recovery, trust
 
     received = []
     monkeypatch.setattr(enroll_mod, 'main', lambda argv=None: (received.append(('enroll', argv)), 0)[1])
     monkeypatch.setattr(trust, 'main', lambda argv=None: (received.append(('trust', argv)), 0)[1])
     monkeypatch.setattr(local_recovery, 'main', lambda argv=None: (received.append(('recover', argv)), 0)[1])
+    monkeypatch.setattr(bundle_check, 'main', lambda argv=None: (received.append(('self-check', argv)), 0)[1])
+    monkeypatch.setattr(service_cli, 'main', lambda: received.append(('diagnostic', list(sys.argv[1:]))))
 
     for subcommand, flags in [
         ('enroll', ['--server', 'https://127.0.0.1:8008/api/v1']),
         ('trust', ['--config', 'service.json', '--bundle', 'trust.json']),
         ('recover', ['--trusted-time', '2026-12-01T00:00:00Z']),
+        ('self-check', ['--no-tk']),
     ]:
         monkeypatch.setattr(sys, 'argv', ['OGK-Agent.exe', subcommand, *flags])
         with pytest.raises(SystemExit) as exit_info:
             bundle_entry.main()
         assert exit_info.value.code == 0
 
+    monkeypatch.setattr(sys, 'argv', ['OGK-Agent.exe', 'diagnostic', '--config', 'c.json', '--data-dir', 'd'])
+    bundle_entry.main()
+
     assert received == [
         ('enroll', ['--server', 'https://127.0.0.1:8008/api/v1']),
         ('trust', ['--config', 'service.json', '--bundle', 'trust.json']),
         ('recover', ['--trusted-time', '2026-12-01T00:00:00Z']),
+        ('self-check', ['--no-tk']),
+        ('diagnostic', ['--diagnostic', '--config', 'c.json', '--data-dir', 'd']),
     ]
 
     spec = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
-    for module in ("'agent.enroll'", "'agent.trust'", "'agent.local_recovery'", "'agent.hwid'"):
+    for module in (
+        "'agent.enroll'", "'agent.trust'", "'agent.local_recovery'", "'agent.bundle_check'",
+        "'agent.hwid'", "'anyio._backends._asyncio'", "'httpcore._backends.anyio'",
+        "'uvicorn.loops.asyncio'", "'uvicorn.protocols.http.h11_impl'",
+    ):
         assert module in spec
+
+
+def test_bundle_self_check_succeeds_without_optional_sniffio_wmi_or_trio(monkeypatch):
+    from agent import bundle_check
+    import dns.asyncbackend
+
+    for optional in ('sniffio', 'wmi', 'trio', 'uvloop', 'httptools', 'aioquic', 'watchfiles', 'gunicorn'):
+        monkeypatch.setitem(sys.modules, optional, None)
+    monkeypatch.setattr(dns.asyncbackend, '_default_backend', None)
+    monkeypatch.setattr(dns.asyncbackend, '_no_sniffio', True)
+
+    report = bundle_check.run_checks(check_tk=False, bind_ephemeral=True)
+    assert report['imports']['timezone'] == 'Asia/Ho_Chi_Minh'
+    assert report['bundled_data']['category_entries'] >= 200
+    assert report['bundled_data']['psl_sample'] == 'bbc.co.uk'
+    assert report['crypto_tls'] == {'ed25519': 'ok', 'aes_gcm': 'ok', 'pinned_tls_context': 'ok'}
+    assert report['async_dns_ipc']['httpcore_async_library'] == 'asyncio'
+    assert report['async_dns_ipc']['dns_backend'] == 'asyncio'
+    assert report['async_dns_ipc']['uvicorn_http'] == 'H11Protocol'
+    assert report['async_dns_ipc']['dns_ephemeral_port'] > 0

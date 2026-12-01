@@ -16,6 +16,16 @@ def main():
     elif len(sys.argv) > 1 and sys.argv[1] in {'recover', '--recover'}:
         from agent.local_recovery import main as recover
         raise SystemExit(recover(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'self-check', '--self-check'}:
+        from agent.bundle_check import main as self_check
+        raise SystemExit(self_check(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'diagnostic', '--diagnostic'}:
+        args = sys.argv[2:]
+        if '--diagnostic' not in args:
+            args = ['--diagnostic', *args]
+        sys.argv = [sys.argv[0], *args]
+        from agent.service_cli import main as service_cli
+        service_cli()
     elif len(sys.argv) == 1:
         import servicemanager
         from agent.windows_service import OGKAgentService

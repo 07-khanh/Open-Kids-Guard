@@ -6,11 +6,14 @@ root = Path(SPECPATH).parent
 datas = [(str(root / 'agent' / 'dns_data'), 'agent/dns_data')]
 binaries = []
 hiddenimports = ['agent.windows_service', 'agent.child_tray', 'agent.enroll',
-                 'agent.trust', 'agent.local_recovery', 'agent.hwid', 'win32timezone',
+                 'agent.trust', 'agent.local_recovery', 'agent.bundle_check',
+                 'agent.hwid', 'anyio._backends._asyncio', 'httpcore._backends.anyio',
+                 'win32timezone',
                  'servicemanager', 'win32service', 'win32serviceutil', 'win32ts',
                  'win32profile', 'win32process', 'win32security', 'win32crypt',
                  'win32gui', 'win32api', 'win32con', 'ntsecuritycon', 'uvicorn.logging',
-                 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto',
+                 'uvicorn.loops.auto', 'uvicorn.loops.asyncio',
+                 'uvicorn.protocols.http.auto', 'uvicorn.protocols.http.h11_impl',
                  'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on']
 for package in ('dns', 'publicsuffix2', 'tzdata', 'websockets', 'cryptography'):
     package_data, package_bins, package_hidden = collect_all(package)
