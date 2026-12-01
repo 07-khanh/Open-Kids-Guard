@@ -218,3 +218,35 @@ same category used locally without persisting the browsing hostname. Parent
 and child share the [v1 dashboards and reporting contract](../docs/v1-dashboards-and-reports.md).
 The earlier component-only integration note is historical; Windows browser and
 network acceptance remains pending as listed above.
+
+## DNS-only limitations, notice behavior, and fresh-browser testing
+
+This system performs **DNS-only** domain/category filtering with zero TLS
+interception and zero browser page inspection (confirmed decisions 30 and 33).
+Two consequences must be understood and verified honestly during browser testing:
+
+1. **Pre-navigation / omnibox prefetch lookups:** Chrome and Edge issue
+   speculative DNS prefetch/preconnect queries while a user types in the address
+   bar or hovers links. A DNS proxy cannot distinguish speculative prefetch from
+   explicit user navigation, so [BlockNoticeManager](./notice_manager.py) uses
+   accurate wording ("A connection to this domain was blocked" / "Kết nối tới
+   tên miền ... đã bị chặn"), keeps at most one non-modal explanation window
+   open at a time without stealing focus on updates, deduplicates repeated
+   `(subject, reason, author, policy_id)` events, suppresses identical dismissed
+   block notices for 60 seconds, and retains a bounded recent-block history.
+2. **First-load cached display vs. fresh network request:** `Clear-DnsClientCache`
+   clears Windows' OS resolver cache (`Dnscache`), **not** an already-running
+   browser's internal host cache, HTTP/BFcache, or pooled keep-alive HTTP/2 /
+   QUIC connections. A first load after publishing a new block rule can also
+   occur during the ≤60s policy heartbeat window before the new policy version
+   is applied. To distinguish a cached display from a genuine enforcement bypass:
+   - Confirm the target `policy_version` is already active on the agent (via
+     `/parent/` or extension status) **before** testing navigation.
+   - In Edge/Chrome, clear internal DNS and sockets (`edge://net-internals/#dns`
+     → **Clear host cache**, `edge://net-internals/#sockets` → **Flush socket
+     pools**), then open a fresh InPrivate/Incognito window with DevTools
+     Network tab (**Disable cache** checked) and navigate to the test domain.
+   - A fresh network request must fail DNS resolution (`ERR_NAME_NOT_RESOLVED` /
+     `REFUSED`) with no remote IP connection; if DevTools shows `(disk cache)`
+     or `(memory cache)` / `(bfcache)` without a new DNS lookup, the browser
+     served local cache rather than bypassing DNS enforcement.

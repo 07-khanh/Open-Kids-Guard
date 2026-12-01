@@ -93,11 +93,15 @@ class ChildTray:
             tk.Button(self.root, text=label, command=lambda kind=kind, label=label: self.report(kind, label)).pack(pady=5)
         self.icon = None if diagnostic else Win32Icon(lambda: (self.root.deiconify(), self.root.lift()))
         self.root.protocol('WM_DELETE_WINDOW', self.root.destroy if diagnostic else self.root.withdraw)
+        from agent.notice_manager import BlockNoticeManager
+        self.notices = BlockNoticeManager(tk, self.root)
         self.incoming, self.outgoing = queue.Queue(), queue.Queue()
+        self.outgoing_ready = threading.Event()
         self.stopped = threading.Event()
         self.sample_lock = threading.Lock()
         self.sample = None
         self.sample_at = 0
+        self._last_visible = False
         self.received_messages = set()
         self.reports = {'events': [], 'audit': [], 'requests': []}
         self.timezone = 'Asia/Ho_Chi_Minh'
@@ -106,6 +110,11 @@ class ChildTray:
             self.desktop = WindowsSession()
         else:
             self.desktop = None
+
+    def _enqueue_outgoing(self, method, path, body):
+        self.outgoing.put((method, path, body))
+        if ready := getattr(self, 'outgoing_ready', None):
+            ready.set()
 
     def appeal(self, blocked):
         from tkinter import simpledialog, messagebox
@@ -122,7 +131,7 @@ class ChildTray:
         except ValueError:
             messagebox.showerror('Tên miền chưa đúng', 'Chỉ nhập tên miền, ví dụ school.example.', parent=self.root)
             return
-        self.outgoing.put(('POST', '/v1/tray/appeals', body))
+        self._enqueue_outgoing('POST', '/v1/tray/appeals', body)
 
     def report(self, kind, title):
         window = self.tk.Toplevel(self.root)
@@ -148,17 +157,14 @@ class ChildTray:
         headers = {'Authorization': 'Bearer ' + self.session.token.get_secret_value(),
             'X-MMT-Session-ID': str(self.session.session_id),
             'X-MMT-Windows-Session-ID': str(self.session.windows_session_id)}
-        last_report = 0
+        last_heartbeat = 0.0
+        last_report = 0.0
         unavailable_since = None
+        ready = getattr(self, 'outgoing_ready', None)
         with httpx.Client(base_url='http://127.0.0.1:8765', headers=headers, timeout=1, trust_env=False) as client:
             while not self.stopped.is_set():
                 try:
-                    with self.sample_lock:
-                        sample = self.sample if time.monotonic() - self.sample_at <= 2 else None
-                    if sample:
-                        response = client.post('/v1/tray/heartbeat', json=sample)
-                        response.raise_for_status()
-                        unavailable_since = None
+                    # Drain display receipts and appeals first for low notice latency.
                     while not self.outgoing.empty():
                         method, path, body = self.outgoing.get_nowait()
                         try:
@@ -169,13 +175,22 @@ class ChildTray:
                             raise
                         if path.endswith('/appeals'):
                             self.incoming.put(('appeal_queued', None))
-                    response = client.get('/v1/tray/remaining-time')
-                    if response.is_success:
-                        self.incoming.put(('remaining', response.json()))
+                    now = time.monotonic()
+                    if last_heartbeat == 0.0 or now - last_heartbeat >= 0.25:
+                        with self.sample_lock:
+                            sample = self.sample if now - self.sample_at <= 2 else None
+                        if sample:
+                            response = client.post('/v1/tray/heartbeat', json=sample)
+                            response.raise_for_status()
+                            unavailable_since = None
+                        response = client.get('/v1/tray/remaining-time')
+                        if response.is_success:
+                            self.incoming.put(('remaining', response.json()))
+                        last_heartbeat = now
                     response = client.get('/v1/tray/operations')
                     if response.status_code == 200:
                         self.incoming.put(('message', response.json()))
-                    if time.monotonic() - last_report > 15:
+                    if now - last_report > 15:
                         response = client.get('/v1/tray/context')
                         response.raise_for_status()
                         self.incoming.put(('context', response.json()))
@@ -183,7 +198,7 @@ class ChildTray:
                             response = client.get('/v1/tray/transparency/' + kind)
                             response.raise_for_status()
                             self.incoming.put((kind, response.json()))
-                        last_report = time.monotonic()
+                        last_report = now
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code == 403:
                         # The service invalidated/stopped this session; exit immediately
@@ -201,12 +216,76 @@ class ChildTray:
                     if time.monotonic() - unavailable_since >= 15:
                         self.incoming.put(('service_stopped', None))
                         return
-                self.stopped.wait(0.25)
+                if ready is not None:
+                    ready.wait(0.05)
+                    ready.clear()
+                else:
+                    self.stopped.wait(0.05)
+
+    def _process_incoming(self, visible):
+        from tkinter import messagebox
+        while True:
+            try:
+                kind, body = self.incoming.get_nowait()
+            except queue.Empty:
+                return True
+            if kind == 'remaining':
+                self.status.set('Chính sách hết hạn — đã tạm ngưng hạn chế' if body['source'] == 'expired_fail_open'
+                    else f"Còn {body['remaining_seconds'] // 60} phút ({'đã kết nối' if body['source'] == 'online_shared' else 'ngoại tuyến'})")
+            elif kind in self.reports:
+                self.reports[kind] = body
+            elif kind == 'context':
+                self.timezone = body['timezone']
+            elif kind == 'appeal_queued':
+                messagebox.showinfo('Đã ghi nhận', 'Yêu cầu đang chờ phụ huynh. Quy tắc hiện tại vẫn áp dụng.', parent=self.root)
+            elif kind == 'offline':
+                self.status.set('Không kết nối được với dịch vụ. Đang thử lại…')
+            elif kind == 'service_stopped':
+                self.notices.dismiss()
+                self.root.destroy()
+                return False
+            elif kind == 'message' and body['message_id'] not in self.received_messages:
+                if len(self.received_messages) >= 512:
+                    self.received_messages.clear()
+                self.received_messages.add(body['message_id'])
+                current_visible = bool(self.root.winfo_viewable()) if self.diagnostic else self.icon.ensure()
+                self._last_visible = current_visible
+                if body['kind'] == 'native_lock':
+                    success = current_visible
+                    if self.desktop and current_visible:
+                        self.desktop.lock()
+                    else:
+                        success = False
+                    self._enqueue_outgoing('POST', '/v1/tray/display-receipt', {
+                        'message_id': body['message_id'],
+                        'displayed': success,
+                        'disposition': 'displayed' if success else 'failed',
+                    })
+                else:
+                    result = self.notices.handle(body, icon_visible=current_visible)
+                    self._enqueue_outgoing('POST', '/v1/tray/display-receipt', {
+                        'message_id': body['message_id'],
+                        'displayed': result.displayed,
+                        'disposition': result.disposition,
+                    })
+
+    def _drain_incoming(self):
+        try:
+            if not self._process_incoming(self._last_visible):
+                return
+        except Exception:
+            with self.sample_lock:
+                self.sample = None
+            self.stopped.set()
+            self.notices.dismiss()
+            self.root.destroy()
+            return
+        self.root.after(50, self._drain_incoming)
 
     def gui_tick(self):
-        from tkinter import messagebox
         try:
             visible = bool(self.root.winfo_viewable()) if self.diagnostic else self.icon.ensure()
+            self._last_visible = visible
             observation = self.desktop.observe() if self.desktop else None
             foreground_app = None
             if self.desktop and observation.unlocked and observation.idle_seconds < 300:
@@ -225,50 +304,15 @@ class ChildTray:
                     idle_seconds=observation.idle_seconds if observation else 300)
                 self.sample['foreground_app'] = foreground_app
                 self.sample_at = time.monotonic()
-            while True:
-                try:
-                    kind, body = self.incoming.get_nowait()
-                except queue.Empty:
-                    break
-                if kind == 'remaining':
-                    self.status.set('Chính sách hết hạn — đã tạm ngưng hạn chế' if body['source'] == 'expired_fail_open'
-                        else f"Còn {body['remaining_seconds'] // 60} phút ({'đã kết nối' if body['source'] == 'online_shared' else 'ngoại tuyến'})")
-                elif kind in self.reports:
-                    self.reports[kind] = body
-                elif kind == 'context':
-                    self.timezone = body['timezone']
-                elif kind == 'appeal_queued':
-                    messagebox.showinfo('Đã ghi nhận', 'Yêu cầu đang chờ phụ huynh. Quy tắc hiện tại vẫn áp dụng.', parent=self.root)
-                elif kind == 'offline':
-                    self.status.set('Không kết nối được với dịch vụ. Đang thử lại…')
-                elif kind == 'service_stopped':
-                    self.root.destroy()
-                    return
-                elif kind == 'message' and body['message_id'] not in self.received_messages:
-                    self.received_messages.add(body['message_id'])
-                    success = visible
-                    if body['kind'] == 'native_lock':
-                        if self.desktop and visible:
-                            self.desktop.lock()
-                        else:
-                            success = False
-                    else:
-                        popup = self.tk.Toplevel(self.root)
-                        popup.title('OGK-Agent — Giải thích')
-                        popup.attributes('-topmost', True)
-                        self.tk.Label(popup, text=f"{body['name']}\n\n{body['reason']}\n\nNgười đặt quy tắc: {body['author']}",
-                            wraplength=460, padx=24, pady=24).pack()
-                        self.tk.Button(popup, text='Đã hiểu', command=popup.destroy).pack(pady=8)
-                        popup.update_idletasks()
-                        success = success and bool(popup.winfo_viewable())
-                    self.outgoing.put(('POST', '/v1/tray/display-receipt',
-                        {'message_id': body['message_id'], 'displayed': success}))
+            if not self._process_incoming(visible):
+                return
         except Exception:
             # No forged visibility on Win32/Tk failures. A missing GUI sample
             # becomes stale and the service suspends then stops enforcement.
             with self.sample_lock:
                 self.sample = None
             self.stopped.set()
+            self.notices.dismiss()
             self.root.destroy()
             return
         self.root.after(250, self.gui_tick)
@@ -278,9 +322,12 @@ class ChildTray:
         thread.start()
         try:
             self.root.after(0, self.gui_tick)
+            self.root.after(50, self._drain_incoming)
             self.root.mainloop()
         finally:
             self.stopped.set()
+            self.outgoing_ready.set()
+            self.notices.dismiss()
             thread.join(timeout=2)
             if self.icon:
                 self.icon.close()

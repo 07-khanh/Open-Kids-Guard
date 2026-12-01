@@ -3,6 +3,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request, HTTPException, Response
@@ -23,6 +24,7 @@ class Observation(TrayHeartbeat):
 class DisplayReceipt(Contract):
     message_id: UUID
     displayed: bool
+    disposition: Literal['displayed', 'updated', 'deduplicated', 'suppressed', 'failed'] | None = None
 
 
 class CompanionBridge:
@@ -44,6 +46,9 @@ class CompanionBridge:
         self.transparency = {'events': [], 'audit': [], 'requests': []}
         self.appeal_sink = None
         self.on_pickup = lambda: None
+        self.last_notice_latency_ms = None
+        self.last_notice_disposition = None
+        self.notice_latencies_ms = deque(maxlen=50)
 
     def visible(self):
         with self.lock_guard:
@@ -100,19 +105,31 @@ class CompanionBridge:
             queue_depth = len(self.messages)
         try:
             waited = receipt.wait(timeout)
-            if not waited or result != [True]:
-                elapsed_ms = round(max(0.0, self.monotonic() - started) * 1000)
+            elapsed_ms = round(max(0.0, self.monotonic() - started) * 1000)
+            displayed = result[0] if result else None
+            disposition = result[1] if len(result) > 1 else None
+            accepted = (
+                waited and (
+                    displayed is True
+                    or (kind == 'explanation' and disposition in {'deduplicated', 'suppressed'} and self.visible())
+                )
+            )
+            if not accepted:
                 age_ms = self._last_seen_age_ms()
                 detail = (
                     f'receipt_timeout (timeout_s={timeout})'
                     if not waited
-                    else f'displayed={result[0] if result else None}'
+                    else f'displayed={displayed}' + (f', disposition={disposition}' if disposition else '')
                 )
                 raise RuntimeError(
                     f'companion did not display/execute operation: {detail} '
                     f'(kind={kind}, elapsed_ms={elapsed_ms}, queue_depth={queue_depth}, '
                     f'visible={self.visible()}, stopped={self.stopped}, last_seen_age_ms={age_ms})'
                 )
+            with self.lock_guard:
+                self.last_notice_latency_ms = elapsed_ms
+                self.last_notice_disposition = disposition or ('displayed' if displayed else 'failed')
+                self.notice_latencies_ms.append(elapsed_ms)
         finally:
             with self.lock_guard:
                 self.pending.pop(message_id, None)
@@ -128,7 +145,7 @@ class CompanionBridge:
         with self.lock_guard:
             if pending := self.pending.get(str(value.message_id)):
                 receipt, result = pending
-                result[:] = [value.displayed]
+                result[:] = [value.displayed, value.disposition]
                 receipt.set()
 
     def stop(self):

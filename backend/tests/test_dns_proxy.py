@@ -1230,3 +1230,204 @@ def test_udp_genuine_listener_error_and_exhausted_recovery_remain_fatal_with_res
     asyncio.run(check_non_connreset_is_fatal())
     asyncio.run(check_recovery_exhaustion_is_fatal())
     asyncio.run(check_recovery_rebind_failure_is_fatal())
+
+
+def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording():
+    from agent.notice_manager import BlockNoticeManager, format_notice_copy
+
+    created_windows = []
+
+    class FakeVar:
+        def __init__(self, value=""):
+            self.value = value
+        def set(self, value):
+            self.value = value
+        def get(self):
+            return self.value
+
+    class FakeWidget:
+        def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
+        def pack(self, **kwargs):
+            return self
+
+    class FakeToplevel:
+        def __init__(self, root):
+            self.root = root
+            self.exists = True
+            self.viewable = True
+            self.updated_count = 0
+            self.focus_calls = 0
+            self.lift_calls = 0
+            self.protocols = {}
+            self.attrs = {}
+            created_windows.append(self)
+        def title(self, value):
+            self._title = value
+        def attributes(self, key, value):
+            self.attrs[key] = value
+        def protocol(self, name, callback):
+            self.protocols[name] = callback
+        def update_idletasks(self):
+            self.updated_count += 1
+        def winfo_exists(self):
+            return self.exists
+        def winfo_viewable(self):
+            return self.exists and self.viewable
+        def focus_force(self):
+            self.focus_calls += 1
+        def lift(self):
+            self.lift_calls += 1
+        def destroy(self):
+            self.exists = False
+
+    class FakeTk:
+        Toplevel = FakeToplevel
+        StringVar = FakeVar
+        Label = FakeWidget
+        Button = FakeWidget
+
+    clock = [100.0]
+    mgr = BlockNoticeManager(FakeTk, object(), monotonic=lambda: clock[0], dismiss_cooldown_seconds=60.0, history_limit=50)
+
+    def make_msg(subject, reason="Bị chặn theo nhóm tuổi/quy tắc", author="Phụ huynh", policy_id="pol-1", target_type="domain"):
+        return {
+            "message_id": str(uuid4()),
+            "kind": "explanation",
+            "name": subject,
+            "reason": reason,
+            "author": author,
+            "explanation": {"subject": subject, "target_type": target_type, "policy_id": policy_id},
+        }
+
+    # Verify DNS-accurate wording (never claims user navigation).
+    headline, detail = format_notice_copy(make_msg("example.com"))
+    assert "Kết nối tới tên miền example.com đã bị chặn" == headline
+    assert "You visited" not in headline and "You visited" not in detail
+    assert "đã truy cập" not in headline.lower() and "đã truy cập" not in detail.lower()
+    assert "trình duyệt tự tìm trước" in detail
+
+    # 1. First blocked domain creates one non-modal window and acknowledges displayed=True.
+    r1 = mgr.handle(make_msg("example.com"), icon_visible=True)
+    assert (r1.displayed, r1.disposition, r1.window_created) == (True, "displayed", True)
+    assert len(created_windows) == 1
+    win = created_windows[0]
+    assert win.updated_count == 1
+
+    # 2. Repeated identical event while window is open reuses window, does not steal focus,
+    # and reports disposition='deduplicated' (not pretending another window opened).
+    r2 = mgr.handle(make_msg("example.com"), icon_visible=True)
+    assert (r2.displayed, r2.disposition, r2.window_created, r2.window_updated) == (False, "deduplicated", False, True)
+    assert len(created_windows) == 1
+    assert win.focus_calls == 0 and win.lift_calls == 0
+    assert "(×2)" in mgr._headline_var.get()
+
+    # 3. Distinct blocked domain while window is open updates the SAME single window in place.
+    r3 = mgr.handle(make_msg("social.example"), icon_visible=True)
+    assert (r3.displayed, r3.disposition, r3.window_created, r3.window_updated) == (True, "updated", False, True)
+    assert len(created_windows) == 1
+    assert "social.example" in mgr._headline_var.get()
+    assert "example.com" in mgr._history_var.get()
+    assert win.focus_calls == 0 and win.lift_calls == 0
+
+    # 4. Dismissing closes the single window and suppresses identical notices for 60s.
+    mgr.dismiss()
+    assert not win.exists
+    clock[0] = 130.0  # 30s after dismissal (< 60s)
+    r4 = mgr.handle(make_msg("social.example"), icon_visible=True)
+    assert (r4.displayed, r4.disposition, r4.window_created) == (False, "suppressed", False)
+    assert len(created_windows) == 1
+    assert mgr.recent_history[-1]["subject"] == "social.example"
+    assert mgr.recent_history[-1]["count"] == 2
+
+    # 5. Different domain or changed policy_id during cooldown still opens cleanly.
+    r5 = mgr.handle(make_msg("social.example", policy_id="pol-2"), icon_visible=True)
+    assert (r5.displayed, r5.disposition, r5.window_created) == (True, "displayed", True)
+    assert len(created_windows) == 2
+    mgr.dismiss()
+
+    # 6. After 60s elapses, the original dismissed notice opens cleanly again.
+    clock[0] = 160.1
+    r6 = mgr.handle(make_msg("social.example", policy_id="pol-1"), icon_visible=True)
+    assert (r6.displayed, r6.disposition, r6.window_created) == (True, "displayed", True)
+    assert len(created_windows) == 3
+
+    # 7. Visibility failure or non-viewable window honestly returns displayed=False, disposition='failed'.
+    created_windows[-1].viewable = False
+    r_fail = mgr.handle(make_msg("other.example"), icon_visible=True)
+    assert (r_fail.displayed, r_fail.disposition) == (False, "failed")
+    r_hidden = mgr.handle(make_msg("other2.example"), icon_visible=False)
+    assert (r_hidden.displayed, r_hidden.disposition) == (False, "failed")
+    mgr.dismiss()
+
+    # 8. System notices (mmt-agent.exe) are never suppressed by dismissal cooldown,
+    # and recent_history stays bounded under a burst of 120 distinct domains.
+    sys_msg = {"message_id": str(uuid4()), "kind": "explanation", "name": "mmt-agent.exe",
+               "reason": "Còn 1 phút", "author": "OGK-Agent"}
+    assert mgr.handle(sys_msg, icon_visible=True).disposition == "displayed"
+    mgr.dismiss()
+    assert mgr.handle(sys_msg, icon_visible=True).disposition == "displayed"
+    for i in range(120):
+        mgr.handle(make_msg(f"burst-{i}.example"), icon_visible=True)
+    assert len(mgr.recent_history) == 50
+    assert len(created_windows) == 5  # single window reused across the entire 120-domain burst
+
+
+def test_companion_bridge_explicit_receipt_dispositions_latency_and_native_lock_strictness():
+    import threading
+    from agent.loopback import CompanionBridge, DisplayReceipt, Observation
+    from agent.service_platform import issue_session
+
+    now = [50.0]
+    session = issue_session(1, "S-1-5-21-1")
+    bridge = CompanionBridge(session, monotonic=lambda: now[0])
+    bridge.heartbeat(Observation(session_id=session.session_id, ts=NOW, icon_visible=True, unlocked=True, idle_seconds=0))
+
+    def send_with_receipt(kind, displayed, disposition):
+        def responder():
+            while not bridge.messages:
+                threading.Event().wait(0.005)
+            msg = bridge.messages[0]
+            now[0] += 0.04
+            bridge.acknowledge(DisplayReceipt(message_id=msg["message_id"], displayed=displayed, disposition=disposition))
+        t = threading.Thread(target=responder, daemon=True)
+        t.start()
+        try:
+            bridge.send(kind, name="example.com", reason="blocked", timeout=1)
+        finally:
+            t.join(timeout=2)
+
+    # Deduplicated and suppressed dispositions succeed for explanations while companion is visible,
+    # and record measured notice latency + disposition.
+    send_with_receipt("explanation", False, "deduplicated")
+    assert bridge.last_notice_disposition == "deduplicated"
+    assert bridge.last_notice_latency_ms == 40
+    send_with_receipt("explanation", False, "suppressed")
+    assert bridge.last_notice_disposition == "suppressed"
+    assert len(bridge.notice_latencies_ms) == 2
+
+    # Explicit 'failed' disposition still fails loudly.
+    with pytest.raises(RuntimeError, match="displayed=False, disposition=failed"):
+        send_with_receipt("explanation", False, "failed")
+
+    # native_lock MUST never accept suppressed/deduplicated (displayed=False always fails).
+    with pytest.raises(RuntimeError, match="displayed=False, disposition=suppressed"):
+        send_with_receipt("native_lock", False, "suppressed")
+
+
+def test_dns_proxy_coalescing_respects_policy_id_changes():
+    elapsed = [100.0]
+
+    async def check():
+        proxy = make_proxy(monotonic=lambda: elapsed[0], notice_cooldown_seconds=5.0)
+        target = CORPUS["games"][0]
+        assert (await proxy.resolve(query(target, "A"))).rcode() == dns.rcode.REFUSED
+        assert (await proxy.resolve(query(target, "AAAA"))).rcode() == dns.rcode.REFUSED
+        assert len(proxy.tray.notices) == 1
+
+        # Policy changes (new policy_id) for the same domain within cooldown -> new notice sent.
+        proxy.filter = DomainFilter(policy(), school_portals=["school.example"], used_seconds=lambda *_: 0)
+        assert (await proxy.resolve(query(target, "A"))).rcode() == dns.rcode.REFUSED
+        assert len(proxy.tray.notices) == 2
+
+    asyncio.run(check())

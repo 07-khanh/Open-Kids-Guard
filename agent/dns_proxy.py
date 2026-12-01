@@ -171,7 +171,8 @@ class DNSProxy:
 
     async def _notify_block(self, subject, decision):
         """Coalesce repeated/concurrent companion explanations for the same block."""
-        key = (subject, decision.reason, decision.author)
+        policy_id = str(getattr(self.filter.policy, "policy_id", ""))
+        key = (subject, decision.reason, decision.author, policy_id)
         now = self.monotonic()
         if self.notice_cooldown_seconds > 0:
             for existing_key, shown_at in tuple(self._recent_notices.items()):

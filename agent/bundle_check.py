@@ -37,6 +37,7 @@ CORE_MODULES = (
     'agent.service_cli',
     'agent.service_runtime',
     'agent.child_tray',
+    'agent.notice_manager',
     'agent.enroll',
     'agent.trust',
     'agent.local_recovery',

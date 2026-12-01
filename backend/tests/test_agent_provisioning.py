@@ -390,8 +390,9 @@ def test_frozen_bundle_entry_exposes_enroll_and_spec_includes_hidden_imports(mon
     spec = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
     for module in (
         "'agent.enroll'", "'agent.trust'", "'agent.local_recovery'", "'agent.bundle_check'",
-        "'agent.startup_diagnostics'", "'agent.hwid'", "'anyio._backends._asyncio'",
-        "'httpcore._backends.anyio'", "'uvicorn.loops.asyncio'", "'uvicorn.protocols.http.h11_impl'",
+        "'agent.startup_diagnostics'", "'agent.notice_manager'", "'agent.hwid'",
+        "'anyio._backends._asyncio'", "'httpcore._backends.anyio'",
+        "'uvicorn.loops.asyncio'", "'uvicorn.protocols.http.h11_impl'",
     ):
         assert module in spec
 
