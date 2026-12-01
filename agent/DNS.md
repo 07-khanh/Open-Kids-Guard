@@ -250,3 +250,23 @@ Two consequences must be understood and verified honestly during browser testing
      `REFUSED`) with no remote IP connection; if DevTools shows `(disk cache)`
      or `(memory cache)` / `(bfcache)` without a new DNS lookup, the browser
      served local cache rather than bypassing DNS enforcement.
+
+### Confirmed observation and boundary (2026-12-01)
+
+- **Fresh-lookup DNS enforcement (working for tested lookups):** On Edge clean-state
+  requests (cleared caches / InPrivate with **Disable cache**), blocked `example.com`
+  lookups are refused by the agent's DNS proxy.
+- **Cached-page blocking (unresolved at the DNS layer; complementary extension
+  implemented, live browser acceptance pending):** Normal Edge still displays
+  previously cached `example.com` from `(disk cache)` with `0 B` transferred because
+  no DNS lookup occurs. Complementary MV3 navigation blocking alongside the independent
+  DNS agent is documented in
+  [docs/extension-navigation-blocking.md](../docs/extension-navigation-blocking.md)
+  (without TLS interception or page-content inspection); live Edge/Chrome verification
+  remains pending execution.
+- **Independent DNS agent & extension-unavailable fallback:** The Windows `LocalSystem`
+  agent remains the independent, authoritative DNS enforcer. When the browser extension
+  is unavailable (disabled, uninstalled, not permitted in InPrivate/Incognito, or not
+  connected), fresh DNS lookups and uncached reloads remain blocked by the agent, while
+  already-cached pages in browser disk/memory cache or BFCache may remain viewable until
+  evicted or reloaded over the network.

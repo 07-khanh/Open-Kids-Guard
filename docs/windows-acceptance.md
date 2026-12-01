@@ -204,6 +204,17 @@ separate unrestricted emergency device available. No public relay or telemetry.
   domains. Keep six categories and ≥200 curated entries. Preserve the documented
   instructor question about the appendix's 60 suggested entries; do not silently
   substitute acceptance criteria. Appeals must not instantly bypass a block.
+- [ ] **Cached-page navigation blocking (implemented in `browser-extension/`;
+  live Windows Edge/Chrome acceptance pending — see
+  [extension-navigation-blocking.md](./extension-navigation-blocking.md)):**
+  Verify blocking of previously cached pages in Chrome/Edge across disk cache,
+  memory cache, Back/Forward (BFCache) navigation, already-open active and
+  background tabs, and live policy updates (block and unblock), while preserving
+  immutable NT6 emergency/school exemptions and parity with the agent's
+  `DomainFilter` decisions. Verify explicit `connected`/`offline_cached`/
+  `expired`/`disconnected` status (including reconnect guidance after full
+  browser restart), no duplicate companion + extension notices when active, and
+  independent agent DNS enforcement when the extension is disabled or removed.
 
 ## Lifecycle, uninstall and recovery (milestone 14)
 
@@ -269,6 +280,13 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
   decreases, parent dashboard shows recent contact, and the `+15 minutes`
   command applied and increased remaining time. `bootstrap.json` was removed
   while `agent.sqlite3`, `cache.key`, and `service.json` remained intact.
+- **DNS fresh-lookup vs. cached-page observation (2026-12-01):** Clean-state
+  Edge requests for blocked `example.com` are blocked by the agent DNS proxy
+  (**DNS enforcement working for tested fresh lookups**). Normal Edge still
+  displays previously visited `example.com` from `(disk cache)` with `0 B`
+  transferred without making a DNS query (**cached-page blocking unresolved**,
+  planned via browser-extension navigation blocking alongside the independent
+  DNS agent).
 - These compatibility notes are recorded separately; **all** native Windows
   10/11 x64 checklist items above and the guided installation/onboarding
   deliverable remain **pending**.

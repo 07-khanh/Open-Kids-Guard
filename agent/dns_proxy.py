@@ -124,7 +124,8 @@ class DNSProxy:
     def __init__(self, domain_filter, *, upstream, activity_sink, tray, trusted_now,
                  fault_sink, settings=None, port=53, timeout=5, cache_size=2048,
                  monotonic=time.monotonic, max_inflight=100, restrictions_active=lambda: True,
-                 visibility_recovery_seconds=0, notice_cooldown_seconds=5.0):
+                 visibility_recovery_seconds=0, notice_cooldown_seconds=5.0,
+                 extension_notice_active=lambda: False):
         self.filter, self.upstream = domain_filter, upstream
         self.activity_sink, self.tray = activity_sink, tray
         self.trusted_now, self.fault_sink = trusted_now, fault_sink
@@ -148,6 +149,7 @@ class DNSProxy:
         self.restrictions_active = restrictions_active
         self.visibility_recovery_seconds = visibility_recovery_seconds
         self.notice_cooldown_seconds = notice_cooldown_seconds
+        self.extension_notice_active = extension_notice_active
         self._recent_notices = {}
         self._notice_inflight = {}
 
@@ -171,6 +173,13 @@ class DNSProxy:
 
     async def _notify_block(self, subject, decision):
         """Coalesce repeated/concurrent companion explanations for the same block."""
+        if self.extension_notice_active():
+            # Active extension handles in-tab block UI for the foreground browser at
+            # this policy_version; preserve visibility verification without duplicating
+            # a floating companion popup.
+            if not await asyncio.to_thread(self.tray.visible):
+                raise RuntimeError("visible companion required while extension handles browser notice")
+            return
         policy_id = str(getattr(self.filter.policy, "policy_id", ""))
         key = (subject, decision.reason, decision.author, policy_id)
         now = self.monotonic()

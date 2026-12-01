@@ -1431,3 +1431,33 @@ def test_dns_proxy_coalescing_respects_policy_id_changes():
         assert len(proxy.tray.notices) == 2
 
     asyncio.run(check())
+
+
+def test_dns_proxy_suppresses_duplicate_companion_notice_when_extension_handles_browser():
+    active = [True]
+
+    async def check():
+        proxy = make_proxy(extension_notice_active=lambda: active[0])
+        target = CORPUS["games"][0]
+
+        # 1. Extension active for foreground browser at matching policy_version:
+        #    DNS still refuses and records F3 blocked_domain, without duplicating a companion popup.
+        reply = await proxy.resolve(query(target, "A"))
+        assert reply.rcode() == dns.rcode.REFUSED
+        assert sum(1 for e in proxy.events if e.type == "blocked_domain") == 1
+        assert len(proxy.tray.notices) == 0
+
+        # 2. Companion visibility safeguard is still enforced when extension suppresses duplicates.
+        proxy.tray.alive = False
+        with pytest.raises(RuntimeError, match="visible companion required"):
+            await proxy._notify_block(target, proxy.filter.decision(target))
+
+        # 3. Extension unavailable/disabled -> companion popup resumes immediately.
+        proxy.tray.alive = True
+        active[0] = False
+        reply2 = await proxy.resolve(query(target, "A"))
+        assert reply2.rcode() == dns.rcode.REFUSED
+        assert sum(1 for e in proxy.events if e.type == "blocked_domain") == 2
+        assert len(proxy.tray.notices) == 1
+
+    asyncio.run(check())

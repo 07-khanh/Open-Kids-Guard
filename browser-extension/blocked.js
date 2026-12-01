@@ -10,8 +10,9 @@ const params = new URLSearchParams(location.search);
 const kind = Object.hasOwn(reasons, params.get("kind")) ? params.get("kind") : "blocked";
 const hostValue = params.get("host")?.toLowerCase().replace(/\.$/, "") || "";
 const host = /^[a-z0-9.-]{1,253}$/.test(hostValue) ? hostValue : "";
+const versionParam = params.get("v");
 const [heading, explanation, action] = reasons[kind];
-document.title = "MMT · " + heading;
+document.title = "OGK-Agent · " + heading;
 document.getElementById("heading").textContent = heading;
 document.getElementById("explanation").textContent = explanation;
 if (host) {
@@ -21,14 +22,37 @@ if (host) {
 }
 
 let dashboard;
+let isV1 = false;
 document.getElementById("back").addEventListener("click", () => {
+    if (isV1) {
+        location.replace(dashboard || "about:blank");
+        return;
+    }
     if (history.length > 1) history.back();
     else location.replace(dashboard || "about:blank");
 });
 
 chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context => {
     if (!context?.origin) return;
+    isV1 = context.protocol === "v1";
     dashboard = new URL("/child/", context.origin).href;
+    if (context.reason) {
+        document.getElementById("explanation").textContent = context.reason;
+    }
+    const meta = document.getElementById("meta");
+    if (meta && isV1) {
+        const versionText = context.policy_version ?? versionParam;
+        const parts = [];
+        if (context.author) parts.push("Người đặt quy tắc: " + context.author);
+        if (versionText) parts.push("Chính sách v" + versionText);
+        if (context.still_blocked === false) {
+            parts.push("Quy tắc mới đã cho phép tên miền này — bạn có thể mở lại.");
+        }
+        if (parts.length) {
+            meta.textContent = parts.join(" · ");
+            meta.hidden = false;
+        }
+    }
     if (context.used_seconds != null && ["expired", "daily"].includes(kind)) {
         const used = document.getElementById("used");
         const minutes = Math.floor(context.used_seconds / 60);
@@ -36,7 +60,15 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
         used.textContent = `Đã dùng ${minutes} phút${seconds ? " " + seconds + " giây" : ""}.`;
         used.hidden = false;
     }
-    if (action && (kind === "daily" || host)) {
+    if (isV1 && host) {
+        const request = document.getElementById("request");
+        const url = new URL(dashboard);
+        url.searchParams.set("web_request", kind);
+        url.searchParams.set("host", host);
+        request.href = url.href;
+        request.textContent = action || "Mở Góc Của Con / Xin phép";
+        request.hidden = false;
+    } else if (action && (kind === "daily" || host)) {
         const request = document.getElementById("request");
         const url = new URL(dashboard);
         url.searchParams.set("web_request", kind);

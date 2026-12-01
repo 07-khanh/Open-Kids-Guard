@@ -158,7 +158,8 @@ class AgentService:
             self.dns = DNSProxy(domain_filter, upstream=self.dns_upstream,
                 activity_sink=self.activity, tray=self.bridge, trusted_now=self.clock.now,
                 fault_sink=self.fault, settings=self.settings, port=self.dns_port,
-                restrictions_active=self.active, visibility_recovery_seconds=self.recovery_seconds)
+                restrictions_active=self.active, visibility_recovery_seconds=self.recovery_seconds,
+                extension_notice_active=self.engine.extension_handles_notice)
             # TaskGroup propagates any collection, DNS or visibility failure;
             # finally waits for listener closure and resolver restoration.
             async with asyncio.TaskGroup() as group:

@@ -162,3 +162,118 @@ def test_extension_notice_reads_are_device_scoped_and_do_not_expose_activity_rep
     assert len(rows) == 1
     assert rows[0]['device_id'] == first['device_id'] and rows[0]['type'] == 'blocked_domain'
     assert rows[0]['subject'] == 'blocked.example'
+
+
+def test_extension_policy_scope_headers_budget_and_cross_language_parity(server):
+    import json
+    from pathlib import Path
+    import subprocess
+    from agent.domain_filter import DomainFilter
+    from app.services import core as service
+    from shared.contracts.policy import DomainCategory, SignedPolicyEnvelope
+    from test_server_core import policy_data
+
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    # Publish a policy with conflicting NT6 block, parent block, subdomain allow, and entertainment budget.
+    rules = [
+        {'domain': '111.vn', 'category': 'unclassified', 'action': 'block'},
+        {'domain': 'example.com', 'category': 'unclassified', 'action': 'block'},
+        {'domain': 'ok.example.com', 'category': 'education', 'action': 'allow'},
+        {'domain': 'video.example.org', 'category': 'entertainment', 'action': 'allow', 'daily_limit_seconds': 600},
+    ]
+    payload = policy_data(ids, tokens, 1)
+    payload['domain_rules'] = rules
+    put_resp = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=payload, headers=parent)
+    assert put_resp.status_code == 200, put_resp.text
+    envelope = put_resp.json()
+    policy = SignedPolicyEnvelope.model_validate(envelope).policy
+    headers, _ = extension(client, tokens)
+    client.cookies.clear()
+
+    # Unauthorized callers cannot read /api/v1/extension/policy.
+    assert client.get('/api/v1/extension/policy', headers=bearer(tokens)).status_code == 401
+    assert client.get('/api/v1/extension/policy').status_code == 401
+
+    resp = client.get('/api/v1/extension/policy', headers=headers)
+    assert resp.status_code == 200, resp.text
+    snapshot = resp.json()
+    assert snapshot['device_id'] == tokens['device_id']
+    assert snapshot['policy_version'] == 1
+    assert snapshot['expires_at'].endswith('Z')
+    assert resp.headers['x-mmt-policy-version'] == '1'
+    assert resp.headers['x-mmt-policy-hash'] == snapshot['policy_hash']
+    assert '111.vn' in snapshot['exempt_domains']
+    assert 'school.example' in snapshot['exempt_domains']
+
+    # Pulse returns 204 + policy headers and relays navigation_enforcing to agent/browser-domain headers.
+    pulse = client.post('/api/v1/extension/pulse', headers=headers, json={
+        'domain': 'news.example.org', 'browser': 'msedge.exe', 'navigation_enforcing': True, 'policy_version': 1,
+    })
+    assert pulse.status_code == 204
+    assert pulse.headers['x-mmt-policy-version'] == '1'
+    assert pulse.headers['x-mmt-policy-hash'] == snapshot['policy_hash']
+    agent_view = client.get('/api/v1/agent/browser-domain?browser=msedge.exe', headers=bearer(tokens))
+    assert agent_view.status_code == 200
+    assert agent_view.json() == {'domain': 'news.example.org'}
+    assert agent_view.headers['x-mmt-extension-enforcing'] == '1'
+    assert agent_view.headers['x-mmt-extension-policy-version'] == '1'
+
+    # Record 600s of video.example.org usage -> snapshot marks it expired and changes policy_hash.
+    events = [{
+        'idempotency_key': str(uuid4()),
+        'event': {
+            'ts': service.stamp().isoformat(),
+            'device_id': tokens['device_id'],
+            'child_id': ids['child'],
+            'type': 'domain_query',
+            'subject': 'video.example.org',
+            'duration_sec': 600,
+            'policy_id': str(policy.policy_id),
+        },
+        'attribution_category': 'entertainment',
+    }]
+    assert client.post('/api/v1/events/batch', headers=bearer(tokens), json={
+        'batch_id': str(uuid4()), 'device_id': tokens['device_id'], 'child_id': ids['child'], 'events': events,
+    }).status_code == 200
+    after_budget = client.get('/api/v1/extension/policy', headers=headers).json()
+    assert after_budget['policy_hash'] != snapshot['policy_hash']
+    video_rule = next(r for r in after_budget['domain_rules'] if r['domain'] == 'video.example.org')
+    assert video_rule['action'] == 'expired'
+
+    # Cross-language parity: Python DomainFilter vs browser-extension/policy_eval.js on the exact same corpus.
+    def used_seconds(category, domain):
+        if domain == 'video.example.org':
+            return 600.0
+        if category == DomainCategory.ENTERTAINMENT:
+            return 600.0
+        return 0.0
+
+    py_filter = DomainFilter(policy, school_portals=policy.nt6_allowlist.school_portals, used_seconds=used_seconds)
+    corpus = [
+        '111.vn', 'sub.111.vn', 'tongdai111.vn', 'school.example', 'portal.school.example',
+        'example.com', 'www.example.com', 'sub.example.com', 'ok.example.com', 'deep.ok.example.com',
+        'notexample.com', 'dns.google', 'sub.dns.google', 'video.example.org', 'sub.video.example.org',
+        'roblox.com', 'www.roblox.com', 'khanacademy.org', 'fresh-unknown.example',
+    ]
+    eval_path = Path(__file__).resolve().parents[2] / 'browser-extension' / 'policy_eval.js'
+    script = (
+        f"const mod = require({json.dumps(str(eval_path))});"
+        "const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));"
+        "const out = {};"
+        "for (const host of input.corpus) {"
+        "  const d = mod.evaluateNavigationDecision('https://' + host + '/path?q=1', input.snapshot, {nowMs: Date.parse('2026-12-01T12:00:00Z')});"
+        "  out[host] = {blocked: d.blocked, exempt: d.exempt};"
+        "}"
+        "process.stdout.write(JSON.stringify(out));"
+    )
+    proc = subprocess.run(
+        ['node', '-e', script],
+        input=json.dumps({'snapshot': after_budget, 'corpus': corpus}),
+        text=True, capture_output=True, check=True,
+    )
+    js_results = json.loads(proc.stdout)
+    for host in corpus:
+        py = py_filter.decision(host)
+        assert js_results[host] == {'blocked': py.blocked, 'exempt': py.exempt}, (host, py, js_results[host])

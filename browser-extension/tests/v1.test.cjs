@@ -3,44 +3,166 @@ const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const source = readFileSync(path.join(__dirname, '../worker.js'), 'utf8');
 
-function browser(userAgent = 'Chrome/100') {
-    const handlers = {}, storage = {}, local = {}, calls = [], rules = [];
-    let status = 200;
-    const ui = {focused: true, activity: 'active'};
-    const event = name => ({addListener: callback => {handlers[name] = callback;}});
-    const context = vm.createContext({URL, AbortSignal, console, navigator: {userAgent},
-        fetch: async (url, options) => {
-            calls.push({url, options});
-            return {ok: status === 200, status, json: async () => ({device_id: 'fixture', policy_version: 1})};
-        },
-        chrome: {
-            runtime: {getURL: file => 'chrome-extension://fixture/' + file,
-                onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup')},
-            alarms: {create: async () => {}, onAlarm: event('alarm')},
-            storage: {
-                local: {get: async () => local, set: async value => Object.assign(local, value)},
-                session: {get: async key => ({[key]: storage[key]}), set: async value => Object.assign(storage, value),
-                    remove: async key => {delete storage[key];}}
-            },
-            declarativeNetRequest: {getDynamicRules: async () => [{id: 1000}, {id: 9000}],
-                updateDynamicRules: async value => rules.push(value), updateEnabledRulesets: async value => rules.push(value)},
-            tabs: {query: async () => [{id: 1, url: 'https://news.example.org/private?q=secret'}],
-                onActivated: event('activated'), onUpdated: event('updated'), onRemoved: event('removed')},
-            windows: {getLastFocused: async () => ({id: 1, focused: ui.focused}), onFocusChanged: event('focus')},
-            idle: {queryState: async () => ui.activity, setDetectionInterval() {}, onStateChanged: event('idle')}
-        }
-    });
-    vm.runInContext(source, context);
-    return {handlers, calls, storage, local, rules, ui, status: value => {status = value;},
-        settle: () => vm.runInContext('work', context),
-        connect: (origin = 'https://lab.example', pathname = '/child/v1.html') =>
-            new Promise(resolve => handlers.message({type: 'connect', protocol: 'v1', origin, token: 'a'.repeat(43)},
-                {url: origin + pathname}, resolve))};
+const extDir = path.join(__dirname, '..');
+const policyEvalSource = readFileSync(path.join(extDir, 'policy_eval.js'), 'utf8');
+const workerSource = readFileSync(path.join(extDir, 'worker.js'), 'utf8');
+
+function samplePolicy(overrides = {}) {
+    return {
+        device_id: 'fixture',
+        policy_id: '00000000-0000-4000-8000-000000000001',
+        policy_version: 1,
+        policy_hash: 'hash-v1',
+        expires_at: '2099-01-01T00:00:00Z',
+        server_host: 'lab.example',
+        exempt_domains: ['111.vn', 'tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'school.example'],
+        doh_domains: ['dns.google'],
+        domain_rules: [
+            {domain: 'example.com', action: 'block', category: 'unclassified', reason: 'Bị chặn theo nhóm tuổi/quy tắc', author: 'Phụ huynh'},
+            {domain: 'ok.example.com', action: 'allow', category: 'education', reason: 'Được phép', author: 'Phụ huynh'},
+            {domain: '111.vn', action: 'block', category: 'unclassified', reason: 'Bị chặn theo nhóm tuổi/quy tắc', author: 'Phụ huynh'},
+        ],
+        category_entries: [
+            {domain: 'games.example', action: 'ask', category: 'games', reason: 'Cần phụ huynh cho phép', author: 'Phụ huynh'},
+        ],
+        unclassified_action: 'allow',
+        ...overrides,
+    };
 }
 
-test('v1 credentials connect only from the HTTPS child PIN page', async () => {
+function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
+    const handlers = {}, storage = {}, local = {}, calls = [], ruleUpdates = [], tabUpdates = [], badges = [];
+    let status = 200;
+    let networkError = false;
+    let currentPolicy = initialPolicy;
+    let dynamicRules = [{id: 1000}, {id: 9000}];
+    let nowMs = Date.parse('2026-12-01T12:00:00Z');
+    let openTabs = [{id: 1, url: 'https://news.example.org/private?q=secret', active: true}];
+    const ui = {focused: true, activity: 'active'};
+    const event = name => ({addListener: callback => {handlers[name] = callback;}});
+    const context = vm.createContext({
+        URL, URLSearchParams, AbortSignal, console, navigator: {userAgent},
+        Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(nowMs); }, {
+            now: () => nowMs,
+            parse: Date.parse,
+        }),
+        fetch: async (url, options) => {
+            calls.push({url, options});
+            if (networkError) throw new Error('network down');
+            const headers = new Map();
+            if (currentPolicy?.policy_version != null) headers.set('x-mmt-policy-version', String(currentPolicy.policy_version));
+            if (currentPolicy?.policy_hash) headers.set('x-mmt-policy-hash', currentPolicy.policy_hash);
+            if (url.endsWith('/api/v1/extension/policy')) {
+                return {
+                    ok: status === 200,
+                    status,
+                    headers: {get: key => headers.get(key.toLowerCase()) || null},
+                    json: async () => structuredClone(currentPolicy),
+                };
+            }
+            return {
+                ok: status === 200,
+                status,
+                headers: {get: key => headers.get(key.toLowerCase()) || null},
+                json: async () => ({device_id: 'fixture', policy_version: currentPolicy?.policy_version ?? null}),
+            };
+        },
+        chrome: {
+            runtime: {
+                getURL: file => 'chrome-extension://fixture/' + file,
+                onMessage: event('message'), onInstalled: event('installed'), onStartup: event('startup'),
+            },
+            action: {
+                setBadgeText: async v => badges.push(v),
+                setBadgeBackgroundColor: async () => {},
+                setTitle: async () => {},
+            },
+            alarms: {create: async () => {}, onAlarm: event('alarm')},
+            storage: {
+                local: {
+                    get: async keys => {
+                        if (typeof keys === 'string') return {[keys]: structuredClone(local[keys])};
+                        if (Array.isArray(keys)) {
+                            const out = {};
+                            for (const k of keys) out[k] = structuredClone(local[k]);
+                            return out;
+                        }
+                        return structuredClone(local);
+                    },
+                    set: async value => Object.assign(local, structuredClone(value)),
+                },
+                session: {
+                    get: async key => ({[key]: structuredClone(storage[key])}),
+                    set: async value => Object.assign(storage, structuredClone(value)),
+                    remove: async key => {delete storage[key];},
+                },
+            },
+            declarativeNetRequest: {
+                getDynamicRules: async () => structuredClone(dynamicRules),
+                updateDynamicRules: async value => {
+                    ruleUpdates.push(structuredClone(value));
+                    const remove = new Set(value.removeRuleIds || []);
+                    dynamicRules = dynamicRules.filter(rule => !remove.has(rule.id)).concat(structuredClone(value.addRules || []));
+                },
+                updateEnabledRulesets: async value => ruleUpdates.push(structuredClone(value)),
+            },
+            tabs: {
+                query: async filter => {
+                    if (filter?.active) return openTabs.filter(t => t.active);
+                    return openTabs.map(t => ({...t}));
+                },
+                get: async id => openTabs.find(t => t.id === id) || null,
+                update: async (id, update) => {
+                    tabUpdates.push({id, ...update});
+                    const tab = openTabs.find(t => t.id === id);
+                    if (tab && update.url) tab.url = update.url;
+                },
+                onActivated: event('activated'), onUpdated: event('updated'), onRemoved: event('removed'),
+            },
+            webNavigation: {
+                onCommitted: event('navCommitted'),
+                onHistoryStateUpdated: event('navHistory'),
+            },
+            windows: {getLastFocused: async () => ({id: 1, focused: ui.focused}), onFocusChanged: event('focus')},
+            idle: {queryState: async () => ui.activity, setDetectionInterval() {}, onStateChanged: event('idle')},
+        },
+    });
+    vm.runInContext(policyEvalSource, context);
+    vm.runInContext(workerSource, context);
+    return {
+        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui,
+        rules: () => dynamicRules,
+        setPolicy: value => {currentPolicy = value;},
+        setTabs: value => {openTabs = value;},
+        setNow: iso => {nowMs = Date.parse(iso);},
+        setNetworkError: flag => {networkError = flag;},
+        status: value => {status = value;},
+        settle: () => vm.runInContext('work', context),
+        getStatus: () => new Promise(resolve => handlers.message({type: 'get-status'}, {}, resolve)),
+        blockedPage: (kind, host) => new Promise(resolve => handlers.message(
+            {type: 'blocked-page', kind, host},
+            {url: `chrome-extension://fixture/blocked.html?kind=${kind}&host=${host}`},
+            resolve,
+        )),
+        connect: (origin = 'https://lab.example', pathname = '/child/v1.html') =>
+            new Promise(resolve => handlers.message({type: 'connect', protocol: 'v1', origin, token: 'a'.repeat(43)},
+                {url: origin + pathname}, resolve)),
+    };
+}
+
+test('manifest permissions stay minimal and scoped token never enters local storage', async () => {
+    const manifest = JSON.parse(readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
+    assert.deepEqual([...manifest.permissions].sort(), [
+        'alarms', 'declarativeNetRequest', 'idle', 'storage', 'tabs', 'webNavigation',
+    ]);
+    const app = browser();
+    assert.equal((await app.connect()).connected, true);
+    assert.equal(app.storage.tracking.token, 'a'.repeat(43));
+    assert.equal(JSON.stringify(app.local).includes('a'.repeat(43)), false);
+});
+
+test('v1 credentials connect only from the HTTPS child PIN page and install priority-tiered rules', async () => {
     const app = browser();
     assert.equal((await app.connect('http://lab.example')).connected, false);
     assert.equal((await app.connect('https://lab.example', '/parent/')).connected, false);
@@ -48,8 +170,22 @@ test('v1 credentials connect only from the HTTPS child PIN page', async () => {
     assert.equal((await app.connect()).connected, true);
     assert.equal(app.local.protocol, 'v1');
     assert.equal(app.storage.tracking.protocol, 'v1');
-    assert.deepEqual(JSON.parse(JSON.stringify(app.rules)), [
-        {removeRuleIds: [1000], addRules: []}, {disableRulesetIds: ['adult']}]);
+    assert.equal(app.local.v1Status.state, 'connected');
+    assert.equal(app.local.v1Status.cached_page_protection, true);
+    // Legacy rule 1000 removed, unrelated rule 9000 preserved, adult static ruleset disabled.
+    assert(app.rules().some(r => r.id === 9000));
+    assert(!app.rules().some(r => r.id === 1000));
+    assert(app.ruleUpdates.some(u => Array.isArray(u.disableRulesetIds) && u.disableRulesetIds.includes('adult')));
+    // NT6 emergency exemptions have priority 1000 allow (higher than conflicting 111.vn block at 502).
+    const exemptAllow = app.rules().find(r => r.action?.type === 'allow' && r.priority === 1000);
+    assert(exemptAllow.condition.requestDomains.includes('111.vn'));
+    assert(exemptAllow.condition.requestDomains.includes('school.example'));
+    assert(exemptAllow.condition.requestDomains.includes('lab.example'));
+    // Specific subdomain allow beats parent domain block.
+    const subAllow = app.rules().find(r => r.action?.type === 'allow' && r.condition.requestDomains?.includes('ok.example.com'));
+    const parentBlock = app.rules().find(r => r.action?.type === 'redirect' && r.condition.requestDomains?.includes('example.com'));
+    assert(subAllow && parentBlock && subAllow.priority > parentBlock.priority);
+    assert.equal(parentBlock.action.redirect.regexSubstitution, 'chrome-extension://fixture/blocked.html?kind=blocked&host=\\1&v=1');
 });
 
 test('the primary child HTML routes support v1 handoff without accepting other pages', async () => {
@@ -63,40 +199,122 @@ test('the primary child HTML routes support v1 handoff without accepting other p
     }
 });
 
-test('v1 Edge observations clear on blur and lock without submitting time', async () => {
+test('v1 Edge observations clear on blur and lock and signal active navigation enforcement', async () => {
     const app = browser('Chrome/100 Edg/100');
     await app.connect();
     app.handlers.alarm({name: 'mmt-web-usage'});
     await app.settle();
-    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {domain: 'news.example.org', browser: 'msedge.exe'});
+    const pulseCall = app.calls.find(c => c.url.endsWith('/api/v1/extension/pulse'));
+    assert.deepEqual(JSON.parse(pulseCall.options.body), {
+        domain: 'news.example.org', browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    });
     app.ui.focused = false;
     app.handlers.focus();
     await app.settle();
-    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {domain: null, browser: 'msedge.exe'});
+    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {
+        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    });
     app.ui.focused = true;
     app.ui.activity = 'locked';
     app.handlers.idle();
     await app.settle();
-    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {domain: null, browser: 'msedge.exe'});
+    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {
+        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    });
 });
 
-test('v1 pulses contain only a domain, omit cookies, and cannot invoke legacy collection', async () => {
-    const app = browser();
+test('v1 blocks BFCache back/forward, existing open tabs, and live policy updates while preserving exemptions', async () => {
+    const app = browser('Chrome/100', samplePolicy({domain_rules: []}));
+    app.setTabs([
+        {id: 1, url: 'https://news.example.org/', active: true},
+        {id: 2, url: 'https://example.com/cached-article?token=secret', active: false},
+        {id: 3, url: 'https://111.vn/help', active: false},
+    ]);
     await app.connect();
+    assert.equal(app.tabUpdates.length, 0);
+
+    // 1. Parent publishes v2 blocking example.com (and conflicting block on 111.vn).
+    app.setPolicy(samplePolicy({policy_version: 2, policy_hash: 'hash-v2'}));
     app.handlers.alarm({name: 'mmt-web-usage'});
     await app.settle();
-    assert.equal(app.calls.length, 2);
-    const {url, options} = app.calls[1];
-    assert.equal(url, 'https://lab.example/api/v1/extension/pulse');
-    assert.deepEqual(JSON.parse(options.body), {domain: 'news.example.org', browser: 'chrome.exe'});
-    assert.equal(options.credentials, 'omit');
-    assert.equal(options.headers.Authorization, 'Bearer ' + 'a'.repeat(43));
+
+    // Background existing tab 2 is swept and redirected without leaking URL path/query; 111.vn stays untouched.
+    assert.deepEqual(app.tabUpdates, [
+        {id: 2, url: 'chrome-extension://fixture/blocked.html?kind=blocked&host=example.com&v=2'},
+    ]);
+
+    // 2. Back/Forward BFCache restore on frameId 0 is immediately intercepted; subframe is ignored.
+    app.tabUpdates.length = 0;
+    app.handlers.navCommitted({tabId: 1, frameId: 2, url: 'https://example.com/embed', transitionType: 'auto_subframe'});
+    app.handlers.navCommitted({tabId: 3, frameId: 0, url: 'https://111.vn/emergency', transitionType: 'back_forward'});
+    app.handlers.navCommitted({tabId: 1, frameId: 0, url: 'https://example.com/from-bfcache', transitionType: 'back_forward'});
+    await app.settle();
+    assert.deepEqual(app.tabUpdates, [
+        {id: 1, url: 'chrome-extension://fixture/blocked.html?kind=blocked&host=example.com&v=2'},
+    ]);
+
+    // 3. Parent publishes v3 unblocking example.com -> DNR block removed, navigation allowed.
+    app.tabUpdates.length = 0;
+    app.setPolicy(samplePolicy({policy_version: 3, policy_hash: 'hash-v3', domain_rules: []}));
+    app.handlers.alarm({name: 'mmt-web-usage'});
+    await app.settle();
+    assert(!app.rules().some(r => r.condition?.requestDomains?.includes('example.com')));
+    const blockedCtx = await app.blockedPage('blocked', 'example.com');
+    assert.equal(blockedCtx.still_blocked, false);
+    app.handlers.navCommitted({tabId: 1, frameId: 0, url: 'https://example.com/unblocked', transitionType: 'typed'});
+    await app.settle();
+    assert.equal(app.tabUpdates.length, 0);
+});
+
+test('full browser restart, policy expiry, 401 revocation, and offline outage report honest status', async () => {
+    const app = browser();
+    await app.connect();
+    assert.equal((await app.getStatus()).state, 'connected');
+
+    // Network outage during active session -> offline_cached while policy valid, honest status.
+    app.setNetworkError(true);
+    app.handlers.alarm({name: 'mmt-web-usage'});
+    await app.settle();
+    const offlineState = await app.getStatus();
+    assert.equal(offlineState.state, 'offline_cached');
+    assert.equal(offlineState.reason, 'network_outage');
+    assert.equal(offlineState.cached_page_protection, true);
+    assert(app.rules().some(r => r.condition?.requestDomains?.includes('example.com')));
+
+    // Policy expires while offline -> fail-open, DNR rules cleared, status expired.
+    app.setNow('2099-01-02T00:00:00Z');
+    app.handlers.alarm({name: 'mmt-web-usage'});
+    await app.settle();
+    const expiredState = await app.getStatus();
+    assert.equal(expiredState.state, 'expired');
+    assert.equal(expiredState.cached_page_protection, false);
+    assert(!app.rules().some(r => r.id >= 10000));
+
+    // Reconnect on valid time, then simulate full browser restart (chrome.storage.session cleared).
+    app.setNetworkError(false);
+    app.setNow('2026-12-01T12:00:00Z');
+    await app.connect();
+    assert(app.rules().some(r => r.id >= 10000));
+    delete app.storage.tracking;
+    delete app.storage.installedV1Rules;
+    app.handlers.startup();
+    await app.settle();
+    const restarted = await app.getStatus();
+    assert.equal(restarted.state, 'disconnected');
+    assert.equal(restarted.reason, 'browser_restarted');
+    assert.equal(restarted.cached_page_protection, false);
+    assert.equal(restarted.last_origin, 'https://lab.example');
+    assert(!app.rules().some(r => r.id >= 10000));
+
+    // Reconnect, then simulate token revocation (401) -> session cleared, rules removed, no legacy calls.
+    await app.connect();
     app.status(401);
     app.handlers.alarm({name: 'mmt-web-usage'});
     await app.settle();
     assert.equal(app.storage.tracking, undefined);
-    app.handlers.startup();
-    await app.settle();
-    assert.equal(app.local.protocol, 'v1');
+    assert(!app.rules().some(r => r.id >= 10000));
+    const revoked = await app.getStatus();
+    assert.equal(revoked.state, 'disconnected');
+    assert.equal(revoked.reason, 'revoked_or_expired_token');
     assert(app.calls.every(call => call.url.includes('/api/v1/extension/')));
 });

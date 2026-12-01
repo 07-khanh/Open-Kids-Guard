@@ -63,24 +63,56 @@ def issue_extension(request: Request, account=Depends(auth.principal), db=Depend
 
 
 @router.post('/extension/pulse', status_code=204)
-def extension_pulse(payload: s.TimingPulse, request: Request,
+def extension_pulse(payload: s.TimingPulse, request: Request, response: Response,
                     device=Depends(auth.extension), db=Depends(auth.transaction)):
     request.state.extension_credential.last_pulse = auth.now()
-    from ..services import browser_timing
-    browser_timing.record(request.state.extension_credential, payload.domain, payload.browser, auth.now())
+    from ..services import browser_timing, extension_policy
+    browser_timing.record(
+        request.state.extension_credential, payload.domain, payload.browser, auth.now(),
+        navigation_enforcing=payload.navigation_enforcing, policy_version=payload.policy_version,
+    )
+    snapshot = extension_policy.build_extension_policy(db, device, server_host=request.url.hostname)
+    if snapshot['policy_version'] is not None:
+        response.headers['X-MMT-Policy-Version'] = str(snapshot['policy_version'])
+    response.headers['X-MMT-Policy-Hash'] = snapshot['policy_hash']
+    response.headers['Cache-Control'] = 'no-store'
 
 
 @router.get('/agent/browser-domain')
-def browser_domain(browser: Literal['chrome.exe', 'msedge.exe'] = 'chrome.exe',
+def browser_domain(response: Response, browser: Literal['chrome.exe', 'msedge.exe'] = 'chrome.exe',
                    device=Depends(auth.agent), db=Depends(auth.transaction)):
     from ..services import browser_timing
-    return {'domain': browser_timing.current(db, device.id, browser, auth.now())}
+    state = browser_timing.current_state(db, device.id, browser, auth.now())
+    if state['navigation_enforcing']:
+        response.headers['X-MMT-Extension-Enforcing'] = '1'
+        if state['policy_version'] is not None:
+            response.headers['X-MMT-Extension-Policy-Version'] = str(state['policy_version'])
+    response.headers['Cache-Control'] = 'no-store'
+    return {'domain': state['domain']}
 
 
 @router.get('/extension/status')
-def extension_status(device=Depends(auth.extension), db=Depends(auth.transaction)):
-    record = service.latest_policy(db, device.id)
-    return {'device_id': device.id, 'policy_version': record.version if record else None}
+def extension_status(request: Request, response: Response,
+                     device=Depends(auth.extension), db=Depends(auth.transaction)):
+    from ..services import extension_policy
+    snapshot = extension_policy.build_extension_policy(db, device, server_host=request.url.hostname)
+    if snapshot['policy_version'] is not None:
+        response.headers['X-MMT-Policy-Version'] = str(snapshot['policy_version'])
+    response.headers['X-MMT-Policy-Hash'] = snapshot['policy_hash']
+    response.headers['Cache-Control'] = 'no-store'
+    return {'device_id': device.id, 'policy_version': snapshot['policy_version']}
+
+
+@router.get('/extension/policy')
+def extension_policy_view(request: Request, response: Response,
+                          device=Depends(auth.extension), db=Depends(auth.transaction)):
+    from ..services import extension_policy
+    snapshot = extension_policy.build_extension_policy(db, device, server_host=request.url.hostname)
+    if snapshot['policy_version'] is not None:
+        response.headers['X-MMT-Policy-Version'] = str(snapshot['policy_version'])
+    response.headers['X-MMT-Policy-Hash'] = snapshot['policy_hash']
+    response.headers['Cache-Control'] = 'no-store'
+    return snapshot
 
 
 @router.get('/extension/notices')

@@ -4,9 +4,13 @@ This household/lab system collects usage metadata to help a parent and child
 understand computer use and apply visible, agreed rules. **Zero third-party
 telemetry. Zero content inspection.** It does not collect page text, full URLs,
 window titles, keystrokes, screenshots, messages, emails or document contents.
-The extension reads the active tab hostname for timing only. Full hostnames are
-transient for DNS/enforcement; reporting uses a bundled Public Suffix List to
-retain registrable domains. Unknown domains are allowed by default.
+The extension reads only the active/navigating top-level tab hostname for timing
+and complementary cached-page navigation blocking (`webNavigation` +
+`declarativeNetRequest`, using device-scoped policy snapshots from the trusted LAN
+server and a session-only 12-hour token; no URL paths, query strings, page DOM, or
+titles are read). Full hostnames are transient for DNS/enforcement; reporting uses
+a bundled Public Suffix List to retain registrable domains. Unknown domains are
+allowed by default.
 
 Data travels only to the parent-controlled HTTPS LAN server and authenticated
 127.0.0.1 IPC. Ordinary DNS forwarding to the configured LAN/lab resolver and

@@ -79,6 +79,8 @@ class TimingPulse(Contract):
     # No client duration, identity, timestamp, URL or page content is accepted.
     domain: Domain | None = None
     browser: Literal['chrome.exe', 'msedge.exe'] = 'chrome.exe'
+    navigation_enforcing: bool = False
+    policy_version: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
 class CollectionHealth(Contract):

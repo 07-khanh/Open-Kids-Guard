@@ -87,6 +87,7 @@ class SecureTransport:
     async def request(self, method, path, *, token=None, json=None):
         headers = {'Authorization': 'Bearer ' + token} if token else {}
         response = await self.client.request(method, path, headers=headers, json=json)
+        self.last_headers = {k.lower(): v for k, v in response.headers.items()}
         response.raise_for_status()
         return None if response.status_code == 204 else response.json()
 

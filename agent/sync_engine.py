@@ -100,6 +100,7 @@ class SyncEngine:
         self.deletion_guard = asyncio.Lock()
         self.wakeup = asyncio.Event()
         self.browser_timing = None
+        self.extension_enforcing = None
         self.commands = CommandProcessor(cache, clock, device_id=identity['device_id'],
             child_id=identity['child_id'], period_id=self.period_id, changed=on_command, visible=bridge.visible)
 
@@ -229,10 +230,29 @@ class SyncEngine:
             if executable in {'chrome.exe', 'msedge.exe'}:
                 value = await self.request('GET', 'agent/browser-domain?browser=' + executable)
                 self.browser_timing.observe(value['domain'], executable)
+                headers = {k.lower(): v for k, v in (getattr(self.transport, 'last_headers', None) or {}).items()}
+                if headers.get('x-mmt-extension-enforcing') == '1':
+                    raw_ver = headers.get('x-mmt-extension-policy-version')
+                    ver = int(raw_ver) if raw_ver and raw_ver.isdigit() else None
+                    self.extension_enforcing = {'browser': executable, 'policy_version': ver, 'at': time.monotonic()}
+                else:
+                    self.extension_enforcing = None
             else:
                 self.browser_timing.observe(None)
+                self.extension_enforcing = None
         except (httpx.HTTPError, OSError, ValueError):
             self.browser_timing.observe(None)
+            self.extension_enforcing = None
+
+    def extension_handles_notice(self):
+        state = self.extension_enforcing
+        if not state or self.policy is None:
+            return False
+        if time.monotonic() - state['at'] > 5.0:
+            return False
+        if (self.bridge.foreground_app or '').lower() != state['browser']:
+            return False
+        return state['policy_version'] == self.policy.policy_version
 
     def remaining(self):
         snapshot = self.cache.get('quota')

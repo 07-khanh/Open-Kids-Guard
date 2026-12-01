@@ -1,23 +1,253 @@
+if (typeof globalThis.MMTPolicyEval === "undefined" && typeof importScripts === "function") {
+    importScripts("policy_eval.js");
+}
+
 const ALARM = "mmt-web-usage";
 const HOST_CAPTURE = "^https?://([a-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$";
 const MAX_SAMPLE_MS = 35_000;
 let work = Promise.resolve();
 let adultRules;
 
-async function useAgentEnforcement() {
-    // Retire this extension's legacy redirects in v1. The visible SYSTEM agent
-    // owns filtering, safety exemptions and timing even without this browser.
-    const previous = await chrome.declarativeNetRequest.getDynamicRules();
-    await chrome.declarativeNetRequest.updateDynamicRules({
-        removeRuleIds: previous.filter(rule => rule.id >= 100 && rule.id < 4000 || rule.id === 10001).map(rule => rule.id),
-        addRules: []
-    });
-    await chrome.declarativeNetRequest.updateEnabledRulesets({disableRulesetIds: ['adult']});
+function policyEval() {
+    return globalThis.MMTPolicyEval || null;
 }
 
-async function startup() {
-    const mode = await chrome.storage.local.get('protocol');
-    if (mode.protocol === 'v1') return useAgentEnforcement();
+function isOwnedDynamicRuleId(id) {
+    return (id >= 100 && id < 4000) || id === 10001 || (id >= 10000 && id <= 19999);
+}
+
+async function setBadge(state) {
+    const action = chrome.action;
+    if (!action) return;
+    const config = {
+        connected: { text: "ON", color: "#15803d", title: "OGK-Agent: Đang bật bảo vệ trang đã lưu đệm" },
+        offline_cached: { text: "OFFL", color: "#b45309", title: "OGK-Agent: Ngoại tuyến — đang dùng bản sao chính sách trong phiên này" },
+        awaiting_policy: { text: "WAIT", color: "#1d4ed8", title: "OGK-Agent: Đã kết nối — đang chờ phụ huynh phát hành chính sách" },
+        expired: { text: "EXP", color: "#b45309", title: "OGK-Agent: Chính sách đã hết hạn — đã tạm ngưng chặn trang đã lưu đệm" },
+        disconnected: { text: "OFF", color: "#b45309", title: "OGK-Agent: Chưa kết nối — mở Góc Của Con để bật chặn trang đã lưu đệm" },
+    }[state] || { text: "OFF", color: "#b45309", title: "OGK-Agent" };
+    try {
+        await action.setBadgeText?.({ text: config.text });
+        await action.setBadgeBackgroundColor?.({ color: config.color });
+        await action.setTitle?.({ title: config.title });
+    } catch {
+        // Ignore badge errors in headless/test contexts.
+    }
+}
+
+async function persistV1Status(status) {
+    await chrome.storage.local.set({ protocol: "v1", v1Status: status });
+    await setBadge(status.state);
+}
+
+async function clearOwnedRulesAndLegacyRuleset() {
+    const previous = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeRuleIds = previous.filter(rule => isOwnedDynamicRuleId(rule.id)).map(rule => rule.id);
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: [] });
+    if (chrome.declarativeNetRequest.updateEnabledRulesets) {
+        await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ["adult"] });
+    }
+    await chrome.storage.session.remove("installedV1Rules");
+}
+
+async function disconnectV1(reason, lastOrigin = null) {
+    const stored = await chrome.storage.local.get("v1Status");
+    const origin = lastOrigin || stored?.v1Status?.last_origin || null;
+    await chrome.storage.session.remove("tracking");
+    await clearOwnedRulesAndLegacyRuleset();
+    await persistV1Status({
+        state: "disconnected",
+        reason,
+        device_id: null,
+        policy_version: null,
+        expires_at: null,
+        last_sync_at: null,
+        last_origin: origin,
+        cached_page_protection: false,
+    });
+}
+
+async function installV1Rules(snapshot, origin) {
+    const evaluator = policyEval();
+    if (!evaluator) return clearOwnedRulesAndLegacyRuleset();
+    const blockedBase = chrome.runtime.getURL("blocked.html");
+    const rules = evaluator.buildV1DnrRules(snapshot, blockedBase, { nowMs: Date.now(), serverOrigin: origin });
+    const desired = JSON.stringify(rules);
+    const { installedV1Rules } = await chrome.storage.session.get("installedV1Rules");
+    if (chrome.declarativeNetRequest.updateEnabledRulesets) {
+        await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ["adult"] });
+    }
+    if (desired === installedV1Rules) return;
+    const previous = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeRuleIds = previous.filter(rule => isOwnedDynamicRuleId(rule.id)).map(rule => rule.id);
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: rules });
+    await chrome.storage.session.set({ installedV1Rules: desired });
+}
+
+function activeV1Enforcement(tracking) {
+    const evaluator = policyEval();
+    if (!evaluator || !tracking?.policy || tracking.policy.policy_version == null) return false;
+    return !evaluator.isPolicyExpired(tracking.policy, Date.now());
+}
+
+async function enforceV1UrlOnTab(tabId, url, tracking) {
+    const evaluator = policyEval();
+    if (!evaluator || !tracking?.policy || !url || tabId == null) return false;
+    const blockedBase = chrome.runtime.getURL("blocked.html");
+    if (url.startsWith(blockedBase)) return false;
+    if (evaluator.isPolicyExpired(tracking.policy, Date.now())) {
+        await handleV1PolicyExpired(tracking);
+        return false;
+    }
+    const decision = evaluator.evaluateNavigationDecision(url, tracking.policy, {
+        nowMs: Date.now(),
+        serverOrigin: tracking.origin,
+    });
+    if (!decision.blocked) return false;
+    const host = evaluator.urlHostname(url);
+    if (!host) return false;
+    const targetUrl = evaluator.buildBlockedUrl(blockedBase, decision.kind, host, tracking.policy.policy_version);
+    try {
+        await chrome.tabs.update(tabId, { url: targetUrl });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function sweepAllOpenTabsV1(tracking) {
+    if (!activeV1Enforcement(tracking)) return 0;
+    let tabs = [];
+    try {
+        tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
+    } catch {
+        return 0;
+    }
+    let redirected = 0;
+    for (const tab of Array.isArray(tabs) ? tabs : []) {
+        if (tab?.id != null && tab.url && await enforceV1UrlOnTab(tab.id, tab.url, tracking)) {
+            redirected += 1;
+        }
+    }
+    return redirected;
+}
+
+async function handleV1PolicyExpired(tracking) {
+    await clearOwnedRulesAndLegacyRuleset();
+    await persistV1Status({
+        state: "expired",
+        reason: "policy_expired",
+        device_id: tracking.policy?.device_id || tracking.device_id || null,
+        policy_version: tracking.policy?.policy_version ?? null,
+        expires_at: tracking.policy?.expires_at || null,
+        last_sync_at: tracking.lastSyncAt || null,
+        last_origin: tracking.origin || null,
+        cached_page_protection: false,
+    });
+}
+
+async function syncV1Policy(tracking, { sweepTabs = true } = {}) {
+    const evaluator = policyEval();
+    try {
+        const response = await backendRequest(tracking, "/api/v1/extension/policy");
+        if (response.status === 401) {
+            await disconnectV1("revoked_or_expired_token", tracking.origin);
+            return false;
+        }
+        if (!response.ok) return false;
+        const snapshot = await response.json();
+        tracking.policy = snapshot;
+        tracking.policyHash = snapshot.policy_hash || response.headers?.get?.("x-mmt-policy-hash") || null;
+        tracking.device_id = snapshot.device_id || tracking.device_id || null;
+        tracking.lastSyncAt = Date.now();
+        tracking.offline = false;
+        await chrome.storage.session.set({ tracking });
+
+        if (snapshot.policy_version == null) {
+            await clearOwnedRulesAndLegacyRuleset();
+            await persistV1Status({
+                state: "awaiting_policy",
+                reason: "awaiting_policy",
+                device_id: tracking.device_id,
+                policy_version: null,
+                expires_at: null,
+                last_sync_at: tracking.lastSyncAt,
+                last_origin: tracking.origin,
+                cached_page_protection: false,
+            });
+            return true;
+        }
+
+        if (evaluator && evaluator.isPolicyExpired(snapshot, Date.now())) {
+            await handleV1PolicyExpired(tracking);
+            return true;
+        }
+
+        await installV1Rules(snapshot, tracking.origin);
+        await persistV1Status({
+            state: "connected",
+            reason: "active",
+            device_id: tracking.device_id,
+            policy_version: snapshot.policy_version,
+            expires_at: snapshot.expires_at || null,
+            last_sync_at: tracking.lastSyncAt,
+            last_origin: tracking.origin,
+            cached_page_protection: true,
+        });
+        if (sweepTabs) await sweepAllOpenTabsV1(tracking);
+        return true;
+    } catch {
+        tracking.offline = true;
+        await chrome.storage.session.set({ tracking });
+        if (tracking.policy && tracking.policy.policy_version != null) {
+            if (evaluator && evaluator.isPolicyExpired(tracking.policy, Date.now())) {
+                await handleV1PolicyExpired(tracking);
+            } else {
+                await persistV1Status({
+                    state: "offline_cached",
+                    reason: "network_outage",
+                    device_id: tracking.device_id || tracking.policy.device_id || null,
+                    policy_version: tracking.policy.policy_version,
+                    expires_at: tracking.policy.expires_at || null,
+                    last_sync_at: tracking.lastSyncAt || null,
+                    last_origin: tracking.origin,
+                    cached_page_protection: true,
+                });
+            }
+        }
+        return false;
+    }
+}
+
+async function useAgentEnforcement(reason = "not_connected") {
+    // When disconnected in v1 (e.g. full browser restart clearing session token),
+    // never leave stale browser rules behind or claim cached-page protection is active.
+    // The visible SYSTEM agent continues independent DNS enforcement.
+    const stored = await chrome.storage.local.get("v1Status");
+    const lastOrigin = stored?.v1Status?.last_origin || null;
+    await clearOwnedRulesAndLegacyRuleset();
+    await persistV1Status({
+        state: "disconnected",
+        reason,
+        device_id: null,
+        policy_version: null,
+        expires_at: null,
+        last_sync_at: null,
+        last_origin: lastOrigin,
+        cached_page_protection: false,
+    });
+}
+
+async function startup(source = "startup") {
+    const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
+    if (stored.protocol === "v1") {
+        const { tracking } = await chrome.storage.session.get("tracking");
+        if (tracking?.protocol === "v1") {
+            return syncV1Policy(tracking, { sweepTabs: true });
+        }
+        const hadPriorOrigin = Boolean(stored.v1Status?.last_origin);
+        return useAgentEnforcement(source === "startup" && hadPriorOrigin ? "browser_restarted" : "not_connected");
+    }
     return installPolicy({}, null);
 }
 
@@ -213,6 +443,12 @@ async function sendPendingUsage(tracking) {
     return true;
 }
 
+async function enforceV1NavigationEvent(tabId, url) {
+    const { tracking } = await chrome.storage.session.get("tracking");
+    if (tracking?.protocol !== "v1") return;
+    await enforceV1UrlOnTab(tabId, url, tracking);
+}
+
 async function track({ flush = false, refresh = false } = {}) {
     const { tracking } = await chrome.storage.session.get("tracking");
     if (!tracking) return;
@@ -220,12 +456,39 @@ async function track({ flush = false, refresh = false } = {}) {
         // Only a hostname; SYSTEM measures all duration from foreground/idle
         // observations. Never submit a URL, page content or claimed seconds.
         const page = await activePage();
-        const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ domain: page?.host || null,
-                browser: typeof navigator !== 'undefined' && navigator.userAgent.includes('Edg/') ? 'msedge.exe' : 'chrome.exe' })
-        });
-        if (response.status === 401) await chrome.storage.session.remove("tracking");
+        if (page) {
+            await enforceV1UrlOnTab(page.id, page.url, tracking);
+        }
+        const enforcing = activeV1Enforcement(tracking);
+        const pulseBody = {
+            domain: page?.host || null,
+            browser: typeof navigator !== "undefined" && navigator.userAgent.includes("Edg/") ? "msedge.exe" : "chrome.exe",
+        };
+        if (enforcing) {
+            pulseBody.navigation_enforcing = true;
+            pulseBody.policy_version = tracking.policy.policy_version;
+        }
+        try {
+            const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(pulseBody),
+            });
+            if (response.status === 401) {
+                await disconnectV1("revoked_or_expired_token", tracking.origin);
+                return;
+            }
+            if (response.ok) {
+                const headerHash = response.headers?.get?.("x-mmt-policy-hash") || null;
+                const headerVersion = response.headers?.get?.("x-mmt-policy-version") || null;
+                const versionChanged = headerVersion != null && Number(headerVersion) !== tracking.policy?.policy_version;
+                const hashChanged = headerHash != null && headerHash !== tracking.policyHash;
+                if (refresh || tracking.offline || !tracking.policy || versionChanged || hashChanged) {
+                    await syncV1Policy(tracking, { sweepTabs: true });
+                }
+            }
+        } catch {
+            await syncV1Policy(tracking, { sweepTabs: false });
+        }
         return;
     }
     const now = Date.now();
@@ -267,16 +530,28 @@ async function connect(message, sender) {
         if (page.protocol !== "https:" || page.origin !== message.origin ||
             !["/child/", "/child/index.html", "/child/v1.html"].includes(page.pathname)) return false;
         if (!/^[A-Za-z0-9_-]{43}$/.test(message.token)) return false;
-        const tracking = { origin: message.origin, token: message.token, protocol: "v1" };
+        const tracking = {
+            origin: message.origin,
+            token: message.token,
+            protocol: "v1",
+            policy: null,
+            policyHash: null,
+            device_id: null,
+            lastSyncAt: null,
+            offline: false,
+        };
         const response = await backendRequest(tracking, "/api/v1/extension/status");
         if (!response.ok) return false;
-        await useAgentEnforcement();
-        await chrome.storage.local.set({protocol: 'v1'});
+        const statusData = await response.json().catch(() => ({}));
+        tracking.device_id = statusData?.device_id || null;
+        await clearOwnedRulesAndLegacyRuleset();
+        await chrome.storage.local.set({ protocol: "v1" });
         await chrome.storage.session.set({ tracking });
         await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+        await syncV1Policy(tracking, { sweepTabs: true });
         return true;
     }
-    if ((await chrome.storage.local.get('protocol')).protocol === 'v1') return false;
+    if ((await chrome.storage.local.get("protocol")).protocol === "v1") return false;
     if (page.origin !== message.origin || !["/child/", "/child/index.html"].includes(page.pathname)) return false;
     if (!/^[0-9a-f-]{36}\.[0-9]{1,12}\.[0-9a-f]{64}$/.test(message.token)) return false;
     const { tracking: old } = await chrome.storage.session.get("tracking");
@@ -296,6 +571,41 @@ async function connect(message, sender) {
     return true;
 }
 
+async function getExtensionStatus() {
+    const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
+    const { tracking } = await chrome.storage.session.get("tracking");
+    if (tracking?.protocol === "v1") {
+        const evaluator = policyEval();
+        if (tracking.policy && tracking.policy.policy_version != null && evaluator?.isPolicyExpired(tracking.policy, Date.now())) {
+            await handleV1PolicyExpired(tracking);
+        }
+        const latest = await chrome.storage.local.get("v1Status");
+        return latest.v1Status || {
+            state: "connected",
+            reason: "active",
+            device_id: tracking.device_id || null,
+            policy_version: tracking.policy?.policy_version ?? null,
+            expires_at: tracking.policy?.expires_at || null,
+            last_sync_at: tracking.lastSyncAt || null,
+            last_origin: tracking.origin || null,
+            cached_page_protection: activeV1Enforcement(tracking),
+        };
+    }
+    if (stored.protocol === "v1" && stored.v1Status) {
+        return { ...stored.v1Status, state: "disconnected", cached_page_protection: false };
+    }
+    return {
+        state: "disconnected",
+        reason: "not_connected",
+        device_id: null,
+        policy_version: null,
+        expires_at: null,
+        last_sync_at: null,
+        last_origin: stored?.v1Status?.last_origin || null,
+        cached_page_protection: false,
+    };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.type === "pulse" && sender.tab?.active) {
         enqueue(() => track());
@@ -305,11 +615,31 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         enqueue(() => connect(message, sender)).then(connected => respond({ connected: connected === true }));
         return true;
     }
+    if (message.type === "get-status") {
+        enqueue(() => getExtensionStatus()).then(respond);
+        return true;
+    }
     if (message.type === "blocked-page" && sender.url?.startsWith(chrome.runtime.getURL("blocked.html") + "?")) {
         enqueue(async () => {
             const { tracking } = await chrome.storage.session.get("tracking");
+            const evaluator = policyEval();
+            if (tracking?.protocol === "v1") {
+                const rawHost = evaluator ? evaluator.normalizeHostname(message.host || "") : hostname("https://" + message.host);
+                const decision = evaluator && rawHost && tracking.policy
+                    ? evaluator.evaluateNavigationDecision(rawHost, tracking.policy, {
+                        nowMs: Date.now(), serverOrigin: tracking.origin,
+                    })
+                    : null;
+                return {
+                    protocol: "v1",
+                    origin: tracking.origin,
+                    policy_version: tracking.policy?.policy_version ?? null,
+                    reason: decision?.reason || null,
+                    author: decision?.author || "Phụ huynh",
+                    still_blocked: decision ? decision.blocked : true,
+                };
+            }
             const host = hostname("https://" + message.host);
-            if (tracking?.protocol === "v1") return { origin: tracking.origin };
             if (tracking && message.kind === "adult" && host) await reportBlockedAdultHost(tracking, host);
             if (!tracking) return null;
             return {
@@ -322,10 +652,21 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
 });
 
-chrome.runtime.onInstalled.addListener(() => enqueue(startup));
-chrome.runtime.onStartup.addListener(() => enqueue(startup));
-chrome.tabs.onActivated.addListener(() => enqueue(() => track({ flush: true })));
-chrome.tabs.onUpdated.addListener((_tab, changes) => {
+chrome.runtime.onInstalled.addListener(() => enqueue(() => startup("installed")));
+chrome.runtime.onStartup.addListener(() => enqueue(() => startup("startup")));
+chrome.tabs.onActivated.addListener(activeInfo => enqueue(async () => {
+    const { tracking } = await chrome.storage.session.get("tracking");
+    if (tracking?.protocol === "v1" && activeInfo?.tabId != null && chrome.tabs.get) {
+        const tab = await chrome.tabs.get(activeInfo.tabId).catch(() => null);
+        if (tab?.url) await enforceV1UrlOnTab(tab.id, tab.url, tracking);
+    }
+    await track({ flush: true });
+}));
+chrome.tabs.onUpdated.addListener((tabId, changes, tab) => {
+    const candidateUrl = changes.url || (changes.status === "loading" || changes.status === "complete" ? tab?.url : null);
+    if (candidateUrl) {
+        enqueue(() => enforceV1NavigationEvent(tabId, candidateUrl));
+    }
     if (changes.url || changes.audible !== undefined) enqueue(() => track({ flush: true }));
 });
 chrome.tabs.onRemoved.addListener(() => enqueue(() => track({ flush: true })));
@@ -335,3 +676,18 @@ chrome.idle.setDetectionInterval(60);
 chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === ALARM) enqueue(() => track({ flush: true, refresh: true }));
 });
+
+if (chrome.webNavigation?.onCommitted) {
+    chrome.webNavigation.onCommitted.addListener(details => {
+        if (details && details.frameId === 0 && details.tabId != null && details.url) {
+            enqueue(() => enforceV1NavigationEvent(details.tabId, details.url));
+        }
+    });
+}
+if (chrome.webNavigation?.onHistoryStateUpdated) {
+    chrome.webNavigation.onHistoryStateUpdated.addListener(details => {
+        if (details && details.frameId === 0 && details.tabId != null && details.url) {
+            enqueue(() => enforceV1NavigationEvent(details.tabId, details.url));
+        }
+    });
+}

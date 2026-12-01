@@ -1,3 +1,28 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>MMT status</title>
-<body><h1>Device status</h1><p id="status">Checking…</p><pre id="notices"></pre>
-<script src="notices.js"></script></body></html>
+<!doctype html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8">
+    <title>OGK-Agent · Trạng thái bảo vệ trình duyệt</title>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; width: 340px; margin: 0; padding: 14px; color: #111827; background: #ffffff; }
+        h1 { font-size: 15px; margin: 0 0 8px; }
+        .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+        .connected { background: #dcfce7; color: #166534; }
+        .offline_cached, .expired, .disconnected { background: #fef3c7; color: #92400e; }
+        .awaiting_policy { background: #dbeafe; color: #1e40af; }
+        p { font-size: 13px; line-height: 1.45; margin: 6px 0; }
+        .note { font-size: 12px; color: #4b5563; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px; }
+        a.btn { display: inline-block; margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: #1d4ed8; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; }
+        pre { font-size: 11px; max-height: 180px; overflow: auto; background: #f3f4f6; padding: 8px; border-radius: 6px; margin-top: 10px; }
+    </style>
+</head>
+<body>
+    <h1>OGK-Agent — Bảo vệ trình duyệt</h1>
+    <div id="badge" class="badge disconnected">Đang kiểm tra…</div>
+    <p id="status">Đang kiểm tra trạng thái kết nối…</p>
+    <p id="detail" class="note"></p>
+    <a id="reconnect" class="btn" target="_blank" rel="noopener" hidden>Mở Góc Của Con để kết nối lại</a>
+    <pre id="notices" hidden></pre>
+    <script src="notices.js"></script>
+</body>
+</html>

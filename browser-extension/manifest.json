@@ -9,7 +9,8 @@
     "declarativeNetRequest",
     "idle",
     "storage",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "host_permissions": [
     "http://*/*",
