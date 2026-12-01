@@ -107,3 +107,79 @@ test('shared parent/child report view paginates history, separates lists and ren
     assert.ok(!all(holder).some(element => element.tag === 'img'));
     assert.equal(all(holder).filter(element => element.tag === 'meter').length,2);
 });
+test('device status refresh updates last-contact timestamps in place without discarding unsaved policy edits', async () => {
+    dom();
+    const {refreshDeviceStatus} = await moduleAt('parent-app/device-status.js');
+    const {PolicyEditor} = await moduleAt('parent-app/policy-editor.js');
+    const select = new Element('select');
+    const statusLine = new Element('p');
+
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'old', parent_id: 'parent', child_id: 'child-1', device_id: 'dev-1', policy_version: 2,
+            key_id: 'sign-v1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 1800, weekend_seconds: 3600}, weekly_schedule: '1'.repeat(336),
+            app_rules: [], domain_rules: [],
+            category_rules: categories.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['school.example']}, safesearch: [],
+        },
+    });
+    // Simulate unsaved parent edits in the policy editor.
+    form.elements.weekday.value = '45';
+    editor.slots[0].checked = false;
+
+    const responses = [
+        [{id: 'dev-1', child_id: 'child-1', last_seen: 1700000000}],
+        [{id: 'dev-1', child_id: 'child-1', last_seen: 1700000120}],
+        [{id: 'dev-1', child_id: 'child-1', last_seen: 1700000180}, {id: 'dev-2', child_id: 'child-1', last_seen: null}],
+    ];
+    let idx = 0;
+    const api = {call: async route => { assert.equal(route, 'children/child-1/devices'); return responses[idx++]; }};
+
+    // Initial load selects dev-1 (selection changed from empty -> dev-1).
+    const first = await refreshDeviceStatus(api, 'child-1', select, statusLine);
+    assert.equal(first.stale, false);
+    assert.equal(first.selected, 'dev-1');
+    assert.equal(first.selectedChanged, true);
+    const initialOption = select.childNodes[0];
+    const firstStatus = statusLine.textContent;
+    assert.match(firstStatus, /Selected device last contact:/);
+
+    // Heartbeat refresh updates option text in place without replacing nodes or changing selection.
+    const second = await refreshDeviceStatus(api, 'child-1', select, statusLine);
+    assert.equal(second.stale, false);
+    assert.equal(second.selected, 'dev-1');
+    assert.equal(second.selectedChanged, false);
+    assert.equal(select.childNodes[0], initialOption);
+    assert.notEqual(statusLine.textContent, firstStatus);
+
+    // A newly enrolled second device keeps dev-1 selected without resetting unsaved policy edits.
+    const third = await refreshDeviceStatus(api, 'child-1', select, statusLine);
+    assert.equal(third.stale, false);
+    assert.equal(third.selected, 'dev-1');
+    assert.equal(third.selectedChanged, false);
+    assert.equal(select.childNodes.length, 2);
+    assert.match(select.childNodes[1].textContent, /no heartbeat yet/);
+
+    // Unsaved edits in PolicyEditor remain intact throughout all refreshes.
+    const unsaved = editor.value();
+    assert.equal(unsaved.daily_quotas.weekday_seconds, 2700);
+    assert.equal(unsaved.weekly_schedule[0], '0');
+
+    // Stale async response (after child switch) must not mutate DOM.
+    const staleApi = {call: async () => [{id: 'other-dev', child_id: 'child-old', last_seen: 1700000999}]};
+    const stale = await refreshDeviceStatus(staleApi, 'child-old', select, statusLine, {isCurrent: () => false});
+    assert.equal(stale.stale, true);
+    assert.equal(select.value, 'dev-1');
+    assert.equal(select.childNodes.length, 2);
+
+    // Verify parent-app/script.js wires syncDevices into both manual refresh and automatic polling.
+    const scriptSource = await fs.readFile(path.join(root, 'parent-app/script.js'), 'utf8');
+    assert.match(scriptSource, /async function refresh\([\s\S]*syncDevices\(\)/);
+    assert.match(scriptSource, /async function pollStatus\(\)[\s\S]*syncDevices\(\)/);
+    assert.match(scriptSource, /visibilitychange/);
+});

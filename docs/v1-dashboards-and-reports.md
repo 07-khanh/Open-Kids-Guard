@@ -48,8 +48,12 @@ reloaded. Key IDs must be configured on the server and trusted by the agent.
 
 Commands use the existing SQLite queue over authenticated WSS and sixty-second
 heartbeat, with expiry, sequence ordering and durable receipts. The dashboard
-polls delivery state every three seconds without discarding policy edits and
-shows pending/applied/expired/failed. Lock/unlock controls affect manual lock;
+polls device contact status (`GET /api/v1/children/{child_id}/devices`),
+delivery state and pending wipe status every three seconds (and on tab
+visibility return or manual refresh) without discarding unsaved policy edits;
+existing device option labels and the selected-device contact status update in
+place while preserving the selected device and unsaved editor fields, and
+command states show pending/applied/expired/failed. Lock/unlock controls affect manual lock;
 +15 minutes affects the shared child quota once, until household midnight.
 A schedule exception requires a future explicit expiry within seven days and
 only waives the selected device's schedule. Existing agent command replay,
@@ -147,6 +151,19 @@ block explanations; and parent/child report/audit consistency in the real browse
 workflow. Other milestones' service, storage, packaging, lifecycle and overall
 release gates remain separately in force. No Windows release acceptance is
 claimed by the automated suite.
+
+### Recorded live-VM dashboard refresh issue (2026-12-01)
+
+- **Observed issue:** After restarting `OGKAgentService` on Windows ARM64 in UTM,
+  the service sent heartbeats as expected, but `/parent/` required a full page
+  reload to display the updated device `last contact` timestamp because
+  `children/{child_id}/devices` was fetched only in `loadChild()` and omitted
+  from both `#refresh` and the three-second status poll.
+- **Resolution:** Extracted `parent-app/device-status.js` to refresh device
+  contact timestamps in place on both manual refresh (`#refresh`) and the
+  three-second/visibility status poll without invoking `loadPolicy()` when the
+  selected device is unchanged, preserving unsaved policy edits. Live browser
+  re-verification after service restart remains part of Windows VM validation.
 
 Verified 2026-11-30 on CPython 3.13.7/macOS: `.venv/bin/python -m pytest -v`
 **314 passed**, 46 existing dependency/legacy warnings plus the pytest-asyncio

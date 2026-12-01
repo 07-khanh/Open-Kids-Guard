@@ -2,14 +2,32 @@ import {API, node, table} from '/assets/v1-api.js';
 import {loadTransparency} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
+import {refreshDeviceStatus} from './device-status.js';
 const api = new API(), editor = new PolicyEditor(document.querySelector('#policy'));
 const child = document.querySelector('#child'), device = document.querySelector('#device');
+const deviceStatus = document.querySelector('#device-status');
 const status = document.querySelector('#status');
-let generation = 0;
+let generation = 0, deviceGeneration = 0, polling = false;
 const message = text => { status.textContent = text; };
 const run = async action => { try { await action(); } catch (error) { message(error.message); } };
 const devicePath = () => { if (!device.value) throw Error('Enroll and select a device first.'); return `devices/${encodeURIComponent(device.value)}`; };
 function choices(input, values, label) { input.replaceChildren(...values.map(value => node('option', label(value), {value: value.id}))); }
+function updateDeviceButtons() {
+    document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => { button.disabled = !device.value; });
+}
+async function syncDevices({loadOnSelectionChange = true} = {}) {
+    const selectedChild = child.value, seq = ++deviceGeneration;
+    const outcome = await refreshDeviceStatus(api, selectedChild, device, deviceStatus, {
+        isCurrent: () => seq === deviceGeneration && selectedChild === child.value,
+    });
+    if (outcome.stale) return outcome;
+    updateDeviceButtons();
+    if (loadOnSelectionChange && outcome.selectedChanged) {
+        if (outcome.selected) await Promise.all([loadPolicy(), commands()]);
+        else { editor.current = null; document.querySelector('#commands').replaceChildren(); }
+    }
+    return outcome;
+}
 async function commands() {
     if (!device.value) { document.querySelector('#commands').replaceChildren(); return; }
     const selected = device.value, rows = await api.call(devicePath() + '/commands');
@@ -19,8 +37,8 @@ async function commands() {
 async function deletions() {
     await loadWipes(api, document.querySelector('#deletions'));
 }
-async function refresh() {
-    await deletions();
+async function refresh({includeDevices = true} = {}) {
+    await Promise.all(includeDevices ? [deletions(), syncDevices()] : [deletions()]);
     if (!child.value) return;
     const selected = child.value, seq = ++generation;
     // Render into a detached element so stale asynchronous responses cannot
@@ -59,17 +77,17 @@ async function refresh() {
 }
 async function loadPolicy() { editor.current = null; if (device.value) { const id = device.value, result = await api.call(devicePath() + '/policy'); if (id === device.value) editor.load(result); } }
 async function loadChild() {
-    generation++; document.querySelector('#transparency').replaceChildren(); document.querySelector('#request-controls').replaceChildren();
-    editor.current = null; device.replaceChildren(); document.querySelector('#commands').replaceChildren();
+    generation++; deviceGeneration++;
+    document.querySelector('#transparency').replaceChildren(); document.querySelector('#request-controls').replaceChildren();
+    editor.current = null; device.replaceChildren(); device.value = ''; deviceStatus.textContent = '';
+    document.querySelector('#commands').replaceChildren();
     document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => { button.disabled = !child.value; });
     await deletions();
     document.querySelector('#pairing').textContent = '';
     if (!child.value) return;
-    const id = child.value, rows = await api.call(`children/${id}/devices`);
-    if (id !== child.value) return;
-    choices(device, rows, row => `${row.id} · ${row.last_seen ? 'last contact ' + new Date(row.last_seen * 1000).toLocaleString() : 'no heartbeat yet'}`);
-    document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => { button.disabled = !device.value; });
-    await Promise.all([loadPolicy(), refresh()]);
+    const outcome = await syncDevices({loadOnSelectionChange: false});
+    if (outcome.stale) return;
+    await Promise.all([loadPolicy(), refresh({includeDevices: false})]);
 }
 async function children() { choices(child, await api.call('children'), row => row.name); await loadChild(); }
 document.querySelector('#login').onsubmit = event => { event.preventDefault(); run(async () => {
@@ -77,12 +95,14 @@ document.querySelector('#login').onsubmit = event => { event.preventDefault(); r
     document.querySelector('#workspace').hidden = false; form.hidden = true; await children(); message('Signed in.');
 }); };
 document.querySelector('#logout').onclick = () => run(async () => {
-    await api.logout(); generation++; editor.current = null;
+    await api.logout(); generation++; deviceGeneration++; editor.current = null;
     document.querySelector('#workspace').hidden = true; document.querySelector('#login').hidden = false;
     for (const id of ['transparency', 'request-controls', 'commands', 'schedule', 'app-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions']) document.querySelector('#' + id).replaceChildren();
+    device.value = ''; deviceStatus.textContent = '';
     document.querySelector('#policy').reset(); document.querySelector('#pairing').textContent = ''; message('Signed out.');
 });
-child.onchange = () => run(loadChild); device.onchange = () => run(async () => { await Promise.all([loadPolicy(), commands()]); });
+child.onchange = () => run(loadChild);
+device.onchange = () => run(async () => { await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy(), commands()]); });
 document.querySelector('#refresh').onclick = () => run(refresh); document.querySelector('#range').onchange = () => run(refresh);
 document.querySelectorAll('[data-command]').forEach(button => { button.onclick = () => run(async () => {
     button.disabled = true;
@@ -103,8 +123,15 @@ document.querySelector('#new-child').onsubmit = event => { event.preventDefault(
     await api.call('children', Object.fromEntries(new FormData(event.target))); event.target.reset(); await children(); message('Child profile created.');
 }); };
 document.querySelector('#pair').onclick = () => run(async () => { if (!child.value) throw Error('Choose a child first.'); const result = await api.call(`children/${child.value}/pairing`, {}); document.querySelector('#pairing').textContent = `Pairing code: ${result.code} — expires in 10 minutes. Verify server trust before enrollment.`; });
-// Poll only delivery state; avoid discarding unsaved policy edits.
-setInterval(() => { if (api.csrf && !document.hidden) run(async () => { await Promise.all([commands(), deletions()]); }); }, 3000);
+// Poll device contact and delivery state without discarding unsaved policy edits.
+async function pollStatus() {
+    if (!api.csrf || document.hidden || polling) return;
+    polling = true;
+    try { await Promise.all([syncDevices(), commands(), deletions()]); }
+    finally { polling = false; }
+}
+setInterval(() => { run(pollStatus); }, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) run(pollStatus); });
 document.querySelector('#delete-child').onclick = () => run(async () => {
     const selected = child.value;
     const button = document.querySelector('#delete-child'); button.disabled = true;

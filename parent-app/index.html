@@ -3,7 +3,7 @@
 <p id="status" role="status" aria-live="polite"></p>
 <form id="login"><label>Username<input name="username" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button>Sign in</button></form>
 <main id="workspace" hidden><button id="logout">Sign out</button><a href="v1-auth.html">Device PIN settings</a>
-<section><label>Child<select id="child"></select></label><label>Device<select id="device"></select></label><button id="refresh">Refresh reports and command states</button>
+<section><label>Child<select id="child"></select></label><label>Device<select id="device"></select></label><button id="refresh">Refresh device status, reports and command states</button><p id="device-status" role="status" aria-live="polite"></p>
 <form id="new-child"><label>New child name<input name="name" required maxlength="100"></label><button>Add child</button></form><button id="pair">Create pairing code (10 minutes)</button><p id="pairing"></p></section>
 <section><h2>Data deletion</h2><p>Deletes this child's server records and access immediately. Offline devices remain pending wipe until they reconnect; backup expiry procedures are in the privacy notice.</p><button id="delete-child">Xóa toàn bộ dữ liệu của con tôi</button><div id="deletions" role="status" aria-live="polite"></div></section>
 <section><h2>Urgent controls</h2><p>Unlock clears a manual lock only. Extra time applies once to the shared child budget and expires at household midnight. Schedule and other restrictions still apply.</p>
