@@ -76,6 +76,43 @@ separate unrestricted emergency device available. No public relay or telemetry.
    SYSTEM, not as the installing administrator. After successful provisioning,
    securely remove the bootstrap plaintext. Source `python -m
    agent.windows_service` remains the development alternative, not bundle proof.
+6. **Repeatable developer bundle update procedure (preserves `%ProgramData%\OGK-Agent`):**
+   Before replacing `C:\Program Files\OGK-Agent`, always confirm the service and
+   companion have fully exited and no external reader holds `servicemanager.pyd`
+   (pywin32 registers `EventMessageFile = ...\servicemanager.pyd` under
+   `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\OGKAgentService`,
+   so running `Get-WinEvent` in the same PowerShell session, keeping Event
+   Viewer open, or Windows Event Log can keep `servicemanager.pyd` mapped after
+   the service stops). Run updates from a **fresh elevated PowerShell window**
+   that has not called `Get-WinEvent`, with Event Viewer closed:
+
+   ```powershell
+   # 1. Stop service and wait until SCM reports Stopped
+   Stop-Service OGKAgentService -ErrorAction SilentlyContinue
+   (Get-Service OGKAgentService).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+
+   # 2. Wait until zero OGK-Agent.exe processes remain (service + companion)
+   $deadline = (Get-Date).AddSeconds(20)
+   while ((Get-Process -Name 'OGK-Agent' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+       Start-Sleep -Milliseconds 250
+   }
+   if (Get-Process -Name 'OGK-Agent' -ErrorAction SilentlyContinue) {
+       throw 'OGK-Agent process is still running; do not overwrite bundle'
+   }
+
+   # 3. Check for any external process holding servicemanager.pyd (e.g. PowerShell/mmc/EventLog)
+   tasklist /m servicemanager.pyd
+   # If powershell.exe or mmc.exe appears: close Event Viewer / run from a fresh PowerShell window.
+   # If svchost.exe (Windows Event Log) holds it: do not kill EventLog; reboot before replacing
+   # or install into a versioned directory and update binPath/EventMessageFile.
+
+   # 4. Replace bundle only after lock checks pass; verify robocopy exit code < 8 and ACLs
+   robocopy .\dist\OGK-Agent 'C:\Program Files\OGK-Agent' /MIR
+   if ($LASTEXITCODE -ge 8) { throw "Bundle mirror failed (robocopy exit $LASTEXITCODE); check file locks" }
+   icacls 'C:\Program Files\OGK-Agent'
+   Start-Service OGKAgentService
+   (Get-Service OGKAgentService).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+   ```
 
 ## Trust and credential acceptance (milestone 6)
 
@@ -211,6 +248,12 @@ x64 release sign-off).
   parent-verified server trust (fingerprint/pin confirmation before credentials;
   no silent TOFU or discovery-installed trust), `LocalSystem` DPAPI binding and
   protected ACLs, and mandatory visible child operation.
+- [ ] Guided installer/updater stops `OGKAgentService`, waits for `Stopped`
+  and zero remaining `OGK-Agent` processes before modifying binaries, detects
+  external locks on `servicemanager.pyd` / `_internal\*` (such as Event Log
+  `EventMessageFile` readers), avoids partial overwrites (using versioned
+  install paths or Windows Restart Manager / reboot-scheduled swap), and
+  explicitly requests an administrator restart when an OS process holds a lock.
 - [ ] Parent and child dashboard usability checks pass (including live device
   contact and command-state refresh without discarding unsaved policy edits,
   guided pairing/initial policy setup, and clear status/error messages).

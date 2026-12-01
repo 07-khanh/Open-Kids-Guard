@@ -73,6 +73,7 @@ WINDOWS_MODULES = (
     'win32ts',
     'win32profile',
     'win32process',
+    'win32event',
     'win32security',
     'win32crypt',
     'win32gui',

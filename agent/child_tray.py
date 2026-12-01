@@ -184,6 +184,17 @@ class ChildTray:
                             response.raise_for_status()
                             self.incoming.put((kind, response.json()))
                         last_report = time.monotonic()
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code == 403:
+                        # The service invalidated/stopped this session; exit immediately
+                        # instead of lingering for 15 seconds holding bundle files open.
+                        self.incoming.put(('service_stopped', None))
+                        return
+                    self.incoming.put(('offline', None))
+                    unavailable_since = unavailable_since if unavailable_since is not None else time.monotonic()
+                    if time.monotonic() - unavailable_since >= 15:
+                        self.incoming.put(('service_stopped', None))
+                        return
                 except (httpx.HTTPError, ValueError):
                     self.incoming.put(('offline', None))
                     unavailable_since = unavailable_since if unavailable_since is not None else time.monotonic()

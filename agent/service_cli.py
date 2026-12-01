@@ -20,7 +20,7 @@ from agent.loopback import CompanionBridge
 from agent.platform_adapters import WindowsProtectedFiles, WindowsProcesses
 from agent.secure_transport import SecureTransport
 from agent.service_platform import (active_session, boot_clock, data_directory,
-    issue_session, WindowsHandoff, launch_companion)
+    issue_session, WindowsHandoff, launch_companion, stop_companion)
 from agent.service_runtime import AgentService
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from agent.trusted_clock import TrustedClock
@@ -188,7 +188,7 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
         if handoff:
             handoff.close()
         if process:
-            process.Close()
+            await asyncio.to_thread(stop_companion, process)
         if diagnostic:
             (directory / 'diagnostic-session.json').unlink(missing_ok=True)
         await transport.close()

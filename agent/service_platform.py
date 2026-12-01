@@ -111,3 +111,23 @@ def launch_companion(session_id, handoff, *, working_directory, python_executabl
         return process
     finally:
         token.Close()
+
+
+def stop_companion(process, *, wait_ms=2000):
+    """Wait briefly for the companion to exit cleanly, then terminate any orphan."""
+    if process is None:
+        return
+    try:
+        if os.name == 'nt':
+            import pywintypes
+            import win32event
+            import win32process
+            try:
+                state = win32event.WaitForSingleObject(process, wait_ms)
+                if state == win32event.WAIT_TIMEOUT:
+                    win32process.TerminateProcess(process, 0)
+                    win32event.WaitForSingleObject(process, 1000)
+            except (OSError, pywintypes.error):
+                pass
+    finally:
+        process.Close()

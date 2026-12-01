@@ -675,3 +675,80 @@ def test_ipc_server_config_loads_and_logs_safely_with_none_stdio_and_worker_thre
         assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
     for name, payload in preserved.items():
         assert (data_dir / name).read_bytes() == payload
+
+
+def test_stop_companion_waits_terminates_orphans_and_always_closes_handle(monkeypatch):
+    from agent import service_platform
+
+    calls = []
+    class FakeHandle:
+        def __init__(self):
+            self.closed = False
+        def Close(self):
+            self.closed = True
+            calls.append('close')
+
+    fake_win32event = SimpleNamespace(
+        WAIT_TIMEOUT=258,
+        WaitForSingleObject=lambda handle, ms: (calls.append(('wait', ms)), 0)[1],
+    )
+    fake_win32process = SimpleNamespace(
+        TerminateProcess=lambda handle, code: calls.append(('terminate', code)),
+    )
+    fake_pywintypes = SimpleNamespace(error=OSError)
+
+    monkeypatch.setattr(service_platform, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setitem(sys.modules, 'win32event', fake_win32event)
+    monkeypatch.setitem(sys.modules, 'win32process', fake_win32process)
+    monkeypatch.setitem(sys.modules, 'pywintypes', fake_pywintypes)
+
+    # Clean exit within grace period: no TerminateProcess, handle closed.
+    h1 = FakeHandle()
+    service_platform.stop_companion(h1, wait_ms=2000)
+    assert h1.closed
+    assert calls == [('wait', 2000), 'close']
+
+    # Orphan companion still running after grace period: terminated, waited, handle closed.
+    calls.clear()
+    wait_results = iter([258, 0])
+    fake_win32event.WaitForSingleObject = lambda handle, ms: (calls.append(('wait', ms)), next(wait_results))[1]
+    h2 = FakeHandle()
+    service_platform.stop_companion(h2, wait_ms=2000)
+    assert h2.closed
+    assert calls == [('wait', 2000), ('terminate', 0), ('wait', 1000), 'close']
+
+
+def test_child_tray_poll_network_exits_immediately_on_403_session_stopped(monkeypatch):
+    import queue
+    import threading
+    from agent import child_tray
+    from agent.service_platform import issue_session
+
+    tray = child_tray.ChildTray.__new__(child_tray.ChildTray)
+    tray.session = issue_session(1, 'S-1-5-21-1')
+    tray.incoming = queue.Queue()
+    tray.outgoing = queue.Queue()
+    tray.stopped = threading.Event()
+    tray.sample_lock = threading.Lock()
+    tray.sample = {'session_id': str(tray.session.session_id), 'icon_visible': True}
+    tray.sample_at = 1e12  # fresh sample
+    tray.reports = {'events': [], 'audit': [], 'requests': []}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def post(self, path, json=None):
+            req = httpx.Request('POST', 'http://127.0.0.1:8765' + path)
+            return httpx.Response(403, request=req)
+
+    monkeypatch.setattr(child_tray.httpx, 'Client', FakeClient)
+    tray.poll_network()
+
+    events = []
+    while not tray.incoming.empty():
+        events.append(tray.incoming.get_nowait())
+    assert events == [('service_stopped', None)]
