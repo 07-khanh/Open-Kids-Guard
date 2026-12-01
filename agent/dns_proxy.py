@@ -88,6 +88,8 @@ class DNSProxy:
         self.udp_v6 = self.tcp_v6 = None
         self.ipv6_listening = False
         self.failed = asyncio.Event()
+        self.failure_cause = None
+        self.failure_info = None
         self._closing = False
         self._expiry_notified = False
         self.restrictions_active = restrictions_active
@@ -197,8 +199,9 @@ class DNSProxy:
                 # Suspend filtering AND collection while the host restores
                 # resolver settings and attempts bounded Explorer recovery.
                 return await self.forward(query)
-            self.failed.set()
-            raise RuntimeError("visible companion required")
+            err = RuntimeError("visible companion required")
+            self._record_failure("resolve_visibility_lost", err, detail="tray.visible()=False")
+            raise err
         # The trusted clock comes from the time-enforcement host, not wall time.
         active = self.restrictions_active() and self.trusted_now() < self.filter.policy.expires_at
         if active:
@@ -250,16 +253,44 @@ class DNSProxy:
             response.set_rcode(dns.rcode.SERVFAIL)
             return response
 
-    def spawn(self, coroutine):
+    def _record_failure(self, source, exc=None, *, detail=None):
+        """Record the first underlying DNS failure cause and safe diagnostic metadata."""
+        if self.failure_info is None:
+            info = {"source": source}
+            if detail:
+                info["detail"] = detail
+            if exc is not None:
+                info["error_type"] = type(exc).__name__
+                if getattr(exc, "errno", None) is not None:
+                    info["errno"] = exc.errno
+                if getattr(exc, "winerror", None) is not None:
+                    info["winerror"] = exc.winerror
+                self.failure_cause = exc
+            self.failure_info = info
+        self.failed.set()
+
+    def _failure_summary(self):
+        if not self.failure_info:
+            return "unknown"
+        parts = [f"{k}={v}" for k, v in self.failure_info.items()]
+        return ", ".join(parts)
+
+    def spawn(self, coroutine, *, operation="dns_task"):
         if self._closing or len(self.tasks) >= self.max_inflight:
             coroutine.close()
             return False
+        started = self.monotonic()
         task = asyncio.create_task(coroutine)
         self.tasks.add(task)
         def done(completed):
             self.tasks.discard(completed)
-            if not completed.cancelled() and completed.exception():
-                self.failed.set()
+            if not completed.cancelled() and (exc := completed.exception()):
+                elapsed_ms = round(max(0.0, self.monotonic() - started) * 1000)
+                self._record_failure(
+                    f"task:{operation}",
+                    exc,
+                    detail=f"elapsed_ms={elapsed_ms}, inflight={len(self.tasks)}",
+                )
         task.add_done_callback(done)
         return True
 
@@ -314,30 +345,39 @@ class DNSProxy:
             raise RuntimeError("visible companion required before DNS activation")
         self._closing = False
         self.failed.clear()
+        self.failure_cause = None
+        self.failure_info = None
         proxy = self
-        class UDP(asyncio.DatagramProtocol):
-            def connection_made(self, transport):
-                self.transport = transport
-            def datagram_received(self, data, addr):
-                proxy.spawn(proxy._datagram(self.transport, data, addr))
-            def error_received(self, exc):
-                proxy.failed.set()
-            def connection_lost(self, exc):
-                if exc:
-                    proxy.failed.set()
-        def client(reader, writer):
-            if not self.spawn(self._connection(reader, writer)):
-                writer.close()
+
+        def make_udp(family):
+            class UDP(asyncio.DatagramProtocol):
+                def connection_made(self, transport):
+                    self.transport = transport
+                def datagram_received(self, data, addr):
+                    proxy.spawn(proxy._datagram(self.transport, data, addr), operation=f"udp_{family}_query")
+                def error_received(self, exc):
+                    proxy._record_failure(f"udp_{family}_error_received", exc)
+                def connection_lost(self, exc):
+                    if exc:
+                        proxy._record_failure(f"udp_{family}_connection_lost", exc)
+            return UDP
+
+        def make_client(family):
+            def client(reader, writer):
+                if not self.spawn(self._connection(reader, writer), operation=f"tcp_{family}_client"):
+                    writer.close()
+            return client
+
         requested_port = self.port
         try:
             attempts = 3 if requested_port == 0 else 1
             for attempt in range(attempts):
-                self.tcp = await asyncio.start_server(client, "127.0.0.1", requested_port, family=socket.AF_INET)
+                self.tcp = await asyncio.start_server(make_client("ipv4"), "127.0.0.1", requested_port, family=socket.AF_INET)
                 self.port = self.tcp.sockets[0].getsockname()[1]
                 self.udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                    UDP, local_addr=("127.0.0.1", self.port), family=socket.AF_INET)
+                    make_udp("ipv4"), local_addr=("127.0.0.1", self.port), family=socket.AF_INET)
                 try:
-                    await self._bind_ipv6(client, UDP)
+                    await self._bind_ipv6(make_client("ipv6"), make_udp("ipv6"))
                     break
                 except OSError as exc:
                     if requested_port == 0 and attempt + 1 < attempts and exc.errno == errno.EADDRINUSE:
@@ -403,20 +443,30 @@ class DNSProxy:
                                 await asyncio.sleep(0.25)
                             await self.start()
                         else:
-                            self.failed.set()
+                            self._record_failure("run_visibility_lost", detail="tray.visible()=False")
                     self.expire_cache()
-            raise RuntimeError("DNS listener or visible output failed")
+            raise RuntimeError(
+                f"DNS listener or visible output failed ({self._failure_summary()})"
+            ) from self.failure_cause
         except asyncio.CancelledError:
             raise
-        except Exception:
-            self.failed.set()
+        except Exception as exc:
+            self._record_failure("run_exception", exc)
             raise
         finally:
             try:
                 await self.close()
             except Exception:
-                await self.fault("dns_settings_restore_failed")
+                try:
+                    await self.fault("dns_settings_restore_failed")
+                except Exception:
+                    pass
                 raise
             else:
                 if self.failed.is_set():
-                    await self.fault("dns_proxy_stopped_filtering_suspended")
+                    try:
+                        await self.fault("dns_proxy_stopped_filtering_suspended")
+                    except Exception:
+                        # Preserve the original DNS failure cause if the companion
+                        # is no longer available to acknowledge the shutdown notice.
+                        pass

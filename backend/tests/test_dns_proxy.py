@@ -930,3 +930,135 @@ def test_windows_driver_subprocess_stderr_captured_safely_in_startup_diagnostics
     assert "command: powershell.exe exit_code=1" in content
     assert "A parameter cannot be found that matches parameter name 'InterfaceIndex'" in content
     assert secret_token not in content
+
+
+def test_dns_proxy_preserves_underlying_udp_listener_and_task_failure_causes():
+    import errno
+    from agent.startup_diagnostics import StartupTracker
+
+    async def check_udp_error():
+        driver, journal = SettingsDriver(), Journal()
+        settings = SettingsTransaction(driver, journal)
+        original = driver.snapshot()
+        proxy = make_proxy(settings=settings)
+        captured_protocols = {}
+
+        async def fake_start():
+            settings.apply()
+            proxy.failure_cause = None
+            proxy.failure_info = None
+            proxy.failed.clear()
+            captured_protocols["trigger"] = lambda: proxy._record_failure(
+                "udp_ipv6_error_received",
+                ConnectionResetError(errno.ECONNRESET, "peer closed UDP socket"),
+            )
+            captured_protocols["trigger"]()
+
+        proxy.start = fake_start
+        with pytest.raises(RuntimeError, match="DNS listener or visible output failed") as exc_info:
+            await proxy.run()
+        err = exc_info.value
+        assert "source=udp_ipv6_error_received" in str(err)
+        assert "error_type=ConnectionResetError" in str(err)
+        assert isinstance(err.__cause__, ConnectionResetError)
+        assert driver.value == original and journal.read() is None
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+
+    async def check_task_output_failure_not_masked_by_teardown_notice():
+        class FailingNoticeTray(Tray):
+            def notice(self, notice):
+                raise RuntimeError(
+                    "companion did not display/execute operation: displayed=False "
+                    "(kind=explanation, elapsed_ms=120, queue_depth=1, visible=True, stopped=False, last_seen_age_ms=50)"
+                )
+
+        proxy = make_proxy(tray=FailingNoticeTray())
+        running = asyncio.create_task(proxy.run())
+        while proxy.tcp is None:
+            await asyncio.sleep(0.01)
+        proxy.spawn(proxy.resolve(query(CORPUS["games"][0], "AAAA")), operation="udp_ipv6_query")
+        with pytest.raises(RuntimeError, match="DNS listener or visible output failed") as exc_info:
+            await asyncio.wait_for(running, 2)
+        err = exc_info.value
+        assert "source=task:udp_ipv6_query" in str(err)
+        assert "elapsed_ms=" in str(err)
+        assert isinstance(err.__cause__, RuntimeError)
+        assert "displayed=False" in str(err.__cause__)
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+
+        # Verify StartupTracker includes both RuntimeError and chained cause inside ExceptionGroup.
+        tracker = StartupTracker("running")
+        group = ExceptionGroup("unhandled errors in a TaskGroup", [err])
+        summary = tracker.format_event_summary(group)
+        assert "sub=RuntimeError,RuntimeError" in summary
+
+    asyncio.run(check_udp_error())
+    asyncio.run(check_task_output_failure_not_masked_by_teardown_notice())
+
+
+def test_companion_bridge_send_distinguishes_receipt_failures_and_coalesced_dns_ack():
+    import threading
+    from agent.app_enforcer import AppDecision
+    from agent.loopback import CompanionBridge, DisplayReceipt, Observation
+    from agent.service_platform import issue_session
+
+    now = [10.0]
+    session = issue_session(1, "S-1-5-21-1")
+    bridge = CompanionBridge(session, monotonic=lambda: now[0])
+
+    # 1. Not visible: reports visibility state and last_seen_age_ms.
+    with pytest.raises(RuntimeError, match=r"visible companion required \(kind=explanation, stopped=False, icon_visible=False, last_seen_age_ms=None\)"):
+        bridge.send("explanation", name="example.com", reason="blocked", timeout=0.05)
+
+    # Mark visible via heartbeat.
+    bridge.heartbeat(Observation(session_id=session.session_id, ts=NOW, icon_visible=True, unlocked=True, idle_seconds=0))
+    now[0] = 10.2
+
+    # 2. Receipt timeout: reports receipt_timeout, elapsed_ms, queue_depth, and last_seen_age_ms.
+    with pytest.raises(RuntimeError, match=r"receipt_timeout \(timeout_s=0\.05\).*kind=explanation.*queue_depth=1.*last_seen_age_ms=200"):
+        bridge.send("explanation", name="example.com", reason="blocked", timeout=0.05)
+
+    # 3. Companion returns displayed=False: explicitly reports displayed=False.
+    def reject_once():
+        while not bridge.messages:
+            threading.Event().wait(0.005)
+        msg = bridge.messages[0]
+        bridge.acknowledge(DisplayReceipt(message_id=msg["message_id"], displayed=False))
+
+    worker = threading.Thread(target=reject_once, daemon=True)
+    worker.start()
+    with pytest.raises(RuntimeError, match=r"displayed=False \(kind=explanation.*queue_depth=1.*visible=True"):
+        bridge.send("explanation", name="example.com", reason="blocked", timeout=1)
+    worker.join(timeout=2)
+
+    # 4. Concurrent A + AAAA blocked queries through DNSProxy + real CompanionBridge coalesce to
+    # a single display acknowledgement and succeed cleanly without duplicate popups or display failure.
+    seen_ids = []
+    stop_ack = threading.Event()
+
+    def ack_loop():
+        while not stop_ack.is_set():
+            if bridge.messages:
+                msg = bridge.messages[0]
+                if msg["message_id"] not in seen_ids:
+                    seen_ids.append(msg["message_id"])
+                    bridge.acknowledge(DisplayReceipt(message_id=msg["message_id"], displayed=True))
+            stop_ack.wait(0.01)
+
+    acker = threading.Thread(target=ack_loop, daemon=True)
+    acker.start()
+    try:
+        async def check_coalesced():
+            proxy = make_proxy(tray=bridge, monotonic=lambda: now[0], notice_cooldown_seconds=5.0)
+            target = CORPUS["games"][0]
+            replies = await asyncio.gather(
+                proxy.resolve(query(target, "A")),
+                proxy.resolve(query(target, "AAAA")),
+            )
+            assert [r.rcode() for r in replies] == [dns.rcode.REFUSED, dns.rcode.REFUSED]
+            assert not proxy.failed.is_set()
+            assert len(seen_ids) == 1
+        asyncio.run(check_coalesced())
+    finally:
+        stop_ack.set()
+        acker.join(timeout=2)

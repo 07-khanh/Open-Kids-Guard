@@ -70,9 +70,20 @@ class CompanionBridge:
             return SessionObservation(False, 300)
         return self.observation
 
+    def _last_seen_age_ms(self):
+        with self.lock_guard:
+            if self.last_seen is None:
+                return None
+            return round(max(0.0, self.monotonic() - self.last_seen) * 1000)
+
     def send(self, kind, *, name='mmt-agent.exe', reason='', author='Phụ huynh', timeout=2, reason_code='parent_rule'):
         if not self.visible():
-            raise RuntimeError('visible companion required')
+            age_ms = self._last_seen_age_ms()
+            raise RuntimeError(
+                f'visible companion required (kind={kind}, stopped={self.stopped}, '
+                f'icon_visible={self.icon_visible}, last_seen_age_ms={age_ms})'
+            )
+        started = self.monotonic()
         message_id = str(uuid4())
         receipt = threading.Event()
         result = []
@@ -83,12 +94,25 @@ class CompanionBridge:
                 subject=name, reason_code=reason_code, policy_id=self.policy_id).model_dump(mode='json')
         with self.lock_guard:
             if len(self.messages) == self.messages.maxlen:
-                raise RuntimeError('companion message queue full')
+                raise RuntimeError(f'companion message queue full (kind={kind}, queue_depth={len(self.messages)})')
             self.pending[message_id] = (receipt, result)
             self.messages.append(message)
+            queue_depth = len(self.messages)
         try:
-            if not receipt.wait(timeout) or result != [True]:
-                raise RuntimeError('companion did not display/execute operation')
+            waited = receipt.wait(timeout)
+            if not waited or result != [True]:
+                elapsed_ms = round(max(0.0, self.monotonic() - started) * 1000)
+                age_ms = self._last_seen_age_ms()
+                detail = (
+                    f'receipt_timeout (timeout_s={timeout})'
+                    if not waited
+                    else f'displayed={result[0] if result else None}'
+                )
+                raise RuntimeError(
+                    f'companion did not display/execute operation: {detail} '
+                    f'(kind={kind}, elapsed_ms={elapsed_ms}, queue_depth={queue_depth}, '
+                    f'visible={self.visible()}, stopped={self.stopped}, last_seen_age_ms={age_ms})'
+                )
         finally:
             with self.lock_guard:
                 self.pending.pop(message_id, None)
