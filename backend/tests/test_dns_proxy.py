@@ -1062,3 +1062,155 @@ def test_companion_bridge_send_distinguishes_receipt_failures_and_coalesced_dns_
     finally:
         stop_ack.set()
         acker.join(timeout=2)
+
+
+def test_windows_udp_connreset_constants_and_predicate():
+    import errno
+    from agent.dns_proxy import SIO_UDP_CONNRESET, WSAECONNRESET, _is_windows_udp_connreset
+
+    assert SIO_UDP_CONNRESET == (0x80000000 | 0x18000000 | 12) == 0x9800000C
+    assert WSAECONNRESET == 10054
+    assert _is_windows_udp_connreset(ConnectionResetError(10054, "WSAECONNRESET"))
+    err = ConnectionResetError(errno.ECONNRESET, "win")
+    err.winerror = 10054
+    assert _is_windows_udp_connreset(err)
+    assert not _is_windows_udp_connreset(ConnectionResetError(errno.ECONNRESET, "non-10054"))
+    assert not _is_windows_udp_connreset(OSError(10054, "not ConnectionResetError"))
+    assert not _is_windows_udp_connreset(OSError(errno.EBADF, "bad fd"))
+
+
+def test_real_loopback_udp_closed_client_and_connreset_recovery_both_families():
+    import socket
+    import time
+
+    class BriefDelayTray(Tray):
+        def notice(self, notice):
+            time.sleep(0.08)
+            super().notice(notice)
+
+    async def check():
+        tray = BriefDelayTray()
+        proxy = make_proxy(tray=tray, notice_cooldown_seconds=5.0)
+        await proxy.start()
+        try:
+            assert proxy.ipv6_listening is True
+            first_blocked = CORPUS["games"][0]
+            second_blocked = CORPUS["social_media"][0]
+
+            # 1. Send blocked A and AAAA queries from UDP clients that close immediately before reply.
+            for family, host, rdtype in (
+                (socket.AF_INET, "127.0.0.1", "A"),
+                (socket.AF_INET6, "::1", "AAAA"),
+            ):
+                client = socket.socket(family, socket.SOCK_DGRAM)
+                try:
+                    client.sendto(query(first_blocked, rdtype).to_wire(), (host, proxy.port))
+                finally:
+                    client.close()
+
+            await asyncio.sleep(0.2)
+            assert not proxy.failed.is_set()
+            # Concurrent A + AAAA for the same blocked domain coalesce to a single explanation.
+            assert len(tray.notices) == 1
+            assert tray.notices[0].name == first_blocked
+
+            # 2. Simulate Proactor WSAECONNRESET (10054) on BOTH IPv4 and IPv6 UDP listeners;
+            # verify bounded recovery replaces the stalled transport and receiving stays active.
+            old_v4, old_v6 = proxy.udp, proxy.udp_v6
+            proxy._udp_protocols["ipv4"].error_received(ConnectionResetError(10054, "WSAECONNRESET"))
+            proxy._udp_protocols["ipv6"].error_received(ConnectionResetError(10054, "WSAECONNRESET"))
+            for _ in range(50):
+                if (proxy.udp is not old_v4 and proxy.udp_v6 is not old_v6
+                        and not proxy._udp_recovering):
+                    break
+                await asyncio.sleep(0.02)
+            assert proxy.udp is not old_v4 and proxy.udp_v6 is not old_v6
+            assert not proxy._udp_recovering
+            assert not proxy.failed.is_set()
+
+            # 3. Subsequent allowed and blocked queries still work on BOTH 127.0.0.1 and ::1,
+            # with no duplicate explanation for the second distinct blocked domain.
+            for host in ("127.0.0.1", "::1"):
+                allowed = await dns.asyncquery.udp(query("school.example", "AAAA"), host, port=proxy.port, timeout=2)
+                assert allowed.rcode() == dns.rcode.NOERROR
+                assert allowed.answer[0][0].address == "2001:db8::42"
+                refused = await dns.asyncquery.udp(query(second_blocked, "A"), host, port=proxy.port, timeout=2)
+                assert refused.rcode() == dns.rcode.REFUSED
+
+            assert len(tray.notices) == 2
+            assert tray.notices[1].name == second_blocked
+            assert not proxy.failed.is_set()
+        finally:
+            await proxy.close()
+
+    asyncio.run(check())
+
+
+def test_udp_genuine_listener_error_and_exhausted_recovery_remain_fatal_with_restore():
+    import errno
+
+    async def check_non_connreset_is_fatal():
+        driver, journal = SettingsDriver(), Journal()
+        settings = SettingsTransaction(driver, journal)
+        original = driver.snapshot()
+        proxy = make_proxy(settings=settings)
+
+        async def start():
+            settings.apply()
+            proto = proxy._make_udp_protocol("ipv4")()
+            proto.error_received(OSError(errno.EBADF, "broken socket"))
+
+        proxy.start = start
+        with pytest.raises(RuntimeError, match="source=udp_ipv4_error_received") as exc_info:
+            await proxy.run()
+        assert isinstance(exc_info.value.__cause__, OSError)
+        assert driver.value == original and journal.read() is None
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+
+    async def check_recovery_exhaustion_is_fatal():
+        driver, journal = SettingsDriver(), Journal()
+        settings = SettingsTransaction(driver, journal)
+        original = driver.snapshot()
+        now = [100.0]
+        proxy = make_proxy(settings=settings, monotonic=lambda: now[0])
+
+        async def start():
+            settings.apply()
+            proxy._udp_recovery_times["ipv4"] = [90.0, 92.0, 94.0, 96.0, 98.0]
+            proto = proxy._make_udp_protocol("ipv4")()
+            proto.error_received(ConnectionResetError(10054, "WSAECONNRESET storm"))
+
+        proxy.start = start
+        with pytest.raises(RuntimeError, match="source=udp_ipv4_recovery_exhausted") as exc_info:
+            await proxy.run()
+        assert isinstance(exc_info.value.__cause__, ConnectionResetError)
+        assert driver.value == original and journal.read() is None
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+
+    async def check_recovery_rebind_failure_is_fatal():
+        driver, journal = SettingsDriver(), Journal()
+        settings = SettingsTransaction(driver, journal)
+        original = driver.snapshot()
+        proxy = make_proxy(settings=settings)
+
+        async def failing_endpoint(*args, **kwargs):
+            raise OSError(errno.EACCES, "bind denied during recovery")
+
+        proxy._create_udp_endpoint = failing_endpoint
+
+        async def start():
+            settings.apply()
+            proto = proxy._make_udp_protocol("ipv6")()
+            proxy._udp_protocols["ipv6"] = proto
+            proto.error_received(ConnectionResetError(10054, "WSAECONNRESET"))
+
+        proxy.start = start
+        with pytest.raises(RuntimeError, match="source=udp_ipv6_recovery_failed") as exc_info:
+            await proxy.run()
+        assert isinstance(exc_info.value.__cause__, OSError)
+        assert driver.value == original and journal.read() is None
+        assert proxy.faults == ["dns_proxy_stopped_filtering_suspended"]
+
+    asyncio.run(check_non_connreset_is_fatal())
+    asyncio.run(check_recovery_exhaustion_is_fatal())
+    asyncio.run(check_recovery_rebind_failure_is_fatal())

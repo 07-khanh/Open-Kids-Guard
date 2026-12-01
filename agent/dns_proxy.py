@@ -7,6 +7,7 @@ import asyncio
 import copy
 import errno
 import ipaddress
+import os
 import socket
 import struct
 import time
@@ -56,6 +57,54 @@ _IPV6_UNAVAILABLE_ERRNOS = frozenset({
     10049,  # WSAEADDRNOTAVAIL
     10051,  # WSAENETUNREACH
 })
+SIO_UDP_CONNRESET = 0x9800000C  # _WSAIOW(IOC_VENDOR, 12)
+WSAECONNRESET = 10054
+
+
+def _is_windows_udp_connreset(exc):
+    return isinstance(exc, ConnectionResetError) and (
+        getattr(exc, "winerror", None) == WSAECONNRESET or exc.errno == WSAECONNRESET
+    )
+
+
+def _disable_windows_udp_connreset(sock):
+    """Disable Winsock ICMP Port Unreachable -> WSAECONNRESET on a UDP socket."""
+    if os.name != "nt" or sock is None:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    ws2 = ctypes.WinDLL("ws2_32", use_last_error=True)
+    ws2.WSAIoctl.argtypes = [
+        ctypes.c_size_t,  # SOCKET (UINT_PTR on x64/ARM64)
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    ws2.WSAIoctl.restype = ctypes.c_int
+
+    flag = wintypes.BOOL(False)
+    returned = wintypes.DWORD(0)
+    rc = ws2.WSAIoctl(
+        sock.fileno(),
+        SIO_UDP_CONNRESET,
+        ctypes.byref(flag),
+        ctypes.sizeof(flag),
+        None,
+        0,
+        ctypes.byref(returned),
+        None,
+        None,
+    )
+    if rc != 0:
+        err = ctypes.get_last_error()
+        raise OSError(err, f"WSAIoctl(SIO_UDP_CONNRESET) failed with Winsock error {err}")
+    return True
 
 
 class Upstream:
@@ -86,7 +135,11 @@ class DNSProxy:
         self.max_inflight = max_inflight
         self.udp = self.tcp = None
         self.udp_v6 = self.tcp_v6 = None
+        self._udp_protocols = {}
+        self._udp_recovery_times = {"ipv4": [], "ipv6": []}
+        self._udp_recovering = set()
         self.ipv6_listening = False
+        self.udp_connreset_disabled = False
         self.failed = asyncio.Event()
         self.failure_cause = None
         self.failure_info = None
@@ -318,16 +371,108 @@ class DNSProxy:
             writer.close()
             await writer.wait_closed()
 
+    def _make_udp_protocol(self, family):
+        proxy = self
+        class UDP(asyncio.DatagramProtocol):
+            def __init__(self):
+                self.transport = None
+                self.closed = asyncio.Event()
+                self.superseded = False
+            def connection_made(self, transport):
+                self.transport = transport
+            def datagram_received(self, data, addr):
+                proxy.spawn(proxy._datagram(self.transport, data, addr), operation=f"udp_{family}_query")
+            def error_received(self, exc):
+                if self.superseded or proxy._closing:
+                    return
+                if _is_windows_udp_connreset(exc):
+                    proxy._schedule_udp_recovery(family, self, exc)
+                    return
+                proxy._record_failure(f"udp_{family}_error_received", exc)
+            def connection_lost(self, exc):
+                self.closed.set()
+                if exc and not self.superseded and not proxy._closing:
+                    proxy._record_failure(f"udp_{family}_connection_lost", exc)
+        return UDP
+
+    async def _create_udp_endpoint(self, sock_family, host, port, protocol_factory):
+        sock = socket.socket(sock_family, socket.SOCK_DGRAM)
+        try:
+            disabled = _disable_windows_udp_connreset(sock)
+            sock.bind((host, port))
+            transport, protocol = await asyncio.get_running_loop().create_datagram_endpoint(
+                protocol_factory, sock=sock)
+            if disabled:
+                self.udp_connreset_disabled = True
+            return transport, protocol
+        except BaseException:
+            sock.close()
+            raise
+
+    def _schedule_udp_recovery(self, family, protocol, exc):
+        if self._closing or family in self._udp_recovering:
+            return
+        now = self.monotonic()
+        recent = [ts for ts in self._udp_recovery_times[family] if now - ts < 60.0]
+        self._udp_recovery_times[family] = recent
+        if len(recent) >= 5:
+            self._record_failure(
+                f"udp_{family}_recovery_exhausted",
+                exc,
+                detail=f"recoveries_in_60s={len(recent)}",
+            )
+            return
+        recent.append(now)
+        self._udp_recovering.add(family)
+        self.spawn(self._recover_udp_listener(family, protocol), operation=f"udp_{family}_recovery")
+
+    async def _recover_udp_listener(self, family, old_protocol):
+        """Rebind a stalled Proactor UDP transport after Windows WSAECONNRESET (10054)."""
+        try:
+            if self._closing or self._udp_protocols.get(family) is not old_protocol:
+                return
+            old_protocol.superseded = True
+            old_transport = self.udp if family == "ipv4" else self.udp_v6
+            if old_transport is not None:
+                old_transport.close()
+                try:
+                    await asyncio.wait_for(old_protocol.closed.wait(), timeout=2.0)
+                except TimeoutError:
+                    pass
+                # Let Proactor's _call_connection_lost finally-block finish sock.close().
+                await asyncio.sleep(0)
+            if self._closing:
+                return
+            sock_family = socket.AF_INET if family == "ipv4" else socket.AF_INET6
+            host = "127.0.0.1" if family == "ipv4" else "::1"
+            transport, protocol = await self._create_udp_endpoint(
+                sock_family, host, self.port, self._make_udp_protocol(family))
+            if self._closing:
+                transport.close()
+                return
+            if family == "ipv4":
+                self.udp = transport
+            else:
+                self.udp_v6 = transport
+            self._udp_protocols[family] = protocol
+        except Exception as exc:
+            self._record_failure(f"udp_{family}_recovery_failed", exc)
+            raise
+        finally:
+            self._udp_recovering.discard(family)
+
     async def _bind_ipv6(self, client, protocol_factory):
         try:
             self.tcp_v6 = await asyncio.start_server(client, "::1", self.port, family=socket.AF_INET6)
-            self.udp_v6, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                protocol_factory, local_addr=("::1", self.port), family=socket.AF_INET6)
+            self.udp_v6, proto_v6 = await self._create_udp_endpoint(
+                socket.AF_INET6, "::1", self.port, protocol_factory)
+            self._udp_protocols["ipv6"] = proto_v6
             self.ipv6_listening = True
         except OSError as exc:
             if self.udp_v6:
                 self.udp_v6.close()
                 self.udp_v6 = None
+            self._udp_protocols.pop("ipv6", None)
             if self.tcp_v6:
                 self.tcp_v6.close()
                 await self.tcp_v6.wait_closed()
@@ -347,20 +492,10 @@ class DNSProxy:
         self.failed.clear()
         self.failure_cause = None
         self.failure_info = None
-        proxy = self
-
-        def make_udp(family):
-            class UDP(asyncio.DatagramProtocol):
-                def connection_made(self, transport):
-                    self.transport = transport
-                def datagram_received(self, data, addr):
-                    proxy.spawn(proxy._datagram(self.transport, data, addr), operation=f"udp_{family}_query")
-                def error_received(self, exc):
-                    proxy._record_failure(f"udp_{family}_error_received", exc)
-                def connection_lost(self, exc):
-                    if exc:
-                        proxy._record_failure(f"udp_{family}_connection_lost", exc)
-            return UDP
+        self.udp_connreset_disabled = False
+        self._udp_protocols.clear()
+        self._udp_recovery_times = {"ipv4": [], "ipv6": []}
+        self._udp_recovering.clear()
 
         def make_client(family):
             def client(reader, writer):
@@ -374,15 +509,17 @@ class DNSProxy:
             for attempt in range(attempts):
                 self.tcp = await asyncio.start_server(make_client("ipv4"), "127.0.0.1", requested_port, family=socket.AF_INET)
                 self.port = self.tcp.sockets[0].getsockname()[1]
-                self.udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                    make_udp("ipv4"), local_addr=("127.0.0.1", self.port), family=socket.AF_INET)
+                self.udp, proto_v4 = await self._create_udp_endpoint(
+                    socket.AF_INET, "127.0.0.1", self.port, self._make_udp_protocol("ipv4"))
+                self._udp_protocols["ipv4"] = proto_v4
                 try:
-                    await self._bind_ipv6(make_client("ipv6"), make_udp("ipv6"))
+                    await self._bind_ipv6(make_client("ipv6"), self._make_udp_protocol("ipv6"))
                     break
                 except OSError as exc:
                     if requested_port == 0 and attempt + 1 < attempts and exc.errno == errno.EADDRINUSE:
                         self.udp.close()
                         self.udp = None
+                        self._udp_protocols.pop("ipv4", None)
                         self.tcp.close()
                         await self.tcp.wait_closed()
                         self.tcp = None
@@ -401,6 +538,8 @@ class DNSProxy:
     async def close(self):
         self._closing = True
         self.ipv6_listening = False
+        self._udp_recovering.clear()
+        self._udp_protocols.clear()
         if self.udp:
             self.udp.close()
             self.udp = None
