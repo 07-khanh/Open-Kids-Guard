@@ -199,6 +199,37 @@ separate unrestricted emergency device available. No public relay or telemetry.
   Test failed install/start/upgrade and recover through source launcher/local
   administrator tools without weakening TLS, ACLs or visible operation.
 
+## User-friendly installation, onboarding and dashboard usability (**pending** pre-release deliverable)
+
+Status: **pending** (recorded 2026-12-01; required before final Windows 10/11
+x64 release sign-off).
+
+- [ ] Guided Windows installation and enrollment flow removes routine need for
+  Terminal/PowerShell commands, manual JSON editing, manual file copying, or
+  manual `icacls`/permission commands during normal household setup.
+- [ ] Guided flow preserves explicit administrator consent/elevation,
+  parent-verified server trust (fingerprint/pin confirmation before credentials;
+  no silent TOFU or discovery-installed trust), `LocalSystem` DPAPI binding and
+  protected ACLs, and mandatory visible child operation.
+- [ ] Parent and child dashboard usability checks pass (including live device
+  contact and command-state refresh without discarding unsaved policy edits,
+  guided pairing/initial policy setup, and clear status/error messages).
+
+## Separate compatibility observations (Windows ARM64 in UTM — does not satisfy x64 acceptance)
+
+Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
+(after fixing console-less Uvicorn logging in `438102e`):
+
+- `OGKAgentService` (`LocalSystem`) starts and stays `RUNNING` using the
+  installed `C:\Program Files\OGK-Agent\OGK-Agent.exe` bundle.
+- Startup notice and tray icon appear, child panel opens, remaining time
+  decreases, parent dashboard shows recent contact, and the `+15 minutes`
+  command applied and increased remaining time. `bootstrap.json` was removed
+  while `agent.sqlite3`, `cache.key`, and `service.json` remained intact.
+- These compatibility notes are recorded separately; **all** native Windows
+  10/11 x64 checklist items above and the guided installation/onboarding
+  deliverable remain **pending**.
+
 ## Manual two-device demo and sign-off
 
 1. Record consent, versions and installation/trust evidence. Show both genuine
