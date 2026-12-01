@@ -5,7 +5,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 root = Path(SPECPATH).parent
 datas = [(str(root / 'agent' / 'dns_data'), 'agent/dns_data')]
 binaries = []
-hiddenimports = ['agent.windows_service', 'agent.child_tray', 'win32timezone',
+hiddenimports = ['agent.windows_service', 'agent.child_tray', 'agent.enroll',
+                 'agent.trust', 'agent.hwid', 'win32timezone',
                  'servicemanager', 'win32service', 'win32serviceutil', 'win32ts',
                  'win32profile', 'win32process', 'win32security', 'win32crypt',
                  'win32gui', 'win32api', 'win32con', 'ntsecuritycon', 'uvicorn.logging',

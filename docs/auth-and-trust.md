@@ -93,13 +93,15 @@ using the existing explicit database administration commands.
 
 An administrator must verify certificate fingerprints and signing public keys
 through a trusted local/out-of-band channel before copying public material to
-the agent or sending enrollment credentials. Copy the verified certificate to
-the agent's configured `ca_file`; copy `tls_pins` and `signing_keys` to its
-protected service configuration. Agents require both CA/hostname validation
-and a pin match before HTTP or WSS authentication bytes. A pin match alone does
-not bypass CA validation. Browsers also need the verified local certificate
-trusted through their OS/browser certificate store. Discovery supplies addresses
-only and never installs trust.
+the agent or sending enrollment credentials. Copy the verified certificate and
+public `trust.json` to the agent device, then stage `%ProgramData%\OGK-Agent\service.json`
+and the bootstrap file with `OGK-Agent.exe enroll --server https://<lan-ip>:8008/api/v1 --ca-file <cert.pem> --trust-bundle <trust.json> --dns-upstream <resolver-ip> --interface-index <idx>`
+(or `python -m agent.enroll ... --python-executable <venv-python>` for source
+launches; see [service provisioning](../agent/SERVICE.md)). Agents require both
+CA/hostname validation and a pin match before HTTP or WSS authentication bytes.
+A pin match alone does not bypass CA validation. Browsers also need the verified
+local certificate trusted through their OS/browser certificate store. Discovery
+supplies addresses only and never installs trust.
 
 ## Operational overlap and retirement
 

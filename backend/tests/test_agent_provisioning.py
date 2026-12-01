@@ -1,0 +1,370 @@
+"""Regressions for frozen/source service_cli launch and admin enrollment staging."""
+import asyncio
+import base64
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+
+from agent import bundle_entry, enroll as enroll_mod, service_cli
+from agent.local_cache import LocalCache
+from agent.secure_transport import PinMismatch, SecureTransport
+from agent.service_cli import DevelopmentProtection, companion_interpreter, companion_working_directory
+from agent.trusted_clock import TrustedClock
+from app.crypto import signing_key
+from app.main import app as main_app
+from backend.scripts.lab_tls import generate as generate_tls
+from backend.serve import TLSConfig
+from shared.contracts.policy import PolicyVerificationError
+from test_server_core import server, login, publish, policy_data
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _public_trust(tls_dir: Path) -> tuple[Path, Path]:
+    trust = generate_tls(tls_dir, ['127.0.0.1', 'localhost'])
+    pub = base64.b64encode(
+        signing_key('sign-v1').public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+    ).decode()
+    trust['signing_keys'] = {'sign-v1': pub}
+    bundle_path = tls_dir / 'trust.json'
+    bundle_path.write_text(json.dumps(trust, indent=2), encoding='utf-8')
+    return tls_dir / 'cert.pem', bundle_path
+
+
+class _MountedTransport:
+    """Routes SecureTransport-like requests directly to the mounted FastAPI app."""
+    def __init__(self, server_url, *, cafile, pins, hooks=None):
+        self.base = server_url.rstrip('/') + '/'
+        self.hooks = hooks or {}
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main_app),
+            base_url=self.base,
+        )
+
+    async def request(self, method, path, *, token=None, json=None):
+        if hook := self.hooks.get((method, path)):
+            hook()
+        headers = {'Authorization': 'Bearer ' + token} if token else {}
+        response = await self.client.request(method, path, headers=headers, json=json)
+        response.raise_for_status()
+        return None if response.status_code == 204 else response.json()
+
+    async def close(self):
+        await self.client.aclose()
+
+
+def test_companion_interpreter_optional_when_frozen_and_required_for_source(tmp_path):
+    fake_python = tmp_path / 'python.exe'
+    fake_python.write_bytes(b'stub')
+
+    # Frozen build does not require python_executable and ignores it when absent or present.
+    assert companion_interpreter({}, frozen=True) is None
+    assert companion_interpreter({'python_executable': ''}, frozen=True) is None
+    assert companion_interpreter({'python_executable': str(tmp_path / 'missing.exe')}, frozen=True) is None
+    assert companion_working_directory(frozen=True) == Path(sys.executable).resolve().parent
+
+    # Source launches require an existing python_executable with clear errors.
+    with pytest.raises(ValueError, match='python_executable is required'):
+        companion_interpreter({}, frozen=False)
+    with pytest.raises(ValueError, match='python_executable is required'):
+        companion_interpreter({'python_executable': '   '}, frozen=False)
+    with pytest.raises(FileNotFoundError, match='Configured python_executable not found'):
+        companion_interpreter({'python_executable': str(tmp_path / 'missing.exe')}, frozen=False)
+    assert companion_interpreter({'python_executable': str(fake_python)}, frozen=False) == str(fake_python)
+    assert companion_working_directory(frozen=False) == ROOT
+
+
+@pytest.mark.parametrize('frozen,with_interpreter', [(True, False), (False, False), (False, True)])
+def test_service_cli_native_run_handles_frozen_and_source_interpreter(tmp_path, monkeypatch, frozen, with_interpreter):
+    monkeypatch.setenv('MMT_DATA_KEY', base64.b64encode(b'd' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY', base64.b64encode(b's' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+
+    ca_file, bundle_path = _public_trust(tmp_path / 'tls')
+    trust = json.loads(bundle_path.read_text(encoding='utf-8'))
+    fake_python = tmp_path / 'python.exe'
+    fake_python.write_bytes(b'stub')
+
+    data_dir = tmp_path / 'data'
+    cache = LocalCache(data_dir, DevelopmentProtection(data_dir))
+    cache.put('policy', {'policy': {}, 'signature': 'x'})  # skip bootstrap provisioning in this launch test
+    cache.close()
+
+    config = {
+        'server_url': 'https://127.0.0.1:8008/api/v1',
+        'ca_file': str(ca_file),
+        'tls_pins': trust['tls_pins'],
+        'signing_keys': trust['signing_keys'],
+        'identity': {
+            'parent_id': '00000000-0000-4000-8000-000000000001',
+            'child_id': '00000000-0000-4000-8000-000000000002',
+            'device_id': '00000000-0000-4000-8000-000000000003',
+        },
+        'dns_upstream': '192.168.1.1',
+        'interface_indexes': [12],
+        'provision_file': str(data_dir / 'bootstrap.json'),
+    }
+    if with_interpreter:
+        config['python_executable'] = str(fake_python)
+    config_path = data_dir / 'service.json'
+    config_path.write_text(json.dumps(config), encoding='utf-8')
+
+    launched = []
+    session_called = []
+
+    class FakeHandoff:
+        def __init__(self, directory, session):
+            self.path = Path(directory) / 'session.json'
+        def pickup(self):
+            pass
+        def close(self):
+            pass
+
+    class FakeService:
+        def __init__(self, **kwargs):
+            self.stop_event = asyncio.Event()
+        async def run(self):
+            return None
+
+    class FakeProcess:
+        def Close(self):
+            pass
+
+    monkeypatch.setattr(service_cli, '_is_windows', lambda: True)
+    monkeypatch.setattr(sys, 'frozen', frozen, raising=False)
+    monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: DevelopmentProtection(d))
+    monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
+    monkeypatch.setattr(service_cli, 'active_session', lambda: (session_called.append(True) or (1, 'S-1-5-21-1')))
+    monkeypatch.setattr(service_cli, 'WindowsHandoff', FakeHandoff)
+    monkeypatch.setattr(service_cli, 'WindowsProcesses', lambda sid: (lambda: []))
+    monkeypatch.setattr(service_cli, 'WindowsDNSDriver', lambda idxs: SimpleNamespace())
+    monkeypatch.setattr(service_cli, 'SettingsTransaction', lambda driver, journal: SimpleNamespace())
+    monkeypatch.setattr(service_cli, 'AgentService', FakeService)
+    monkeypatch.setattr(service_cli, 'launch_companion', lambda sid, handoff, **kw: (launched.append(kw), FakeProcess())[1])
+
+    if not frozen and not with_interpreter:
+        with pytest.raises(ValueError, match='python_executable is required'):
+            asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True))
+        assert not session_called
+        assert not launched
+    else:
+        asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True))
+        assert len(launched) == 1
+        expected_interp = None if frozen else str(fake_python)
+        expected_cwd = Path(sys.executable).resolve().parent if frozen else ROOT
+        assert launched[0]['python_executable'] == expected_interp
+        assert launched[0]['working_directory'] == expected_cwd
+
+
+def test_enroll_helper_stages_protected_files_waits_for_policy_and_provisions_cache(
+    server, tmp_path, monkeypatch, capsys
+):
+    client, sessions, ids = server
+    parent_headers = login(client)
+    ca_file, bundle_path = _public_trust(tmp_path / 'tls')
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+
+    code = client.post(f'/api/v1/children/{ids["child"]}/pairing', headers=parent_headers).json()['code']
+    data_dir = tmp_path / 'programdata'
+    bootstrap_path = tmp_path / 'private' / 'bootstrap.json'
+
+    policy_polls = [0]
+    def publish_on_second_poll():
+        policy_polls[0] += 1
+        if policy_polls[0] == 2:
+            devices = client.get(f'/api/v1/children/{ids["child"]}/devices').json()
+            assert len(devices) == 1
+            publish(client, ids, {'device_id': devices[0]['id']}, parent_headers)
+
+    messages = []
+    summary = asyncio.run(enroll_mod.enroll(
+        server_url='https://testserver/api/v1',
+        ca_file=ca_file,
+        trust_bundle=bundle_path,
+        code=code,
+        dns_upstream='192.168.1.1',
+        interface_indexes=[12],
+        data_dir=data_dir,
+        bootstrap_file=bootstrap_path,
+        parent_id=ids['parent'],
+        fingerprint='LAB-WIN11-01',
+        wait_policy_seconds=5.0,
+        poll_interval=0.01,
+        transport_factory=lambda url, **kw: _MountedTransport(url, **kw, hooks={('GET', 'policy'): publish_on_second_poll}),
+        status_output=messages.append,
+    ))
+    assert policy_polls[0] == 2
+    assert summary['parent_id'] == ids['parent']
+    assert summary['child_id'] == ids['child']
+    assert summary['policy_version'] == 1
+    assert summary['key_id'] == 'sign-v1'
+
+    config_path = data_dir / 'service.json'
+    assert config_path.is_file() and bootstrap_path.is_file()
+    # Enrollment must NOT create LocalCache or DPAPI key files; LocalSystem owns DPAPI provisioning.
+    assert not (data_dir / 'agent.sqlite3').exists()
+    assert not (data_dir / 'cache.key').exists()
+
+    service_cfg = json.loads(config_path.read_text(encoding='utf-8'))
+    bootstrap_cfg = json.loads(bootstrap_path.read_text(encoding='utf-8'))
+    assert 'python_executable' not in service_cfg
+    assert service_cfg['provision_file'] == str(bootstrap_path.resolve())
+    assert service_cfg['ca_file'] == str(ca_file.resolve())
+    assert service_cfg['identity'] == {
+        'parent_id': ids['parent'],
+        'child_id': ids['child'],
+        'device_id': summary['device_id'],
+    }
+    if os.name != 'nt':
+        assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(bootstrap_path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(bootstrap_path.stat().st_mode) == 0o600
+
+    # No pairing code, device bearer/refresh token, or private key may appear in summary or output.
+    captured = capsys.readouterr()
+    visible = json.dumps(summary) + '\n' + '\n'.join(messages) + '\n' + captured.out + '\n' + captured.err
+    for secret in (
+        code,
+        bootstrap_cfg['tokens']['access_token'],
+        bootstrap_cfg['tokens']['refresh_token'],
+        os.environ['MMT_SIGNING_KEY'],
+        os.environ['MMT_DATA_KEY'],
+    ):
+        assert secret not in visible
+
+    # Staged files must pass the real service_cli.provision() path unchanged.
+    from agent.trust import validate_trust
+    cache = LocalCache(data_dir, DevelopmentProtection(data_dir))
+    try:
+        clock = TrustedClock(cache, elapsed=lambda: 0.0, boot_id='boot-1')
+        service_cli.provision(cache, clock, service_cfg, validate_trust(service_cfg), Path(service_cfg['provision_file']))
+        assert cache.get('tokens')['device_id'] == summary['device_id']
+        assert cache.get('policy')['policy']['policy_version'] == 1
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize('existing_name', ['service.json', 'bootstrap.json', 'agent.sqlite3', 'cache.key'])
+def test_enroll_refuses_implicit_replacement_before_network(tmp_path, monkeypatch, existing_name):
+    monkeypatch.setenv('MMT_DATA_KEY', base64.b64encode(b'd' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY', base64.b64encode(b's' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
+    ca_file, bundle_path = _public_trust(tmp_path / 'tls')
+    data_dir = tmp_path / 'data'
+    data_dir.mkdir()
+    (data_dir / existing_name).write_text('existing', encoding='utf-8')
+
+    def fail_if_called(*args, **kwargs):
+        pytest.fail('Network transport must not be constructed when existing state is present')
+
+    with pytest.raises(FileExistsError, match='Refusing implicit replacement'):
+        asyncio.run(enroll_mod.enroll(
+            server_url='https://127.0.0.1:8008/api/v1',
+            ca_file=ca_file,
+            trust_bundle=bundle_path,
+            code='ABCD2345',
+            dns_upstream='192.168.1.1',
+            interface_indexes=[12],
+            data_dir=data_dir,
+            transport_factory=fail_if_called,
+        ))
+
+
+def test_enroll_rejects_wrong_parent_or_tampered_policy_without_writing_files(server, tmp_path):
+    client, sessions, ids = server
+    parent_headers = login(client)
+    ca_file, bundle_path = _public_trust(tmp_path / 'tls')
+    code = client.post(f'/api/v1/children/{ids["child"]}/pairing', headers=parent_headers).json()['code']
+    data_dir = tmp_path / 'data'
+
+    published = [False]
+    def publish_once():
+        if not published[0]:
+            published[0] = True
+            devices = client.get(f'/api/v1/children/{ids["child"]}/devices').json()
+            publish(client, ids, {'device_id': devices[0]['id']}, parent_headers)
+
+    with pytest.raises(PolicyVerificationError):
+        asyncio.run(enroll_mod.enroll(
+            server_url='https://testserver/api/v1',
+            ca_file=ca_file,
+            trust_bundle=bundle_path,
+            code=code,
+            dns_upstream='192.168.1.1',
+            interface_indexes=[12],
+            data_dir=data_dir,
+            parent_id=ids['other'],  # wrong expected parent UUID
+            wait_policy_seconds=1.0,
+            poll_interval=0.01,
+            transport_factory=lambda url, **kw: _MountedTransport(url, **kw, hooks={('GET', 'policy'): publish_once}),
+        ))
+    assert not (data_dir / 'service.json').exists()
+    assert not (data_dir / 'bootstrap.json').exists()
+
+
+def test_enroll_rejects_untrusted_tls_pin_before_sending_pairing_code(tmp_path, monkeypatch):
+    monkeypatch.setenv('MMT_DATA_KEY', base64.b64encode(b'd' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY', base64.b64encode(b's' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
+    ca_file, bundle_path = _public_trust(tmp_path / 'tls')
+    wrong_bundle = tmp_path / 'wrong-trust.json'
+    trust = json.loads(bundle_path.read_text(encoding='utf-8'))
+    trust['tls_pins'] = ['sha256/' + base64.b64encode(b'x' * 32).decode()]
+    wrong_bundle.write_text(json.dumps(trust), encoding='utf-8')
+
+    tls = TLSConfig(lambda s, r, w: None, ssl_certfile=str(ca_file), ssl_keyfile=str(ca_file.parent / 'key.pem'))
+    tls.load()
+
+    async def exercise():
+        seen = []
+        async def handle(reader, writer):
+            seen.append(await reader.read(4096))
+            writer.close()
+            await writer.wait_closed()
+        listener = await asyncio.start_server(handle, '127.0.0.1', 0, ssl=tls.ssl)
+        port = listener.sockets[0].getsockname()[1]
+        try:
+            with pytest.raises(PinMismatch):
+                await enroll_mod.enroll(
+                    server_url=f'https://127.0.0.1:{port}/api/v1',
+                    ca_file=ca_file,
+                    trust_bundle=wrong_bundle,
+                    code='SECRET99',
+                    dns_upstream='192.168.1.1',
+                    interface_indexes=[12],
+                    data_dir=tmp_path / 'data',
+                )
+            assert all(b'SECRET99' not in chunk for chunk in seen)
+        finally:
+            listener.close()
+            await listener.wait_closed()
+
+    asyncio.run(exercise())
+
+
+def test_frozen_bundle_entry_exposes_enroll_and_spec_includes_hidden_imports(monkeypatch):
+    received = []
+    monkeypatch.setattr(enroll_mod, 'main', lambda argv=None: (received.append(argv), 0)[1])
+    monkeypatch.setattr(sys, 'argv', ['OGK-Agent.exe', 'enroll', '--server', 'https://127.0.0.1:8008/api/v1'])
+    with pytest.raises(SystemExit) as exit_info:
+        bundle_entry.main()
+    assert exit_info.value.code == 0
+    assert received == [['--server', 'https://127.0.0.1:8008/api/v1']]
+
+    spec = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
+    assert "'agent.enroll'" in spec
+    assert "'agent.trust'" in spec
+    assert "'agent.hwid'" in spec

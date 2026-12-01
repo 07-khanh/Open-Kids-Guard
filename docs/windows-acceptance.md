@@ -36,12 +36,33 @@ separate unrestricted emergency device available. No public relay or telemetry.
    for SYSTEM/Administrators; children must not write the executable, DLLs or
    parent directory. Check `icacls` output. Retain console diagnostics; do not
    introduce hidden operation. A service executable is not an interactive UI.
-4. Create `%ProgramData%\OGK-Agent\service.json` and the separate bootstrap file
-   using the exact schema in the service instructions, with provisioned CA,
-   verified SPKI pins, Ed25519 public keys, IDs, LAN resolver and actual IPv4/IPv6
-   adapter indices. `python_executable` is used by source launchers; the frozen
-   build launches its own executable with `--companion`. Paths and CA files
-   must be readable by SYSTEM; secrets must be SYSTEM/Admin only.
+4. Copy the parent-verified server certificate (`cert.pem`) and public trust
+   bundle (`trust.json`, generated with `--include-signing-keys`) to the child
+   device after out-of-band fingerprint verification. In the parent dashboard
+   generate a one-time pairing code, then in an elevated terminal run the
+   frozen enrollment helper to stage `%ProgramData%\OGK-Agent\service.json` and
+   the protected bootstrap file (omit `--code` to enter it via prompt without
+   shell history):
+
+   ```powershell
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' enroll `
+     --server https://192.168.1.10:8008/api/v1 `
+     --ca-file C:\OGK\lab-ca.pem `
+     --trust-bundle C:\OGK\trust.json `
+     --dns-upstream 192.168.1.1 `
+     --interface-index 12
+   ```
+
+   For a brand-new device, the helper enrolls over pinned TLS, prints only the
+   new `device_id`/`child_id` (never tokens or private keys), and waits while
+   the parent publishes policy version 1 in `/parent/`. It verifies the signed
+   policy and authenticated server time before writing `service.json` and
+   `bootstrap.json` under `SYSTEM`/Administrators-only ACLs, refuses implicit
+   replacement of existing state, and does not create `agent.sqlite3` or wrap a
+   DPAPI key. `python_executable` is omitted for the frozen build (which
+   launches its own executable with `--companion`) and required only for source
+   launches (`python -m agent.enroll ... --python-executable C:\OGK\.venv\Scripts\python.exe`).
+   Paths and CA files must be readable by SYSTEM; secrets must be SYSTEM/Admin only.
 5. In an elevated terminal run:
 
    ```powershell

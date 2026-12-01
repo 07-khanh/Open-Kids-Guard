@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import signal
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -63,9 +64,32 @@ def provision(cache, clock, config, keys, path):
     clock.reconcile(instant)
 
 
+def _is_windows():
+    return os.name == 'nt'
+
+
+def companion_interpreter(config, *, frozen=None):
+    """Return companion Python interpreter for source launches, or None when frozen."""
+    if getattr(sys, 'frozen', False) if frozen is None else frozen:
+        return None
+    interpreter = config.get('python_executable')
+    if not isinstance(interpreter, str) or not interpreter.strip():
+        raise ValueError('python_executable is required in service.json for source launches')
+    path = Path(interpreter)
+    if not path.is_file():
+        raise FileNotFoundError(f'Configured python_executable not found: {path}')
+    return str(path)
+
+
+def companion_working_directory(*, frozen=None):
+    if getattr(sys, 'frozen', False) if frozen is None else frozen:
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
+
+
 async def run(config_path, *, directory=None, diagnostic=False, service_mode=False):
     directory = Path(directory) if directory else data_directory()
-    if os.name != 'nt' and not diagnostic:
+    if not _is_windows() and not diagnostic:
         raise OSError('native enforcement requires Windows; use --diagnostic elsewhere')
     config = json.loads(Path(config_path).read_text(encoding='utf-8'))
     from agent.trust import validate_trust
@@ -104,6 +128,7 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
             print(f'Diagnostic companion: python -m agent.child_tray --diagnostic --handoff {path}')
             check, processes, settings = lambda: True, lambda: [], None
         else:
+            interpreter = companion_interpreter(config)
             while True:
                 try:
                     session_id, sid = await asyncio.to_thread(active_session)
@@ -113,7 +138,7 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
             session = issue_session(session_id, sid)
             handoff = WindowsHandoff(directory.parent / 'OGK-Agent-IPC' / str(session_id), session)
             process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
-                working_directory=Path(__file__).resolve().parents[1], python_executable=config['python_executable'])
+                working_directory=companion_working_directory(), python_executable=interpreter)
             check = lambda: active_session() == (session_id, sid)
             processes = WindowsProcesses(session_id)
             settings = SettingsTransaction(WindowsDNSDriver(config['interface_indexes']), SQLiteJournal(cache))

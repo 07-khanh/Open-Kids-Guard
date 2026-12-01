@@ -1,4 +1,4 @@
-"""Single frozen executable: SCM service or interactive companion, never both."""
+"""Single frozen executable: SCM service, admin enrollment, or interactive companion."""
 import sys
 
 
@@ -7,6 +7,9 @@ def main():
         sys.argv.remove('--companion')
         from agent.child_tray import main as companion
         companion()
+    elif len(sys.argv) > 1 and sys.argv[1] in {'enroll', '--enroll'}:
+        from agent.enroll import main as enroll
+        raise SystemExit(enroll(sys.argv[2:]))
     elif len(sys.argv) == 1:
         import servicemanager
         from agent.windows_service import OGKAgentService
