@@ -7,7 +7,8 @@ datas = [(str(root / 'agent' / 'dns_data'), 'agent/dns_data')]
 binaries = []
 hiddenimports = ['agent.windows_service', 'agent.child_tray', 'agent.enroll',
                  'agent.trust', 'agent.local_recovery', 'agent.bundle_check',
-                 'agent.hwid', 'anyio._backends._asyncio', 'httpcore._backends.anyio',
+                 'agent.startup_diagnostics', 'agent.hwid',
+                 'anyio._backends._asyncio', 'httpcore._backends.anyio',
                  'win32timezone',
                  'servicemanager', 'win32service', 'win32serviceutil', 'win32ts',
                  'win32profile', 'win32process', 'win32security', 'win32crypt',

@@ -9,6 +9,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def report_service_failure(exc, tracker, *, data_dir, log_error):
+    """Write protected startup diagnostics and emit a safe Event Log message."""
+    try:
+        summary, log_path = tracker.record_failure(exc, data_dir=data_dir)
+    except Exception:
+        summary = f'OGK-Agent stopped at stage={getattr(tracker, "stage", "unknown")}: {type(exc).__name__}'
+        log_path = None
+    log_error(summary)
+    return summary, log_path
+
+
 if os.name == 'nt':
     import win32service
     import win32serviceutil
@@ -34,19 +45,24 @@ if os.name == 'nt':
                 self.loop.call_soon_threadsafe(self.task.cancel)
 
         def SvcDoRun(self):
-            from agent.service_cli import run
-            from agent.service_platform import data_directory
-            async def serve():
-                self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
-                if not self.stop_requested.is_set():
-                    await run(data_directory() / 'service.json', service_mode=True)
+            from agent.startup_diagnostics import StartupTracker
+            tracker = StartupTracker('service_init')
+            data_dir = Path(os.environ.get('ProgramData', r'C:\ProgramData')) / 'OGK-Agent'
             try:
+                tracker.mark('import_service_modules')
+                from agent.service_cli import run
+                from agent.service_platform import data_directory
+                data_dir = data_directory()
+                async def serve():
+                    self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+                    if not self.stop_requested.is_set():
+                        await run(data_dir / 'service.json', service_mode=True, tracker=tracker)
                 asyncio.run(serve())
             except asyncio.CancelledError:
                 pass
             except Exception as exc:
                 import servicemanager
-                servicemanager.LogErrorMsg('OGK-Agent stopped: ' + type(exc).__name__)
+                report_service_failure(exc, tracker, data_dir=data_dir, log_error=servicemanager.LogErrorMsg)
 
 
 def main():

@@ -40,6 +40,7 @@ CORE_MODULES = (
     'agent.enroll',
     'agent.trust',
     'agent.local_recovery',
+    'agent.startup_diagnostics',
     'agent.app_enforcer',
     'agent.dns_proxy',
     'agent.dns_settings',

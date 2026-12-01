@@ -21,7 +21,8 @@ from shared.contracts.events import SecurityEvent
 class AgentService:
     def __init__(self, *, cache, clock, transport, identity, keys, bridge,
                  processes, dns_upstream, settings=None, dns_port=53, session_check=lambda: True,
-                 recovery_seconds=15):
+                 recovery_seconds=15, startup_tracker=None):
+        self.startup_tracker = startup_tracker
         self.cache, self.clock, self.transport = cache, clock, transport
         self.bridge, self.processes, self.settings = bridge, processes, settings
         self.dns_upstream, self.dns_port, self.session_check = dns_upstream, dns_port, session_check
@@ -31,19 +32,23 @@ class AgentService:
         self.desktop_operation = asyncio.Lock()
         self.worker = self.dns = None
         self.store = SQLiteCounterStore(cache)
+        self._mark('load_cached_policy')
         saved = cache.get('policy')
         if saved is None:
             raise ValueError('provision a signed initial policy and trusted time before service start')
         policy = SignedPolicyEnvelope.model_validate(saved).policy
         time_policy = TimePolicy(policy.daily_quotas.weekday_seconds, policy.daily_quotas.weekend_seconds,
                                  policy.weekly_schedule, policy.timezone)
+        self._mark('load_counter_state')
         state = self.store.load()  # Missing state must not mint fresh quota.
         if cache.get('local_recovery_boot') == clock.boot_id and not clock.uncertain:
             state.rollover_trusted = True
         self.counter = TimeEnforcer(time_policy, state, monotonic=time.monotonic(),
                                     observation=SessionObservation(False, 300))
+        self._mark('init_sync_engine')
         self.engine = SyncEngine(cache=cache, clock=clock, transport=transport, identity=identity,
             keys=keys, counter=self.counter, bridge=bridge, on_policy=self.on_policy, on_command=self.on_command)
+        self._mark('accept_cached_policy')
         self.engine.accept_policy(saved, cached=True)
         self.counter.remaining_override = self.engine.remaining
         self.counter.schedule_override = self.engine.schedule_allowed
@@ -53,7 +58,12 @@ class AgentService:
         self.bridge.appeal_sink = self.queue_appeal
         for kind in self.bridge.transparency:
             self.bridge.transparency[kind] = cache.get('transparency:' + kind, [])
+        self._mark('create_ipc_app')
         self.ipc_app = create_ipc(bridge)
+
+    def _mark(self, stage):
+        if self.startup_tracker is not None:
+            self.startup_tracker.mark(stage)
 
     def active(self):
         return not self.stopping and not self.cache.get('wiped') and not self.clock.expired(self.engine.policy)
@@ -170,16 +180,20 @@ class AgentService:
 
     async def run(self, *, serve_ipc=True):
         import uvicorn
+        self._mark('init_ipc_server')
         server = uvicorn.Server(uvicorn.Config(self.ipc_app, host='127.0.0.1', port=8765,
             access_log=False, proxy_headers=False, log_level='warning')) if serve_ipc else None
         tasks = []
         try:
             if self.settings:
+                self._mark('restore_pending_dns')
                 await asyncio.to_thread(self.settings.restore)
             if server:
+                self._mark('start_ipc_server')
                 tasks.append(asyncio.create_task(server.serve()))
             # Pre-login/startup never enables enforcers before a genuine icon
             # heartbeat. The same bounded recovery applies at startup and later.
+            self._mark('wait_companion_visible')
             deadline = time.monotonic() + self.recovery_seconds
             while not self.bridge.visible():
                 if time.monotonic() >= deadline or self.stop_event.is_set():
@@ -188,11 +202,13 @@ class AgentService:
                     await tasks[0]
                     raise RuntimeError('IPC listener stopped')
                 await asyncio.sleep(0.1)
+            self._mark('send_startup_notice')
             await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe', 'OGK-Agent đã khởi động. Em có thể xem hoạt động và quy tắc.'))
             if self.cache.get('local_recovery_notice'):
                 await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe',
                     'Phụ huynh đã khôi phục thời gian/chính sách tại máy. Thời gian đã dùng vẫn được giữ.'))
                 self.cache.put('local_recovery_notice', False)
+            self._mark('running')
             tasks.extend(asyncio.create_task(coro) for coro in (
                 self.components(), self.supervise(), self.engine.heartbeat_loop(),
                 self.engine.outbox_loop(), self.engine.websocket_loop(), self.engine.browser_loop()))

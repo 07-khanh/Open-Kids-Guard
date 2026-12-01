@@ -390,10 +390,172 @@ def test_frozen_bundle_entry_exposes_enroll_and_spec_includes_hidden_imports(mon
     spec = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
     for module in (
         "'agent.enroll'", "'agent.trust'", "'agent.local_recovery'", "'agent.bundle_check'",
-        "'agent.hwid'", "'anyio._backends._asyncio'", "'httpcore._backends.anyio'",
-        "'uvicorn.loops.asyncio'", "'uvicorn.protocols.http.h11_impl'",
+        "'agent.startup_diagnostics'", "'agent.hwid'", "'anyio._backends._asyncio'",
+        "'httpcore._backends.anyio'", "'uvicorn.loops.asyncio'", "'uvicorn.protocols.http.h11_impl'",
     ):
         assert module in spec
+
+
+def test_startup_diagnostics_captures_stage_cause_traceback_and_redacts_secrets(tmp_path):
+    from agent.startup_diagnostics import LOG_FILENAME, MAX_LOG_BYTES, StartupTracker, sanitize_diagnostic_text
+    from agent.windows_service import report_service_failure
+
+    data_dir = tmp_path / 'ogk-data'
+    data_dir.mkdir(mode=0o700)
+    sentinels = {
+        'service.json': b'{"server_url":"https://127.0.0.1:8008/api/v1"}',
+        'bootstrap.json': b'{"tokens":{"access_token":"secret_bootstrap_token_1234567890abcdef"}}',
+        'cache.key': b'dpapi-wrapped-bytes-do-not-touch',
+        'agent.sqlite3': b'sqlite-placeholder-bytes',
+    }
+    for name, payload in sentinels.items():
+        (data_dir / name).write_bytes(payload)
+
+    access_token = 'tok_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0'
+    refresh_token = 'ref_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0'
+    data_key = base64.b64encode(b'K' * 32).decode('ascii')
+    sig_b64 = base64.b64encode(b'S' * 64).decode('ascii')
+    hex_secret = 'a1b2c3d4' * 8
+    pem_secret = '-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEG\n-----END PRIVATE KEY-----'
+
+    tracker = StartupTracker('service_init')
+    tracker.mark('open_local_cache')
+    tracker.mark('init_ipc_server')
+
+    captured = None
+    try:
+        try:
+            raise AttributeError("'NoneType' object has no attribute 'isatty'")
+        except AttributeError as inner:
+            raise ValueError(
+                f"Unable to configure formatter 'default' access_token={access_token} "
+                f"refresh_token=\"{refresh_token}\" Bearer {access_token} "
+                f"MMT_DATA_KEY={data_key} signature={sig_b64} {hex_secret} {pem_secret}"
+            ) from inner
+    except ValueError as exc:
+        captured = exc
+
+    event_messages = []
+    summary, log_path = report_service_failure(
+        captured, tracker, data_dir=data_dir, log_error=event_messages.append
+    )
+
+    assert log_path == data_dir / LOG_FILENAME
+    assert log_path.is_file()
+    assert event_messages == [summary]
+    assert 'stage=init_ipc_server' in summary
+    assert 'ValueError' in summary
+    assert "Unable to configure formatter 'default'" in summary
+    assert 'cause=AttributeError' in summary
+    assert str(log_path) in summary
+
+    content = log_path.read_text(encoding='utf-8')
+    assert 'stage: init_ipc_server' in content
+    assert 'stages_completed: service_init, open_local_cache' in content
+    assert 'exception_type: ValueError' in content
+    assert 'cause_chain: AttributeError' in content
+    assert 'files_present: service.json=True bootstrap.json=True cache.key=True agent.sqlite3=True' in content
+    assert 'traceback:' in content
+    assert "'NoneType' object has no attribute 'isatty'" in content
+
+    for secret in (access_token, refresh_token, data_key, sig_b64, hex_secret, 'MIGHAgEAMBMGByqGSM49AgEG', 'secret_bootstrap_token'):
+        assert secret not in summary
+        assert secret not in content
+
+    # Safe Python identifiers and Windows paths stay readable after sanitization.
+    safe = sanitize_diagnostic_text(
+        r"File 'C:\Program Files\OGK-Agent\_internal\uvicorn\logging.py', in WindowsProtectedFiles: token enrollment binding mismatch"
+    )
+    assert r'C:\Program Files\OGK-Agent\_internal\uvicorn\logging.py' in safe
+    assert 'WindowsProtectedFiles' in safe
+    assert 'token enrollment binding mismatch' in safe
+
+    if os.name != 'nt':
+        assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+
+    # Existing enrollment/cache files must remain completely untouched.
+    for name, payload in sentinels.items():
+        assert (data_dir / name).read_bytes() == payload
+
+    # Bounded log growth check.
+    log_path.write_text('x' * (MAX_LOG_BYTES + 1024) + '\n', encoding='utf-8')
+    tracker.record_failure(ValueError('bounded check'), data_dir=data_dir)
+    assert log_path.stat().st_size <= MAX_LOG_BYTES
+    assert 'bounded check' in log_path.read_text(encoding='utf-8')
+
+
+def test_service_cli_tracker_records_exact_failure_stage_and_preserves_cache(tmp_path, monkeypatch):
+    from agent.startup_diagnostics import StartupTracker
+    from agent.windows_service import report_service_failure
+
+    monkeypatch.setenv('MMT_DATA_KEY', base64.b64encode(b'd' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY', base64.b64encode(b's' * 32).decode())
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+
+    ca_file, bundle_path = _public_trust(tmp_path / 'tls')
+    trust = json.loads(bundle_path.read_text(encoding='utf-8'))
+
+    data_dir = tmp_path / 'data'
+    cache = LocalCache(data_dir, DevelopmentProtection(data_dir))
+    cache.put('policy', {'policy': {}, 'signature': 'x'})
+    cache.close()
+    key_before = (data_dir / 'cache.key').read_bytes()
+    bootstrap_path = data_dir / 'bootstrap.json'
+    bootstrap_path.write_text('{"tokens":{"access_token":"never_log_this_token_0123456789abcdef"}}', encoding='utf-8')
+
+    config = {
+        'server_url': 'https://127.0.0.1:8008/api/v1',
+        'ca_file': str(ca_file),
+        'tls_pins': trust['tls_pins'],
+        'signing_keys': trust['signing_keys'],
+        'identity': {
+            'parent_id': '00000000-0000-4000-8000-000000000001',
+            'child_id': '00000000-0000-4000-8000-000000000002',
+            'device_id': '00000000-0000-4000-8000-000000000003',
+        },
+        'dns_upstream': '192.168.1.1',
+        'interface_indexes': [12],
+        'provision_file': str(bootstrap_path),
+    }
+    config_path = data_dir / 'service.json'
+    config_path.write_text(json.dumps(config), encoding='utf-8')
+
+    class FakeHandoff:
+        def __init__(self, directory, session):
+            self.path = Path(directory) / 'session.json'
+        def pickup(self):
+            pass
+        def close(self):
+            pass
+
+    class FakeProcess:
+        def Close(self):
+            pass
+
+    monkeypatch.setattr(service_cli, '_is_windows', lambda: True)
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: DevelopmentProtection(d))
+    monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
+    monkeypatch.setattr(service_cli, 'active_session', lambda: (0, 'S-1-5-21-1'))
+    monkeypatch.setattr(service_cli, 'WindowsHandoff', FakeHandoff)
+    monkeypatch.setattr(service_cli, 'launch_companion', lambda sid, handoff, **kw: FakeProcess())
+    monkeypatch.setattr(service_cli, 'WindowsProcesses', lambda sid: (_ for _ in ()).throw(ValueError('explicit interactive Windows session required')))
+
+    tracker = StartupTracker('service_init')
+    with pytest.raises(ValueError, match='explicit interactive Windows session required') as exc_info:
+        asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True, tracker=tracker))
+
+    logged = []
+    summary, log_path = report_service_failure(exc_info.value, tracker, data_dir=data_dir, log_error=logged.append)
+    assert tracker.stage == 'init_windows_adapters'
+    assert 'open_local_cache' in tracker.completed
+    assert 'launch_companion' in tracker.completed
+    assert 'stage=init_windows_adapters: ValueError: explicit interactive Windows session required' in summary
+    assert log_path is not None and log_path.is_file()
+    assert 'never_log_this_token' not in log_path.read_text(encoding='utf-8')
+    assert (data_dir / 'cache.key').read_bytes() == key_before
+    assert bootstrap_path.exists()
 
 
 def test_bundle_self_check_succeeds_without_optional_sniffio_wmi_or_trio(monkeypatch):
