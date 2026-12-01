@@ -38,24 +38,23 @@ if [ ! -x "$VENV_PYTHON" ]; then
     fi
 fi
 
-# 3. Kiểm tra và cài đặt thư viện (tự động lọc bỏ pywin32 trên Linux)
-if ! "$VENV_PYTHON" -c "import fastapi, uvicorn, sqlalchemy, pydantic, websockets, tzdata" >/dev/null 2>&1; then
-    echo "[*] Đang cài đặt thư viện cần thiết cho Server..."
-    "$VENV_PIP" install --upgrade pip >/dev/null 2>&1
-    if [ -f "requirements.txt" ]; then
-        grep -v -iE "^pywin32" requirements.txt > .req_server_linux.tmp
-        "$VENV_PIP" install -r .req_server_linux.tmp
-        rm -f .req_server_linux.tmp
-    else
-        "$VENV_PIP" install "fastapi" "uvicorn[standard]" "sqlalchemy" "pydantic" "websockets" "tzdata"
-    fi
-
+# 3. Kiểm tra và cài đặt thư viện Backend
+if ! "$VENV_PYTHON" -c "import fastapi, uvicorn, sqlalchemy, pydantic, websockets, tzdata, passlib, cryptography" >/dev/null 2>&1; then
+    echo "[*] Đang cài đặt thư viện Backend từ requirements/backend.txt..."
+    "$VENV_PIP" install -r requirements/backend.txt
     if [ $? -ne 0 ]; then
         echo "[LỖI] Cài đặt thư viện thất bại! Vui lòng kiểm tra kết nối mạng."
         exit 1
     fi
     echo "[OK] Hoàn tất cài đặt thư viện."
     echo ""
+fi
+
+if [ -z "${MMT_TLS_CERT:-}" ] || [ -z "${MMT_TLS_KEY:-}" ]; then
+    echo "[LỖI] Thiếu biến môi trường MMT_TLS_CERT và MMT_TLS_KEY (bắt buộc HTTPS/TLS 1.2+)."
+    echo "Xem docs/auth-and-trust.md để tạo chứng chỉ cục bộ bằng:"
+    echo "  .venv/bin/python -m backend.scripts.lab_tls --out lab-tls --host localhost --host 127.0.0.1 --host <LAN-IP> --include-signing-keys"
+    exit 1
 fi
 
 # 4. Giải phóng cổng 8008 nếu đang bị chiếm bởi phiên chạy cũ
@@ -89,20 +88,10 @@ trap 'exit 143' TERM
 # 6. Tự động lấy địa chỉ IP LAN của máy Cha Mẹ
 LAN_IP=$("$VENV_PYTHON" -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 80)); print(s.getsockname()[0]); s.close()" 2>/dev/null || echo "127.0.0.1")
 
-if [ -z "${MMT_PARENT_PASSWORD:-}" ]; then
-    read -r -s -p "Đặt mật khẩu cho tài khoản parent: " MMT_PARENT_PASSWORD
-    echo
-    if [ -z "$MMT_PARENT_PASSWORD" ]; then
-        echo "[LỖI] Cần đặt mật khẩu phụ huynh."
-        exit 1
-    fi
-fi
-export MMT_PARENT_PASSWORD
-
-# 7. Khởi động Backend
-echo "[*] Đang khởi động Máy chủ Backend (Cổng $PORT)..."
+# 7. Khởi động Backend (HTTPS/TLS 1.2+)
+echo "[*] Đang khởi động Máy chủ Backend HTTPS (Cổng $PORT)..."
 export PYTHONPATH="$BASE_DIR:${PYTHONPATH:-}"
-"$VENV_PYTHON" -m uvicorn backend.app.main:app --host 0.0.0.0 --port "$PORT" &
+"$VENV_PYTHON" -m backend.serve --host 0.0.0.0 --port "$PORT" &
 SERVER_PID=$!
 
 # 8. Chờ máy chủ thực sự sẵn sàng nhận kết nối (tối đa 15 lần x 0.5s)
@@ -126,7 +115,7 @@ fi
 
 # 9. Mở trình duyệt (Hỗ trợ cả khi đang chạy dưới quyền sudo hoặc user thường)
 echo "[*] Đang mở Trạm Phụ Huynh trên trình duyệt..."
-TARGET_URL="http://localhost:$PORT/parent"
+TARGET_URL="https://localhost:$PORT/parent/"
 if [ "${EUID:-$(id -u)}" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
     sudo -u "$SUDO_USER" xdg-open "$TARGET_URL" >/dev/null 2>&1 &
 elif command -v xdg-open >/dev/null 2>&1; then
@@ -137,10 +126,10 @@ fi
 
 echo ""
 echo "========================================================"
-echo " ✅ HỆ THỐNG ĐÃ SẴN SÀNG!"
-echo " • Địa chỉ trên máy này : http://localhost:$PORT/parent"
-echo " • Địa chỉ LAN Cha Mẹ   : http://$LAN_IP:$PORT/parent"
-echo " • Địa chỉ Góc Con Cái  : http://$LAN_IP:$PORT/child"
+echo " [OK] HỆ THỐNG HTTPS ĐÃ SẴN SÀNG!"
+echo " • Địa chỉ trên máy này : https://localhost:$PORT/parent/"
+echo " • Địa chỉ LAN Cha Mẹ   : https://$LAN_IP:$PORT/parent/"
+echo " • Địa chỉ Góc Con Cái  : https://$LAN_IP:$PORT/child/"
 echo " (Nhấn Ctrl+C để dừng hệ thống)"
 echo "========================================================"
 echo ""

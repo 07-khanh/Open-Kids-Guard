@@ -359,6 +359,8 @@ charged byte counters are queryable only inside that protected directory.
 | domain_usage.day | Named-budget reset day | Current household day | Same | SYSTEM |
 | domain_usage.domains | Minimized domain duration counters | Current household day | Same | SYSTEM |
 | domain_usage.categories | Six-category duration counters | Current household day | Same | SYSTEM |
+| app_usage.day | Named-app budget reset day | Current household day | Same | SYSTEM |
+| app_usage.apps | Executable-basename foreground duration counters | Current household day | Same | SYSTEM |
 | command_state.sequence | Highest observed command sequence | Until wipe | Same | SYSTEM |
 | command_state.manual_sequence | Order manual lock/unlock | Until wipe | Same | SYSTEM |
 | command_state.manual_lock | Current manual restriction | Until cleared/wipe | Same | SYSTEM; child status |

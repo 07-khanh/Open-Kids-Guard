@@ -7,7 +7,7 @@ from uuid import uuid4
 import psutil
 import pytest
 
-from agent.app_enforcer import AppEnforcer, ExecutableHashes, IdentityFault
+from agent.app_enforcer import AppEnforcer, AppTiming, ExecutableHashes, IdentityFault
 from agent.counter_store import CounterStore
 from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
 from agent.time_enforcer import SessionObservation, TimeEnforcer, TimePolicy
@@ -346,6 +346,62 @@ def test_worker_block_event_and_notice(tmp_path):
     assert events[0].type == "blocked_app"
     assert events[0].subject == "game.exe"
     assert notices[0].name == "game.exe"
+
+
+def test_per_app_daily_limit_enforces_persists_survives_rename_and_resets_next_day(tmp_path):
+    class MemoryCache(dict):
+        def get(self, key, default=None):
+            return super().get(key, default)
+        def put(self, key, value):
+            self[key] = value
+
+    game = tmp_path / "game.exe"
+    game.write_bytes(b"limited game binary")
+    study = tmp_path / "study.exe"
+    study.write_bytes(b"unlimited study binary")
+    game_hash = ExecutableHashes().digest(game)
+    study_hash = ExecutableHashes().digest(study)
+
+    app_rules = [
+        AppRule(process_name="game.exe", sha256=game_hash, action="allow", daily_limit_seconds=2),
+        AppRule(process_name="study.exe", sha256=study_hash, action="allow", daily_limit_seconds=None),
+    ]
+    instance, events, _, notices, _ = worker(tmp_path, quota=3600, app_rules=app_rules)
+    cache = MemoryCache()
+    instance.app_timing = AppTiming(cache)
+    game_proc = Process(game)
+    study_proc = Process(study)
+    instance.processes = lambda: [game_proc, study_proc]
+    instance.foreground = lambda: "game.exe"
+
+    # First active second: app_start recorded, under 2s limit -> still allowed.
+    instance.step(monotonic=1, wall_time=MONDAY + timedelta(seconds=1))
+    assert not game_proc.terminated and not study_proc.terminated
+
+    # Two more active seconds charge game.exe to 2s -> terminated with explanation; study.exe untouched.
+    instance.step(monotonic=2, wall_time=MONDAY + timedelta(seconds=2))
+    assert not game_proc.terminated
+    instance.step(monotonic=3, wall_time=MONDAY + timedelta(seconds=3))
+    assert game_proc.terminated
+    assert not study_proc.terminated
+    assert any(e.type == "blocked_app" and e.subject == "game.exe" for e in events)
+    assert any(n.name == "game.exe" and "hết thời gian" in n.reason for n in notices)
+
+    # Renaming the exhausted binary cannot bypass its enrolled daily budget.
+    renamed = game.rename(tmp_path / "disguised.exe")
+    disguised_proc = Process(renamed)
+    instance.processes = lambda: [disguised_proc]
+    instance.scan_apps()
+    assert disguised_proc.terminated
+
+    # Next trusted day resets the per-app daily budget.
+    next_day = MONDAY + timedelta(days=1)
+    instance.counter.reconcile_time(next_day)
+    instance.step(monotonic=4, wall_time=next_day, scan_apps=False)
+    fresh_proc = Process(renamed)
+    instance.processes = lambda: [fresh_proc]
+    instance.scan_apps()
+    assert not fresh_proc.terminated
 
 
 def test_worker_refuses_hidden_companion_and_persistence_failure(tmp_path):

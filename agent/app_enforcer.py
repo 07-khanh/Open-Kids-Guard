@@ -136,12 +136,38 @@ class AppDecision:
     author: str = "Phụ huynh"
 
 
+class AppTiming:
+    """Persisted per-day foreground duration counters by executable basename."""
+    def __init__(self, cache):
+        self.cache = cache
+
+    def add(self, day, executable, seconds):
+        if not executable or seconds <= 0:
+            return
+        value = self.cache.get("app_usage", {})
+        if value.get("day") != day:
+            value = {"day": day, "apps": {}}
+        key = executable.casefold()
+        value["apps"][key] = value["apps"].get(key, 0) + seconds
+        self.cache.put("app_usage", value)
+
+    def used(self, day, executable):
+        if not executable:
+            return 0
+        value = self.cache.get("app_usage", {})
+        if value.get("day") != day:
+            return 0
+        return value["apps"].get(executable.casefold(), 0)
+
+
 class AppEnforcer:
-    def __init__(self, rules=(), *, hashes=None, emergency_hashes=frozenset()):
+    def __init__(self, rules=(), *, hashes=None, emergency_hashes=frozenset(),
+                 used_seconds=lambda name: 0):
         self.rules = tuple(rules)
         self.hashes = hashes or ExecutableHashes()
         # Trusted installation identities only; policy cannot replace exemptions.
         self.emergency_hashes = frozenset(emergency_hashes)
+        self.used_seconds = used_seconds
         self.fault = lambda: None
 
     def decision(self, name, digest):
@@ -150,6 +176,15 @@ class AppEnforcer:
         for rule in self.rules:
             if rule.action in {"block", "ask"} and (rule.process_name.casefold() == name.casefold() or rule.sha256 == digest):
                 return AppDecision(name, "Ứng dụng bị chặn theo quy tắc của phụ huynh")
+        # Explicit per-app daily limits match by enrolled hash or process name
+        # so renaming an enrolled executable cannot mint a fresh daily budget.
+        for rule in self.rules:
+            if rule.daily_limit_seconds is None:
+                continue
+            if rule.sha256 == digest or rule.process_name.casefold() == name.casefold():
+                names = {name.casefold(), rule.process_name.casefold()}
+                if sum(self.used_seconds(target) for target in names) >= rule.daily_limit_seconds:
+                    return AppDecision(name, "Ứng dụng đã hết thời gian sử dụng hôm nay")
         # Unknown programs remain allowed. A familiar filename is never proof of
         # an allow rule; explicit blocks above always win over allow identities.
         return None

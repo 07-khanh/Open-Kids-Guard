@@ -74,6 +74,9 @@ installation directory.
 3. For ambiguous reboot/reset only, stage the verified instant:
 
    ```powershell
+   # Frozen Windows bundle:
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' recover --trusted-time "2026-11-30T10:00:00Z"
+   # Source development environment:
    .\.venv\Scripts\python.exe -m agent.local_recovery --trusted-time "2026-11-30T10:00:00Z"
    ```
 
@@ -86,6 +89,9 @@ installation directory.
    expiry. Copy only its returned envelope to a parent-controlled file, then run:
 
    ```powershell
+   # Frozen Windows bundle:
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' recover --trusted-time "2026-11-30T10:00:00Z" --policy "C:\Parent\fresh-policy.json"
+   # Source development environment:
    .\.venv\Scripts\python.exe -m agent.local_recovery --trusted-time "2026-11-30T10:00:00Z" --policy "C:\Parent\fresh-policy.json"
    ```
 

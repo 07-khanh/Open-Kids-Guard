@@ -1,4 +1,4 @@
-"""Single frozen executable: SCM service, admin enrollment, or interactive companion."""
+"""Single frozen executable: SCM service, admin CLI tools, or interactive companion."""
 import sys
 
 
@@ -10,6 +10,12 @@ def main():
     elif len(sys.argv) > 1 and sys.argv[1] in {'enroll', '--enroll'}:
         from agent.enroll import main as enroll
         raise SystemExit(enroll(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'trust', '--trust'}:
+        from agent.trust import main as trust
+        raise SystemExit(trust(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'recover', '--recover'}:
+        from agent.local_recovery import main as recover
+        raise SystemExit(recover(sys.argv[2:]))
     elif len(sys.argv) == 1:
         import servicemanager
         from agent.windows_service import OGKAgentService

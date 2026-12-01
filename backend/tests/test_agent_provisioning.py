@@ -356,15 +356,29 @@ def test_enroll_rejects_untrusted_tls_pin_before_sending_pairing_code(tmp_path, 
 
 
 def test_frozen_bundle_entry_exposes_enroll_and_spec_includes_hidden_imports(monkeypatch):
+    from agent import local_recovery, trust
+
     received = []
-    monkeypatch.setattr(enroll_mod, 'main', lambda argv=None: (received.append(argv), 0)[1])
-    monkeypatch.setattr(sys, 'argv', ['OGK-Agent.exe', 'enroll', '--server', 'https://127.0.0.1:8008/api/v1'])
-    with pytest.raises(SystemExit) as exit_info:
-        bundle_entry.main()
-    assert exit_info.value.code == 0
-    assert received == [['--server', 'https://127.0.0.1:8008/api/v1']]
+    monkeypatch.setattr(enroll_mod, 'main', lambda argv=None: (received.append(('enroll', argv)), 0)[1])
+    monkeypatch.setattr(trust, 'main', lambda argv=None: (received.append(('trust', argv)), 0)[1])
+    monkeypatch.setattr(local_recovery, 'main', lambda argv=None: (received.append(('recover', argv)), 0)[1])
+
+    for subcommand, flags in [
+        ('enroll', ['--server', 'https://127.0.0.1:8008/api/v1']),
+        ('trust', ['--config', 'service.json', '--bundle', 'trust.json']),
+        ('recover', ['--trusted-time', '2026-12-01T00:00:00Z']),
+    ]:
+        monkeypatch.setattr(sys, 'argv', ['OGK-Agent.exe', subcommand, *flags])
+        with pytest.raises(SystemExit) as exit_info:
+            bundle_entry.main()
+        assert exit_info.value.code == 0
+
+    assert received == [
+        ('enroll', ['--server', 'https://127.0.0.1:8008/api/v1']),
+        ('trust', ['--config', 'service.json', '--bundle', 'trust.json']),
+        ('recover', ['--trusted-time', '2026-12-01T00:00:00Z']),
+    ]
 
     spec = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
-    assert "'agent.enroll'" in spec
-    assert "'agent.trust'" in spec
-    assert "'agent.hwid'" in spec
+    for module in ("'agent.enroll'", "'agent.trust'", "'agent.local_recovery'", "'agent.hwid'"):
+        assert module in spec

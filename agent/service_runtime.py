@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from agent.app_enforcer import AppDecision
+from agent.app_enforcer import AppDecision, AppTiming
 from agent.dns_proxy import DNSProxy, Upstream
 from agent.domain_filter import DomainFilter
 from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
@@ -48,6 +48,7 @@ class AgentService:
         self.counter.remaining_override = self.engine.remaining
         self.counter.schedule_override = self.engine.schedule_allowed
         self.browser_timing = BrowserTiming(cache)
+        self.app_timing = AppTiming(cache)
         self.engine.browser_timing = self.browser_timing
         self.bridge.appeal_sink = self.queue_appeal
         for kind in self.bridge.transparency:
@@ -115,6 +116,7 @@ class AgentService:
                 security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
                 tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app)
             self.worker.browser_timing = self.browser_timing
+            self.worker.app_timing = self.app_timing
             self.worker.domain_activity_sink = lambda event, category: self.collect('activity', {
                 'event': event.model_dump(mode='json'), 'attribution_category': category.value})
             self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')

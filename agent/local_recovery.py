@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from uuid import UUID, uuid4
 from shared.contracts.events import SecurityEvent
@@ -55,11 +56,14 @@ def recover(cache, clock, config, keys, request):
         pass  # persistent collection-gap evidence already records failed admission
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Stage parent recovery for the stopped Windows SYSTEM service')
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog='OGK-Agent recover' if getattr(sys, 'frozen', False) else 'python -m agent.local_recovery',
+        description='Stage parent recovery for the stopped Windows SYSTEM service',
+    )
     parser.add_argument('--trusted-time', required=True, help='Parent-verified UTC ISO timestamp')
     parser.add_argument('--policy', type=Path, help='Fresh signed policy envelope, required to resume an expired policy')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if os.name != 'nt' or not ctypes.windll.shell32.IsUserAnAdmin():
         raise PermissionError('Recovery requires an elevated parent administrator on Windows')
     import win32service

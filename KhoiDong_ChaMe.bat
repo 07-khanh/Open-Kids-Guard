@@ -38,15 +38,10 @@ if not exist ".venv\Scripts\python.exe" (
 call ".venv\Scripts\activate.bat"
 
 :: 4. Kiểm tra và cài đặt thư viện nếu thiếu
-python -c "import fastapi, uvicorn, sqlalchemy, pydantic, websockets, tzdata" >nul 2>&1
+python -c "import fastapi, uvicorn, sqlalchemy, pydantic, websockets, tzdata, passlib, cryptography" >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [*] Đang tự động kiểm tra và cài đặt thư viện cần thiết...
-    python -m pip install --upgrade pip >nul 2>&1
-    if exist "requirements.txt" (
-        pip install -r requirements.txt
-    ) else (
-        pip install fastapi uvicorn[standard] sqlalchemy pydantic websockets tzdata
-    )
+    echo [*] Đang cài đặt thư viện Backend từ requirements\backend.txt...
+    python -m pip install -r requirements\backend.txt
     if !errorlevel! neq 0 (
         echo [LỖI] Cài đặt thư viện thất bại! Vui lòng kiểm tra kết nối mạng.
         pause
@@ -54,6 +49,20 @@ if %errorlevel% neq 0 (
     )
     echo [OK] Đã cài đặt xong thư viện.
     echo.
+)
+
+:: 4b. Kiểm tra cấu hình TLS 1.2+ bắt buộc
+if not defined MMT_TLS_CERT (
+    echo [LỖI] Thiếu biến môi trường MMT_TLS_CERT và MMT_TLS_KEY ^(bắt buộc HTTPS/TLS 1.2+^).
+    echo Xem docs\auth-and-trust.md để tạo chứng chỉ cục bộ bằng:
+    echo   .venv\Scripts\python.exe -m backend.scripts.lab_tls --out lab-tls --host localhost --host 127.0.0.1 --host ^<LAN-IP^> --include-signing-keys
+    pause
+    exit /b 1
+)
+if not defined MMT_TLS_KEY (
+    echo [LỖI] Thiếu biến môi trường MMT_TLS_KEY ^(bắt buộc HTTPS/TLS 1.2+^).
+    pause
+    exit /b 1
 )
 
 :: 5. Giải phóng cổng 8008 nếu có tiến trình cũ bị treo từ lần chạy trước
@@ -90,7 +99,7 @@ for /l %%x in (1, 1, 10) do (
 if "!SERVER_UP!"=="0" (
     echo [LỖI] Máy chủ Backend không thể khởi động trên cổng 8008!
     echo Vui lòng kiểm tra lại tiến trình hoặc chạy lệnh sau để kiểm tra lỗi:
-    echo   .venv\Scripts\python.exe -m uvicorn backend.app.main:app --port 8008
+    echo   .venv\Scripts\python.exe -m backend.serve --port 8008
     echo.
     pause
     exit /b 1
@@ -98,15 +107,15 @@ if "!SERVER_UP!"=="0" (
 
 :server_ready
 echo [*] Đang mở Trạm Phụ Huynh trên trình duyệt...
-start "" "http://localhost:8008/parent"
+start "" "https://localhost:8008/parent/"
 
 echo.
 echo ========================================================
-echo  [OK] HỆ THỐNG ĐÃ SẴN SÀNG!
+echo  [OK] HỆ THỐNG HTTPS ĐÃ SẴN SÀNG!
 echo.
-echo  - Địa chỉ trên máy này : http://localhost:8008/parent
-echo  - Địa chỉ trong mạng LAN: http://!LAN_IP!:8008/parent
-echo  - Địa chỉ cho máy con  : http://!LAN_IP!:8008/child
+echo  - Địa chỉ trên máy này : https://localhost:8008/parent/
+echo  - Địa chỉ trong mạng LAN: https://!LAN_IP!:8008/parent/
+echo  - Địa chỉ cho máy con  : https://!LAN_IP!:8008/child/
 echo.
 echo  ^(Nhấn phím bất kỳ tại cửa sổ này để DỪNG toàn bộ hệ thống^)
 echo ========================================================

@@ -37,7 +37,11 @@ class EnforcementWorker:
         self.policy, self.counter, self.store = policy, counter, store
         self.session, self.processes, self.tray = session, processes, tray
         self.activity_sink, self.security_sink = activity_sink, security_sink
-        self.apps = AppEnforcer(policy.app_rules, emergency_hashes=emergency_hashes)
+        self.apps = AppEnforcer(
+            policy.app_rules,
+            emergency_hashes=emergency_hashes,
+            used_seconds=lambda name: self.app_timing.used(self.counter.state.period, name) if self.app_timing else 0,
+        )
         self._expired_notice = False
         self._stopped = False
         self.restrictions_active = restrictions_active
@@ -45,6 +49,7 @@ class EnforcementWorker:
         self._foreground = None
         self._fraction = 0
         self.browser_timing = None
+        self.app_timing = None
         self.domain_activity_sink = None
 
     def event(self, kind, subject="mmt-agent.exe"):
@@ -91,9 +96,11 @@ class EnforcementWorker:
                 else:
                     self.activity_sink(event)
                 self._fraction -= seconds
+            delta = max(0, self.counter.state.used_seconds - previous_used)
             if domain:
-                self.browser_timing.add(self.policy, self.counter.state.period, domain,
-                    max(0, self.counter.state.used_seconds - previous_used))
+                self.browser_timing.add(self.policy, self.counter.state.period, domain, delta)
+            elif self.app_timing and delta:
+                self.app_timing.add(self.counter.state.period, name, delta)
         self._foreground = target
         for seconds in result.warnings:
             self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))

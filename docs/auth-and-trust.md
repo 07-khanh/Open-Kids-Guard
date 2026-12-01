@@ -127,7 +127,10 @@ a retired pin. This controlled restart uses the normal visible-service lifecycle
    If a stable private CA signs both certificates, its existing CA bundle suffices.
    Stage trust on each agent:
 
-   ```sh
+   ```powershell
+   # Frozen Windows bundle:
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' trust --config "$env:ProgramData\OGK-Agent\service.json" --bundle next\trust.json --ca-file overlap-ca.pem
+   # Source development environment:
    python -m agent.trust --config service.json --bundle next/trust.json --ca-file overlap-ca.pem
    ```
 
@@ -145,7 +148,10 @@ a retired pin. This controlled restart uses the normal visible-service lifecycle
    bundle containing only the next pin and `sign-v2` public key. Stop each agent,
    retire old trust, and restart:
 
-   ```sh
+   ```powershell
+   # Frozen Windows bundle:
+   & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' trust --config "$env:ProgramData\OGK-Agent\service.json" --bundle final-trust.json --ca-file next\cert.pem --replace
+   # Source development environment:
    python -m agent.trust --config service.json --bundle final-trust.json --ca-file next/cert.pem --replace
    ```
 
