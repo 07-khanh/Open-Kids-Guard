@@ -9,7 +9,11 @@ import psutil
 
 
 class IdentityFault(OSError):
-    pass
+    def __init__(self, message, *, stage=None, expected=None, actual=None):
+        super().__init__(message)
+        self.stage = stage
+        self.expected = expected
+        self.actual = actual
 
 
 class ExecutableHashes:
@@ -19,17 +23,62 @@ class ExecutableHashes:
     timestamp strictly older than the filesystem timestamp granularity window
     (preventing stale hits when a file is rewritten in-place with the same size
     inside one Windows NTFS/FAT clock tick) without clock rollback.
+
+    On Windows (CPython 3.12+/3.13), os.stat() reports CreationTime in
+    st_ctime_ns whereas os.fstat() reports NTFS ChangeTime in st_ctime_ns; both
+    report CreationTime in st_birthtime_ns. Cross-API path checks therefore use
+    st_birthtime_ns on Windows while handle-to-handle checks still verify
+    st_ctime_ns (NTFS ChangeTime) to catch in-place modification during hashing.
     """
     RACY_WINDOW_NS = 2_000_000_000
+    POSIX_FIELDS = ("dev", "ino", "size", "mtime_ns", "ctime_ns")
+    WINDOWS_FIELDS = ("dev", "ino", "size", "mtime_ns", "birthtime_ns")
+    HANDLE_FIELDS = ("dev", "ino", "size", "mtime_ns", "ctime_ns", "birthtime_ns")
 
-    def __init__(self, *, clock_ns=time.time_ns, racy_window_ns=RACY_WINDOW_NS):
+    def __init__(self, *, clock_ns=time.time_ns, racy_window_ns=RACY_WINDOW_NS,
+                 use_birthtime=None):
         self._cache = {}
         self._clock_ns = clock_ns
         self._racy_window_ns = racy_window_ns
+        self._use_birthtime = (os.name == "nt") if use_birthtime is None else bool(use_birthtime)
+        self._path_fields = self.WINDOWS_FIELDS if self._use_birthtime else self.POSIX_FIELDS
+
+    def _path_signature(self, stat):
+        if self._use_birthtime:
+            creation_ns = getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)
+            return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, creation_ns)
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    @staticmethod
+    def _handle_signature(stat):
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            getattr(stat, "st_birthtime_ns", None),
+        )
 
     @staticmethod
     def signature(stat):
         return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    @staticmethod
+    def _changed(stage, fields, expected, actual):
+        expected_map = dict(zip(fields, expected))
+        actual_map = dict(zip(fields, actual))
+        diff = ", ".join(
+            f"{field}: {expected_map[field]} != {actual_map[field]}"
+            for field in fields
+            if expected_map[field] != actual_map[field]
+        )
+        return IdentityFault(
+            f"executable_changed ({stage}; {diff}; expected={expected_map}; actual={actual_map})",
+            stage=stage,
+            expected=expected_map,
+            actual=actual_map,
+        )
 
     @staticmethod
     def _has_identity(sig):
@@ -42,7 +91,7 @@ class ExecutableHashes:
         path = Path(filename)
         try:
             now_ns = self._clock_ns()
-            before = self.signature(path.stat())
+            before = self._path_signature(path.stat())
             key = os.path.normcase(str(path.absolute()))
             cached = self._cache.get(key)
             if (cached and cached[0] == before
@@ -50,21 +99,26 @@ class ExecutableHashes:
                     and self._cacheable(before, cached[2])):
                 return cached[1]
             with path.open("rb") as stream:
-                opened = self.signature(os.fstat(stream.fileno()))
+                opened_stat = os.fstat(stream.fileno())
+                opened = self._path_signature(opened_stat)
+                opened_handle = self._handle_signature(opened_stat)
                 if self._has_identity(before):
                     if opened != before:
-                        raise IdentityFault("executable_changed")
+                        raise self._changed("before_stat->opened_fstat", self._path_fields, before, opened)
                 elif opened[2:] != before[2:]:
-                    raise IdentityFault("executable_changed")
+                    raise self._changed("before_stat->opened_fstat", self._path_fields, before, opened)
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                if self.signature(os.fstat(stream.fileno())) != opened:
-                    raise IdentityFault("executable_changed")
-            after = self.signature(path.stat())
+                after_handle = self._handle_signature(os.fstat(stream.fileno()))
+                if after_handle != opened_handle:
+                    raise self._changed("opened_fstat->after_fstat", self.HANDLE_FIELDS, opened_handle, after_handle)
+            after = self._path_signature(path.stat())
             if self._has_identity(after):
                 if after != opened:
-                    raise IdentityFault("executable_changed")
+                    raise self._changed("opened_fstat->after_stat", self._path_fields, opened, after)
             elif after[2:] != opened[2:]:
-                raise IdentityFault("executable_changed")
+                raise self._changed("opened_fstat->after_stat", self._path_fields, opened, after)
+        except IdentityFault:
+            raise
         except OSError as exc:
             raise IdentityFault("executable_identity_unavailable") from exc
         cached_at = self._clock_ns()

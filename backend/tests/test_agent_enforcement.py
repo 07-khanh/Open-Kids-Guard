@@ -284,6 +284,7 @@ def test_executable_hash_handles_windows_findfirstfile_zero_identity_fallback(tm
             return SimpleNamespace(
                 st_dev=0, st_ino=0, st_size=result.st_size,
                 st_mtime_ns=result.st_mtime_ns, st_ctime_ns=result.st_ctime_ns,
+                st_birthtime_ns=getattr(result, "st_birthtime_ns", result.st_ctime_ns),
             )
         return result
 
@@ -464,8 +465,95 @@ def test_same_file_change_during_hash_is_an_identity_fault(tmp_path, monkeypatch
         path.write_bytes(b"changed while reading")
         return result
     monkeypatch.setattr(hashlib, "file_digest", mutate)
-    with pytest.raises(IdentityFault):
+    with pytest.raises(IdentityFault, match="executable_changed") as exc_info:
         ExecutableHashes().digest(path)
+    fault = exc_info.value
+    assert fault.stage == "opened_fstat->after_fstat"
+    assert set(fault.expected) == {"dev", "ino", "size", "mtime_ns", "ctime_ns", "birthtime_ns"}
+    assert set(fault.actual) == {"dev", "ino", "size", "mtime_ns", "ctime_ns", "birthtime_ns"}
+    assert fault.expected["size"] == len(b"initial")
+    assert fault.actual["size"] == len(b"changed while reading")
+    assert "size:" in str(fault)
+
+
+def test_atomic_replacement_during_hash_is_an_identity_fault(tmp_path, monkeypatch):
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"old")
+    replacement = tmp_path / "replacement.exe"
+    replacement.write_bytes(b"new")
+    real_stat = path.__class__.stat
+    calls = 0
+
+    def stat_with_post_close_replace(self, *args, **kwargs):
+        nonlocal calls
+        if self == path:
+            calls += 1
+            if calls == 2:
+                replacement.replace(path)
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(path.__class__, "stat", stat_with_post_close_replace)
+    with pytest.raises(IdentityFault, match="executable_changed") as exc_info:
+        ExecutableHashes().digest(path)
+    assert exc_info.value.stage == "opened_fstat->after_stat"
+    assert "ino:" in str(exc_info.value)
+
+
+def test_windows_stat_creation_time_vs_fstat_change_time_asymmetry(tmp_path, monkeypatch):
+    import os
+
+    path = tmp_path / "game.exe"
+    path.write_bytes(b"new")
+    creation_ns = 1796085807545050400
+    change_ns = 1796085807547059900
+    dev, ino, size = 7211069873472777972, 1125899906881319, 3
+
+    stat_result = SimpleNamespace(
+        st_dev=dev, st_ino=ino, st_size=size,
+        st_mtime_ns=change_ns, st_ctime_ns=creation_ns, st_birthtime_ns=creation_ns,
+    )
+    fstat_result = SimpleNamespace(
+        st_dev=dev, st_ino=ino, st_size=size,
+        st_mtime_ns=change_ns, st_ctime_ns=change_ns, st_birthtime_ns=creation_ns,
+    )
+    real_stat = path.__class__.stat
+    monkeypatch.setattr(path.__class__, "stat", lambda self, *a, **kw: stat_result if self == path else real_stat(self, *a, **kw))
+    monkeypatch.setattr(os, "fstat", lambda fd: fstat_result)
+
+    # Observed Windows Python 3.13 asymmetry (stat.st_ctime_ns == CreationTime, fstat.st_ctime_ns == ChangeTime) succeeds.
+    hashes = ExecutableHashes(clock_ns=lambda: change_ns, use_birthtime=True)
+    assert hashes.digest(path) == hashlib.sha256(b"new").hexdigest()
+
+    # In-place ChangeTime advance during hashing still fails visibly at opened_fstat->after_fstat.
+    fstat_calls = iter([
+        fstat_result,
+        SimpleNamespace(
+            st_dev=dev, st_ino=ino, st_size=size,
+            st_mtime_ns=change_ns, st_ctime_ns=change_ns + 2_000_000, st_birthtime_ns=creation_ns,
+        ),
+    ])
+    monkeypatch.setattr(os, "fstat", lambda fd: next(fstat_calls))
+    with pytest.raises(IdentityFault, match="executable_changed") as exc_info:
+        ExecutableHashes(clock_ns=lambda: change_ns, use_birthtime=True).digest(path)
+    assert exc_info.value.stage == "opened_fstat->after_fstat"
+    assert "ctime_ns:" in str(exc_info.value)
+
+    # Real replacement changing file ID or creation time between stat() and open() still fails visibly.
+    swapped_fstat = SimpleNamespace(
+        st_dev=dev, st_ino=ino + 1, st_size=size,
+        st_mtime_ns=change_ns, st_ctime_ns=change_ns, st_birthtime_ns=creation_ns + 1,
+    )
+    monkeypatch.setattr(os, "fstat", lambda fd: swapped_fstat)
+    with pytest.raises(IdentityFault, match="executable_changed") as exc_info:
+        ExecutableHashes(clock_ns=lambda: change_ns, use_birthtime=True).digest(path)
+    assert exc_info.value.stage == "before_stat->opened_fstat"
+    assert "ino:" in str(exc_info.value) and "birthtime_ns:" in str(exc_info.value)
+
+
+def test_missing_executable_reports_identity_unavailable_not_changed(tmp_path):
+    with pytest.raises(IdentityFault, match="executable_identity_unavailable") as exc_info:
+        ExecutableHashes().digest(tmp_path / "missing.exe")
+    assert exc_info.value.stage is None
 
 
 def test_non_utc_anchor_is_normalized_and_naive_anchor_rejected():
