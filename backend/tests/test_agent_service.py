@@ -735,3 +735,90 @@ def test_wipe_receipt_capability_is_atomic_before_stopping_components(cache):
         assert observed[0]['wipe_token'] == 'narrow-receipt-only'
         assert cache.get('wiped')['ack']['command_id'] == str(ack.command_id)
     asyncio.run(exercise())
+
+
+def test_override_granted_f3_event_emitted_only_on_applied_override_and_deduplicated(cache):
+    async def exercise():
+        engine, _, _, key = setup_engine(cache)
+        cache.put('counter', engine.counter.state.dump())
+        service = AgentService(cache=cache, clock=engine.clock, transport=SimpleNamespace(close=lambda: None),
+            identity=engine.identity, keys={'lab': key.public_key()}, bridge=engine.bridge,
+            processes=lambda: [], dns_upstream=None, dns_port=0)
+        # Applied unlock / add_15m emit deduplicated zero-duration override_granted F3 events.
+        unlock_cmd = TypeAdapter(Command).validate_python(command(engine, 'unlock'))
+        add_cmd = TypeAdapter(Command).validate_python(command(engine, 'add_15m'))
+        lock_cmd = TypeAdapter(Command).validate_python(command(engine, 'lock_now'))
+        await service.on_command(unlock_cmd, 'applied')
+        await service.on_command(unlock_cmd, 'applied')  # duplicate delivery deduplicated by stable delivery_id
+        await service.on_command(add_cmd, 'applied')
+        await service.on_command(add_cmd, 'expired')     # non-applied never emits
+        await service.on_command(add_cmd, 'failed')      # failed never emits
+        await service.on_command(lock_cmd, 'applied')    # lock_now is not an override
+        rows = cache.rows('activity', limit=20)
+        overrides = [payload for _, payload in rows if payload.get('type') == 'override_granted']
+        assert len(overrides) == 2
+        assert all(ev['duration_sec'] == 0 and ev['subject'] == 'mmt-agent.exe' for ev in overrides)
+    from pydantic import TypeAdapter
+    from shared.contracts.commands import Command
+    asyncio.run(exercise())
+
+
+def test_poll_browser_uses_per_response_headers_immune_to_concurrent_requests(cache):
+    async def exercise():
+        engine, _, _, _ = setup_engine(cache)
+        cache.put('tokens', {'access_token': 'tok-1', 'refresh_token': 'ref-1'})
+        engine.bridge.foreground_app = 'msedge.exe'
+        engine.browser_timing = SimpleNamespace(observe=lambda *a, **kw: None)
+
+        class ConcurrentTransport:
+            def __init__(self):
+                self.last_headers = {}
+
+            async def request_with_headers(self, method, path, *, token=None, json=None):
+                # Simulate another concurrent task overwriting last_headers during await.
+                self.last_headers = {'x-unrelated': '1'}
+                return {'domain': 'news.example.org'}, {
+                    'x-mmt-extension-enforcing': '1',
+                    'x-mmt-extension-policy-version': str(engine.policy.policy_version),
+                }
+
+            async def request(self, method, path, *, token=None, json=None):
+                body, _ = await self.request_with_headers(method, path, token=token, json=json)
+                return body
+
+        engine.transport = ConcurrentTransport()
+        await engine.poll_browser()
+        assert engine.extension_handles_notice() is True
+        # Switching foreground away from msedge.exe immediately disables suppression (fallback safe).
+        engine.bridge.foreground_app = 'powershell.exe'
+        assert engine.extension_handles_notice() is False
+    asyncio.run(exercise())
+
+
+def test_online_startup_reconciles_uncertain_reboot_clock_without_false_expiry(cache):
+    from agent.enforcement_worker import EnforcementWorker
+    from agent.local_cache import SQLiteCounterStore
+    from agent.time_enforcer import SessionObservation
+    from datetime import datetime, timezone
+
+    engine, _, _, key = setup_engine(cache)
+    cache.put('counter', engine.counter.state.dump())
+    # Offline reboot: clock.uncertain=True before expiry shows reboot-reconciliation text, not 7-day expiry.
+    notices = []
+    tray = SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=notices.append)
+    session = SimpleNamespace(observe=lambda: SessionObservation(True, 0), lock=lambda: None)
+    worker = EnforcementWorker(
+        policy=engine.policy, counter=engine.counter, store=SQLiteCounterStore(cache),
+        session=session, processes=lambda: [], activity_sink=lambda _: None,
+        security_sink=lambda _: None, tray=tray, restrictions_active=lambda: False,
+        clock_uncertain=lambda: True,
+    )
+    worker.step(monotonic=10.0, wall_time=engine.policy.issued_at, scan_apps=False)
+    assert len(notices) == 1
+    assert 'khởi động lại' in notices[0].reason
+    assert 'Chính sách hết hạn' not in notices[0].reason
+    # Once restrictions resume, _expired_notice resets so genuine later expiry still notifies.
+    worker.restrictions_active = lambda: True
+    worker.clock_uncertain = lambda: False
+    worker.step(monotonic=11.0, wall_time=engine.policy.issued_at, scan_apps=False)
+    assert worker._expired_notice is False

@@ -84,12 +84,17 @@ class SecureTransport:
         self.client = httpx.AsyncClient(base_url=self.base, transport=transport,
             timeout=10, follow_redirects=False, trust_env=False)
 
-    async def request(self, method, path, *, token=None, json=None):
+    async def request_with_headers(self, method, path, *, token=None, json=None):
         headers = {'Authorization': 'Bearer ' + token} if token else {}
         response = await self.client.request(method, path, headers=headers, json=json)
-        self.last_headers = {k.lower(): v for k, v in response.headers.items()}
+        resp_headers = {k.lower(): v for k, v in response.headers.items()}
         response.raise_for_status()
-        return None if response.status_code == 204 else response.json()
+        body = None if response.status_code == 204 else response.json()
+        return body, resp_headers
+
+    async def request(self, method, path, *, token=None, json=None):
+        body, _ = await self.request_with_headers(method, path, token=token, json=json)
+        return body
 
     def commands(self, token):
         pins = self.pins

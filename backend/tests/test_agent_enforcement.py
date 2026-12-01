@@ -634,3 +634,33 @@ def test_windows_process_adapter_scopes_child_session_and_exempts_system(monkeyp
     adapter = object.__new__(platform_adapters.WindowsProcesses)
     adapter.session_id = 1
     assert list(adapter()) == [processes[0]]
+
+
+def test_app_enforcer_explains_before_termination_and_aborts_if_notice_fails(tmp_path):
+    path = tmp_path / "blocked.exe"
+    path.write_bytes(b"blocked")
+    digest = ExecutableHashes().digest(path)
+    order = []
+
+    class OrderedProcess(Process):
+        def terminate(self):
+            order.append("terminate")
+            super().terminate()
+
+    proc = OrderedProcess(path)
+    AppEnforcer([rule(path.name, digest)]).scan(
+        [proc],
+        blocked=lambda _: order.append("blocked"),
+        notice=lambda _: order.append("notice"),
+    )
+    assert order == ["notice", "terminate", "blocked"]
+    assert proc.terminated
+
+    proc2 = OrderedProcess(path)
+    with pytest.raises(RuntimeError, match="companion lost"):
+        AppEnforcer([rule(path.name, digest)]).scan(
+            [proc2],
+            blocked=lambda _: pytest.fail("must not emit blocked if notice failed"),
+            notice=lambda _: (_ for _ in ()).throw(RuntimeError("companion lost")),
+        )
+    assert not proc2.terminated

@@ -116,7 +116,11 @@ class DomainFilter:
             return DomainDecision(False, "Điểm đến an toàn NT6", exempt=True)
         if any(matches(name, endpoint) for endpoint in self.doh):
             return DomainDecision(True, "DNS-over-HTTPS không được hỗ trợ khi lọc DNS đang bật", "Cài đặt an toàn")
-        rule = next((self.rules[s] for s in suffixes(name) if s in self.rules), None)
+        rule = next(
+            (self.rules[s] for s in suffixes(name)
+             if s in self.rules and (s == name or self.rules[s].include_subdomains)),
+            None,
+        )
         category = rule.category if rule else self.table.category(name)
         effective = rule or self.categories[category]
         if effective.action in {RuleAction.BLOCK, RuleAction.ASK}:

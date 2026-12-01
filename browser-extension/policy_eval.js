@@ -163,6 +163,7 @@
         for (const suffix of suffixes) {
             const rule = domainRuleMap.get(suffix);
             if (!rule) continue;
+            if (rule.include_subdomains === false && suffix !== host) continue;
             if (rule.action === "allow") {
                 return { blocked: false, exempt: false, expired: false, kind: "", reason: rule.reason || ACTION_REASONS.allow, author: rule.author || "Phụ huynh" };
             }
@@ -298,13 +299,46 @@
         }
 
         // 3. Explicit domain_rules ordered by label specificity (500 + depth).
-        for (const group of groupByActionAndDepth(snapshot.domain_rules)) {
+        const subdomainDomainRules = [];
+        const exactOnlyDomainRules = [];
+        for (const entry of Array.isArray(snapshot.domain_rules) ? snapshot.domain_rules : []) {
+            if (entry?.include_subdomains === false) exactOnlyDomainRules.push(entry);
+            else subdomainDomainRules.push(entry);
+        }
+        for (const group of groupByActionAndDepth(subdomainDomainRules)) {
             const priority = DOMAIN_RULE_BASE + group.depth;
             for (const chunk of chunked(group.domains)) {
                 if (group.action === "allow") {
                     rules.push(allowRule(priority, chunk));
                 } else {
                     rules.push(redirectRule(priority, actionToKind(group.action), { requestDomains: chunk }));
+                }
+            }
+        }
+        for (const group of groupByActionAndDepth(exactOnlyDomainRules)) {
+            const priority = DOMAIN_RULE_BASE + group.depth;
+            for (const domain of [...new Set(group.domains)].sort()) {
+                const escaped = domain.replaceAll(".", "\\.");
+                const exactRegex = "^https?://(" + escaped + "\\.?)(?::[0-9]+)?(?:[/?#].*)?$";
+                if (group.action === "allow") {
+                    rules.push({
+                        id: nextId++,
+                        priority,
+                        condition: { regexFilter: exactRegex, resourceTypes: ["main_frame"] },
+                        action: { type: "allow" },
+                    });
+                } else {
+                    rules.push({
+                        id: nextId++,
+                        priority,
+                        condition: { regexFilter: exactRegex, resourceTypes: ["main_frame"] },
+                        action: {
+                            type: "redirect",
+                            redirect: {
+                                regexSubstitution: blockedPageBaseUrl + "?kind=" + encodeURIComponent(actionToKind(group.action)) + "&host=\\1" + versionSuffix,
+                            },
+                        },
+                    });
                 }
             }
         }

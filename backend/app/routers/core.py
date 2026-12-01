@@ -216,7 +216,13 @@ def pairing(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transa
 
 @router.post('/enroll', status_code=201)
 def enroll(payload: s.Pair, request: Request, db=Depends(auth.transaction)):
-    return service.pair(db, payload, source_ip(request))
+    auth.limit_login_ip(db, source_ip(request))
+    try:
+        return service.pair(db, payload, source_ip(request))
+    except HTTPException:
+        # Persist the IP rate-limit attempt even when pairing fails with 401.
+        db.commit()
+        raise
 
 
 @router.post('/auth/refresh')
@@ -421,7 +427,7 @@ def agent_appeal(payload: ChildAppeal,
         from ..services.dashboard import track_request
         record = m.ChildRequest(id=str(payload.request_id), child_id=device.child_id, reason=reason)
         db.add(record)
-        track_request(db, record, device.id)
+        track_request(db, record, device.id, target_type=payload.target_type, appeal_subject=payload.subject)
     return {'request_id': payload.request_id, 'status': 'queued'}
 
 

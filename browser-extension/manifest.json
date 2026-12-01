@@ -40,15 +40,6 @@
       ]
     }
   ],
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "adult",
-        "enabled": true,
-        "path": "adult-rules.json"
-      }
-    ]
-  },
   "web_accessible_resources": [
     {
       "resources": [

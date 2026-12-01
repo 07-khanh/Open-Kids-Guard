@@ -164,7 +164,8 @@ def test_extension_notice_reads_are_device_scoped_and_do_not_expose_activity_rep
     assert rows[0]['subject'] == 'blocked.example'
 
 
-def test_extension_policy_scope_headers_budget_and_cross_language_parity(server):
+def test_extension_policy_scope_headers_budget_and_cross_language_parity(server, monkeypatch):
+    from datetime import datetime, timezone
     import json
     from pathlib import Path
     import subprocess
@@ -173,6 +174,9 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server)
     from shared.contracts.policy import DomainCategory, SignedPolicyEnvelope
     from test_server_core import policy_data
 
+    # Fix server time to midday Asia/Ho_Chi_Minh so the 600s interval never straddles local midnight.
+    midday_utc = datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(service, 'stamp', lambda: midday_utc)
     client, sessions, ids = server
     parent = login(client)
     tokens, _ = enroll(client, ids, parent)
@@ -184,6 +188,8 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server)
         {'domain': 'video.example.org', 'category': 'entertainment', 'action': 'allow', 'daily_limit_seconds': 600},
     ]
     payload = policy_data(ids, tokens, 1)
+    payload['issued_at'] = midday_utc.isoformat()
+    payload['expires_at'] = (midday_utc.replace(day=8)).isoformat()
     payload['domain_rules'] = rules
     put_resp = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=payload, headers=parent)
     assert put_resp.status_code == 200, put_resp.text
@@ -277,3 +283,54 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server)
     for host in corpus:
         py = py_filter.decision(host)
         assert js_results[host] == {'blocked': py.blocked, 'exempt': py.exempt}, (host, py, js_results[host])
+
+
+def test_enroll_endpoint_enforces_ip_rate_limit(server):
+    client, _, _ = server
+    for _ in range(20):
+        resp = client.post('/api/v1/enroll', json={'code': 'AAAA2222', 'fingerprint': 'fp-test'})
+        assert resp.status_code == 401
+    assert client.post('/api/v1/enroll', json={'code': 'AAAA2222', 'fingerprint': 'fp-test'}).status_code == 429
+
+
+def test_f3_unlock_request_emitted_once_zero_duration_and_excluded_from_usage(server):
+    client, _, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+
+    # Before any policy is published, a child appeal is recorded in v1_requests without fabricating an F3 policy_id.
+    early_id = str(uuid4())
+    appeal_before = {
+        'request_id': early_id, 'session_id': str(uuid4()), 'kind': 'request_more_time',
+    }
+    assert client.post('/api/v1/agent/appeals', headers=bearer(tokens), json=appeal_before).status_code == 200
+    assert client.get(f"/api/v1/children/{ids['child']}/events", headers=parent).json() == []
+
+    # After policy v1 is published, both tray appeal (with retry) and web child request emit deduplicated unlock_request events.
+    policy = publish(client, ids, tokens, parent)['policy']
+    req_id = str(uuid4())
+    appeal = {
+        'request_id': req_id, 'session_id': str(uuid4()), 'kind': 'appeal_block',
+        'target_type': 'domain', 'subject': 'sub.blocked.example',
+    }
+    assert client.post('/api/v1/agent/appeals', headers=bearer(tokens), json=appeal).status_code == 200
+    assert client.post('/api/v1/agent/appeals', headers=bearer(tokens), json=appeal).status_code == 200
+
+    # Child web dashboard request also emits one unlock_request event.
+    child_res = child_login(client, tokens)
+    assert child_res.status_code == 200
+    csrf = {'X-CSRF-Token': child_res.json()['csrf_token']}
+    assert client.post(f"/api/v1/children/{ids['child']}/requests", headers=csrf,
+                       json={'reason': 'Xin thêm giờ cho bài tập'}).status_code == 201
+
+    events = client.get(f"/api/v1/children/{ids['child']}/events", headers=login(client)).json()
+    unlock_events = [e for e in events if e['type'] == 'unlock_request']
+    assert len(unlock_events) == 2
+    assert all(e['subject'] == 'mmt-agent.exe' and e['duration_sec'] == 0 and e['policy_id'] == policy['policy_id'] for e in unlock_events)
+
+    # Zero contribution to report usage or blocked counts.
+    rep = client.get(f"/api/v1/children/{ids['child']}/reports?days=1", headers=login(client)).json()
+    assert rep['blocked_attempts'] == 0
+    assert rep['daily'][0]['overall_seconds'] == 0
+    assert rep['daily'][0]['domain_seconds'] == 0
+    assert rep['daily'][0]['app_seconds'] == 0

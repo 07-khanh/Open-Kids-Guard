@@ -314,7 +314,7 @@ def test_report_labels_vnoi_and_previously_recorded_adult_usage(parent_credentia
         session = child.get("/web-tracking/session").json()
         extension.headers["Authorization"] = f"Bearer {session['token']}"
 
-        adult_host = "hihisex.men"
+        adult_host = "age-restricted-fixture.example"
         learning_host = "oj.vnoi.info"
         with database.SessionLocal() as db:
             db.add(models.MinimalTelemetryLog(

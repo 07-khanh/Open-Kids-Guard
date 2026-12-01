@@ -2,7 +2,7 @@
 import asyncio
 import time
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from agent.app_enforcer import AppDecision, AppTiming
 from agent.dns_proxy import DNSProxy, Upstream
@@ -16,7 +16,7 @@ from agent.sync_engine import SyncEngine
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from shared.contracts.ipc import RemainingTime
 from shared.contracts.policy import SignedPolicyEnvelope
-from shared.contracts.events import SecurityEvent
+from shared.contracts.events import ActivityEvent, SecurityEvent
 
 
 def create_ipc_server_config(ipc_app, *, host='127.0.0.1', port=8765, log_dir=None):
@@ -101,6 +101,19 @@ class AgentService:
         if command.action == 'wipe_local_data':
             self.stopping = True
             self.bridge.stop()
+            return
+        if command.action in {'unlock', 'add_15m', 'schedule_exception'} and self.engine.policy is not None:
+            event = ActivityEvent(
+                ts=self.clock.now(),
+                device_id=self.engine.identity['device_id'],
+                child_id=self.engine.identity['child_id'],
+                type='override_granted',
+                subject='mmt-agent.exe',
+                duration_sec=0,
+                policy_id=self.engine.policy.policy_id,
+            )
+            delivery_id = uuid5(NAMESPACE_URL, f'mmt-event:override_granted:{command.command_id}')
+            self.collect('activity', event.model_dump(mode='json'), delivery_id)
         elif command.action == 'lock_now' and self.active():
             await self.manual_lock()
 
@@ -147,7 +160,8 @@ class AgentService:
                 session=self.bridge, processes=self.processes,
                 activity_sink=lambda value: self.collect('activity', value.model_dump(mode='json')),
                 security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
-                tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app)
+                tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app,
+                clock_uncertain=lambda: self.clock.uncertain)
             self.worker.browser_timing = self.browser_timing
             self.worker.app_timing = self.app_timing
             self.worker.domain_activity_sink = lambda event, category: self.collect('activity', {
@@ -233,6 +247,17 @@ class AgentService:
                 await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe',
                     'Phụ huynh đã khôi phục thời gian/chính sách tại máy. Thời gian đã dùng vẫn được giữ.'))
                 self.cache.put('local_recovery_notice', False)
+            self._mark('reconcile_startup_clock')
+            if self.clock.uncertain and not self.cache.get('wiped'):
+                # Avoid a false post-reboot "policy expired" flash while online:
+                # attempt bounded server-time reconciliation before starting enforcers.
+                try:
+                    await asyncio.wait_for(self.engine.cycle(include_uploads=False), timeout=3.0)
+                except Exception:
+                    if self.engine.wiped:
+                        return
+            if self.engine.wiped:
+                return
             self._mark('running')
             tasks.extend(asyncio.create_task(coro) for coro in (
                 self.components(), self.supervise(), self.engine.heartbeat_loop(),

@@ -90,10 +90,13 @@ occur. Timezone changes are prospective and cannot create an extra reset.
 
 Permanent exemptions precede all web/app restrictions: explicitly provisioned
 school portals, `111.vn` and subdomains, and OS emergency functionality. They have
-no disable flag. Native Windows lock preserves OS emergency functions; it does
-not provide a browser on the secure lock screen. Browser access to school/hotline
-sites during native lock needs an approved alternate access path if required by
-the assessor; this contract does not claim that capability exists.
+no disable flag. Native Windows lock preserves OS emergency functions, but prevents
+ordinary same-device browser access to `111.vn` or school websites while locked.
+Safety-domain exemptions remain enforced whenever browsing is available. A separate
+unrestricted emergency device is an operational fallback, not proof of compliance
+if SPEC NT6 is interpreted as requiring same-device website access during lock; mark
+that conflict honestly rather than building a custom lock screen or claiming
+unverified emergency browsing capability.
 
 Rule ordering: emergency exemptions; manual lock/schedule/overall quota; then
 device-specific over child-specific over category defaults, with the most-specific
@@ -258,11 +261,21 @@ acceptance must test Explorer crash/recovery, logoff and fast user switching.
 
 ## Scope, verification and remaining external interpretation
 
-Milestone 1 adds contracts/signature helpers and active-path privacy cleanup only.
-The archived `agent/ai_filter` implementation is not imported, routed or exercised
-by the active application/tests. `pulse.js` reads visibility only and sends an
-empty timing signal. The backend and extension no longer accept content-warning
-messages. Existing domain-category filtering stays active.
+Milestone 1 added contracts/signature helpers and active-path privacy cleanup.
+The archived `agent/ai_filter` directory has since been deleted from the repository
+(zero imports or files remain). `pulse.js` reads visibility only and sends an empty
+timing signal. The backend and extension no longer accept content-warning messages.
+Existing domain-category filtering stays active.
+
+`unlock_request` (`duration_sec=0`) is emitted once per submitted child request/appeal
+when the device has a published `policy_id` (deduplicated by `uuid5(NAMESPACE_URL,
+"mmt-event:unlock_request:<request_id>")`; never manufactured before policy publication).
+`override_granted` (`duration_sec=0`, `subject="mmt-agent.exe"`) separates **issued**
+(recorded in `v1_audit` and `v1_commands` when the parent approves/issues) from
+**effective/applied** (emitted as an F3 `ActivityEvent` deduplicated by
+`uuid5(NAMESPACE_URL, "mmt-event:override_granted:<command_id>")` only when `unlock`,
+`add_15m`, or `schedule_exception` is actually applied with `status="applied"`). Both
+retain `v1_requests`/`v1_audit` records and are excluded from all usage totals.
 
 Use Python 3.13.x for the initial tested environment (3.13.7 in this run); Windows
 10/11 x64 service/browser acceptance remains a later milestone. Chrome/Edge are

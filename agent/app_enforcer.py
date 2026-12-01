@@ -207,18 +207,17 @@ class AppEnforcer:
                 digest = self.hashes.digest(filename)
                 decision = self.decision(name, digest)
                 if decision:
-                    # Recheck path/identity immediately before termination.
+                    # Recheck path/identity immediately before explaining and terminating.
                     if process.exe() != filename or self.hashes.digest(filename) != digest:
                         raise IdentityFault("executable_changed")
                     if not permitted():
                         return
+                    notice(decision)
                     process.terminate()
+                    blocked(name)
             except psutil.NoSuchProcess:
                 continue
             except (psutil.AccessDenied, OSError):
                 self.fault()
                 notice(AppDecision("mmt-agent.exe", "Không thể xác minh hoặc chặn ứng dụng: lỗi thực thi"))
                 continue
-            if decision:
-                blocked(name)
-                notice(decision)

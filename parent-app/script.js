@@ -13,7 +13,7 @@ const run = async action => { try { await action(); } catch (error) { message(er
 const devicePath = () => { if (!device.value) throw Error('Enroll and select a device first.'); return `devices/${encodeURIComponent(device.value)}`; };
 function choices(input, values, label) { input.replaceChildren(...values.map(value => node('option', label(value), {value: value.id}))); }
 function updateDeviceButtons() {
-    document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => { button.disabled = !device.value; });
+    document.querySelectorAll('[data-command], #policy button, #exception button, #repair-device, #revoke-device').forEach(button => { button.disabled = !device.value; });
 }
 async function syncDevices({loadOnSelectionChange = true} = {}) {
     const selectedChild = child.value, seq = ++deviceGeneration;
@@ -123,6 +123,22 @@ document.querySelector('#new-child').onsubmit = event => { event.preventDefault(
     await api.call('children', Object.fromEntries(new FormData(event.target))); event.target.reset(); await children(); message('Child profile created.');
 }); };
 document.querySelector('#pair').onclick = () => run(async () => { if (!child.value) throw Error('Choose a child first.'); const result = await api.call(`children/${child.value}/pairing`, {}); document.querySelector('#pairing').textContent = `Pairing code: ${result.code} — expires in 10 minutes. Verify server trust before enrollment.`; });
+document.querySelector('#repair-device').onclick = () => run(async () => {
+    if (!device.value) throw Error('Select a device first.');
+    if (!window.confirm('Revoke existing credentials on this device and issue a 10-minute re-pairing code?')) return;
+    const result = await api.call(devicePath() + '/pairing', {});
+    document.querySelector('#pairing').textContent = `Re-pairing code: ${result.code} — expires in 10 minutes. Previous device tokens and child PIN were revoked.`;
+    message('Device credentials revoked and re-pairing code created.');
+    await refresh();
+});
+document.querySelector('#revoke-device').onclick = () => run(async () => {
+    if (!device.value) throw Error('Select a device first.');
+    if (!window.confirm('Revoke this device? Its access/refresh tokens, child PIN and extension session will stop working immediately.')) return;
+    await api.call(devicePath(), undefined, 'DELETE');
+    document.querySelector('#pairing').textContent = '';
+    message('Device revoked. Credentials and child PIN invalidated.');
+    await loadChild();
+});
 // Poll device contact and delivery state without discarding unsaved policy edits.
 async function pollStatus() {
     if (!api.csrf || document.hidden || polling) return;

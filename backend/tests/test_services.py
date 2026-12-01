@@ -91,10 +91,10 @@ def test_adult_policy_matches_hostname_labels_without_reading_page_paths():
 
     assert is_adult_host(normalize_host("https://test-p0rn.example/"))
     assert is_adult_host(normalize_host("https://www.18plus.example./"))
-    assert classify_item("hihisex.men")["tag"] == "ADULT"
-    assert is_adult_host(normalize_host("https://sub.hihisex.men/"))
-    assert "hihisex.men" in blocked_hosts_for_agent([])
-    assert not is_adult_host(normalize_host("https://hihisex.men.example/"))
+    assert classify_item("age-restricted-fixture.example")["tag"] == "ADULT"
+    assert is_adult_host(normalize_host("https://sub.age-restricted-fixture.example/"))
+    assert "age-restricted-fixture.example" in blocked_hosts_for_agent([])
+    assert not is_adult_host(normalize_host("https://not-age-restricted-fixture.example.test/"))
     assert not is_adult_host(normalize_host("https://school.example/lesson-about-porn"))
 
 

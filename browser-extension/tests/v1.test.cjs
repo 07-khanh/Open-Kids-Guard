@@ -118,7 +118,7 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
                     const tab = openTabs.find(t => t.id === id);
                     if (tab && update.url) tab.url = update.url;
                 },
-                onActivated: event('activated'), onUpdated: event('updated'), onRemoved: event('removed'),
+                onActivated: event('activated'), onCreated: event('created'), onUpdated: event('updated'), onRemoved: event('removed'),
             },
             webNavigation: {
                 onCommitted: event('navCommitted'),
@@ -172,10 +172,15 @@ test('v1 credentials connect only from the HTTPS child PIN page and install prio
     assert.equal(app.storage.tracking.protocol, 'v1');
     assert.equal(app.local.v1Status.state, 'connected');
     assert.equal(app.local.v1Status.cached_page_protection, true);
-    // Legacy rule 1000 removed, unrelated rule 9000 preserved, adult static ruleset disabled.
+    // Legacy rule 1000 removed, unrelated rule 9000 preserved, no static adult ruleset required.
     assert(app.rules().some(r => r.id === 9000));
     assert(!app.rules().some(r => r.id === 1000));
-    assert(app.ruleUpdates.some(u => Array.isArray(u.disableRulesetIds) && u.disableRulesetIds.includes('adult')));
+    // Immediate post-connect pulse informs server of active navigation enforcement right away.
+    const connectPulse = app.calls.find(c => c.url.endsWith('/api/v1/extension/pulse'));
+    assert(connectPulse);
+    assert.deepEqual(JSON.parse(connectPulse.options.body), {
+        domain: 'news.example.org', browser: 'chrome.exe', navigation_enforcing: true, policy_version: 1,
+    });
     // NT6 emergency exemptions have priority 1000 allow (higher than conflicting 111.vn block at 502).
     const exemptAllow = app.rules().find(r => r.action?.type === 'allow' && r.priority === 1000);
     assert(exemptAllow.condition.requestDomains.includes('111.vn'));
@@ -199,27 +204,29 @@ test('the primary child HTML routes support v1 handoff without accepting other p
     }
 });
 
-test('v1 Edge observations clear on blur and lock and signal active navigation enforcement', async () => {
+test('v1 Edge observations clear on blur and lock and never suppress fallback notices when unfocused', async () => {
     const app = browser('Chrome/100 Edg/100');
     await app.connect();
-    app.handlers.alarm({name: 'mmt-web-usage'});
+    // Opening a New Tab (edge://newtab) still signals active enforcement for focused Edge without fake domain.
+    app.setTabs([{id: 2, url: 'edge://newtab/', active: true}]);
+    app.handlers.created({id: 2});
     await app.settle();
-    const pulseCall = app.calls.find(c => c.url.endsWith('/api/v1/extension/pulse'));
-    assert.deepEqual(JSON.parse(pulseCall.options.body), {
-        domain: 'news.example.org', browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {
+        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
     });
+    // Blur (e.g. unprotected InPrivate window focused) MUST report navigation_enforcing: false so companion fallback fires.
     app.ui.focused = false;
     app.handlers.focus();
     await app.settle();
     assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {
-        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+        domain: null, browser: 'msedge.exe', navigation_enforcing: false,
     });
     app.ui.focused = true;
     app.ui.activity = 'locked';
     app.handlers.idle();
     await app.settle();
     assert.deepEqual(JSON.parse(app.calls.at(-1).options.body), {
-        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+        domain: null, browser: 'msedge.exe', navigation_enforcing: false,
     });
 });
 
@@ -242,6 +249,9 @@ test('v1 blocks BFCache back/forward, existing open tabs, and live policy update
     assert.deepEqual(app.tabUpdates, [
         {id: 2, url: 'chrome-extension://fixture/blocked.html?kind=blocked&host=example.com&v=2'},
     ]);
+    // Post-sync pulse immediately advertises updated policy_version=2 so agent matches without stale-version popups.
+    const v2Pulse = app.calls.filter(c => c.url.endsWith('/api/v1/extension/pulse')).at(-1);
+    assert.equal(JSON.parse(v2Pulse.options.body).policy_version, 2);
 
     // 2. Back/Forward BFCache restore on frameId 0 is immediately intercepted; subframe is ignored.
     app.tabUpdates.length = 0;

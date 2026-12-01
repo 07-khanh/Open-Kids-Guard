@@ -5,8 +5,48 @@ if (typeof globalThis.MMTPolicyEval === "undefined" && typeof importScripts === 
 const ALARM = "mmt-web-usage";
 const HOST_CAPTURE = "^https?://([a-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$";
 const MAX_SAMPLE_MS = 35_000;
+const V1_KEEPALIVE_MS = 6_000;
 let work = Promise.resolve();
 let adultRules;
+let v1KeepaliveTimer = null;
+
+function detectedBrowser() {
+    if (typeof navigator !== "undefined") {
+        if (typeof navigator.userAgent === "string" && navigator.userAgent.includes("Edg/")) {
+            return "msedge.exe";
+        }
+        const brands = navigator.userAgentData?.brands;
+        if (Array.isArray(brands) && brands.some(item => /edge/i.test(item?.brand || ""))) {
+            return "msedge.exe";
+        }
+    }
+    return "chrome.exe";
+}
+
+function stopV1Keepalive() {
+    if (v1KeepaliveTimer != null && typeof clearInterval === "function") {
+        clearInterval(v1KeepaliveTimer);
+    }
+    v1KeepaliveTimer = null;
+}
+
+function startV1Keepalive() {
+    if (v1KeepaliveTimer != null || typeof setInterval !== "function") return;
+    v1KeepaliveTimer = setInterval(() => {
+        enqueue(() => track());
+    }, V1_KEEPALIVE_MS);
+}
+
+async function protectedWindowFocused() {
+    try {
+        const activity = await chrome.idle.queryState(60);
+        if (activity === "locked") return false;
+        const win = await chrome.windows.getLastFocused();
+        return Boolean(win?.focused);
+    } catch {
+        return false;
+    }
+}
 
 function policyEval() {
     return globalThis.MMTPolicyEval || null;
@@ -44,13 +84,11 @@ async function clearOwnedRulesAndLegacyRuleset() {
     const previous = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = previous.filter(rule => isOwnedDynamicRuleId(rule.id)).map(rule => rule.id);
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: [] });
-    if (chrome.declarativeNetRequest.updateEnabledRulesets) {
-        await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ["adult"] });
-    }
     await chrome.storage.session.remove("installedV1Rules");
 }
 
 async function disconnectV1(reason, lastOrigin = null) {
+    stopV1Keepalive();
     const stored = await chrome.storage.local.get("v1Status");
     const origin = lastOrigin || stored?.v1Status?.last_origin || null;
     await chrome.storage.session.remove("tracking");
@@ -74,9 +112,6 @@ async function installV1Rules(snapshot, origin) {
     const rules = evaluator.buildV1DnrRules(snapshot, blockedBase, { nowMs: Date.now(), serverOrigin: origin });
     const desired = JSON.stringify(rules);
     const { installedV1Rules } = await chrome.storage.session.get("installedV1Rules");
-    if (chrome.declarativeNetRequest.updateEnabledRulesets) {
-        await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ["adult"] });
-    }
     if (desired === installedV1Rules) return;
     const previous = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = previous.filter(rule => isOwnedDynamicRuleId(rule.id)).map(rule => rule.id);
@@ -133,6 +168,7 @@ async function sweepAllOpenTabsV1(tracking) {
 }
 
 async function handleV1PolicyExpired(tracking) {
+    stopV1Keepalive();
     await clearOwnedRulesAndLegacyRuleset();
     await persistV1Status({
         state: "expired",
@@ -146,7 +182,47 @@ async function handleV1PolicyExpired(tracking) {
     });
 }
 
-async function syncV1Policy(tracking, { sweepTabs = true } = {}) {
+async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {}) {
+    const page = await activePage();
+    if (page) {
+        await enforceV1UrlOnTab(page.id, page.url, tracking);
+    }
+    const focused = await protectedWindowFocused();
+    const enforcing = focused && activeV1Enforcement(tracking);
+    const pulseBody = {
+        domain: page?.host || null,
+        browser: detectedBrowser(),
+        navigation_enforcing: enforcing,
+    };
+    if (enforcing) {
+        pulseBody.policy_version = tracking.policy.policy_version;
+    }
+    try {
+        const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(pulseBody),
+        });
+        if (response.status === 401) {
+            await disconnectV1("revoked_or_expired_token", tracking.origin);
+            return false;
+        }
+        if (checkSync && response.ok) {
+            const headerHash = response.headers?.get?.("x-mmt-policy-hash") || null;
+            const headerVersion = response.headers?.get?.("x-mmt-policy-version") || null;
+            const versionChanged = headerVersion != null && Number(headerVersion) !== tracking.policy?.policy_version;
+            const hashChanged = headerHash != null && headerHash !== tracking.policyHash;
+            if (refresh || tracking.offline || !tracking.policy || versionChanged || hashChanged) {
+                await syncV1Policy(tracking, { sweepTabs: true, emitPulse: true });
+            }
+        }
+        return response.ok;
+    } catch {
+        if (checkSync) await syncV1Policy(tracking, { sweepTabs: false, emitPulse: false });
+        return false;
+    }
+}
+
+async function syncV1Policy(tracking, { sweepTabs = true, emitPulse = true } = {}) {
     const evaluator = policyEval();
     try {
         const response = await backendRequest(tracking, "/api/v1/extension/policy");
@@ -164,6 +240,7 @@ async function syncV1Policy(tracking, { sweepTabs = true } = {}) {
         await chrome.storage.session.set({ tracking });
 
         if (snapshot.policy_version == null) {
+            stopV1Keepalive();
             await clearOwnedRulesAndLegacyRuleset();
             await persistV1Status({
                 state: "awaiting_policy",
@@ -175,15 +252,18 @@ async function syncV1Policy(tracking, { sweepTabs = true } = {}) {
                 last_origin: tracking.origin,
                 cached_page_protection: false,
             });
+            if (emitPulse) await emitV1Pulse(tracking, { checkSync: false });
             return true;
         }
 
         if (evaluator && evaluator.isPolicyExpired(snapshot, Date.now())) {
             await handleV1PolicyExpired(tracking);
+            if (emitPulse) await emitV1Pulse(tracking, { checkSync: false });
             return true;
         }
 
         await installV1Rules(snapshot, tracking.origin);
+        startV1Keepalive();
         await persistV1Status({
             state: "connected",
             reason: "active",
@@ -195,6 +275,7 @@ async function syncV1Policy(tracking, { sweepTabs = true } = {}) {
             cached_page_protection: true,
         });
         if (sweepTabs) await sweepAllOpenTabsV1(tracking);
+        if (emitPulse) await emitV1Pulse(tracking, { checkSync: false });
         return true;
     } catch {
         tracking.offline = true;
@@ -220,6 +301,7 @@ async function syncV1Policy(tracking, { sweepTabs = true } = {}) {
 }
 
 async function useAgentEnforcement(reason = "not_connected") {
+    stopV1Keepalive();
     // When disconnected in v1 (e.g. full browser restart clearing session token),
     // never leave stale browser rules behind or claim cached-page protection is active.
     // The visible SYSTEM agent continues independent DNS enforcement.
@@ -455,40 +537,7 @@ async function track({ flush = false, refresh = false } = {}) {
     if (tracking.protocol === "v1") {
         // Only a hostname; SYSTEM measures all duration from foreground/idle
         // observations. Never submit a URL, page content or claimed seconds.
-        const page = await activePage();
-        if (page) {
-            await enforceV1UrlOnTab(page.id, page.url, tracking);
-        }
-        const enforcing = activeV1Enforcement(tracking);
-        const pulseBody = {
-            domain: page?.host || null,
-            browser: typeof navigator !== "undefined" && navigator.userAgent.includes("Edg/") ? "msedge.exe" : "chrome.exe",
-        };
-        if (enforcing) {
-            pulseBody.navigation_enforcing = true;
-            pulseBody.policy_version = tracking.policy.policy_version;
-        }
-        try {
-            const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(pulseBody),
-            });
-            if (response.status === 401) {
-                await disconnectV1("revoked_or_expired_token", tracking.origin);
-                return;
-            }
-            if (response.ok) {
-                const headerHash = response.headers?.get?.("x-mmt-policy-hash") || null;
-                const headerVersion = response.headers?.get?.("x-mmt-policy-version") || null;
-                const versionChanged = headerVersion != null && Number(headerVersion) !== tracking.policy?.policy_version;
-                const hashChanged = headerHash != null && headerHash !== tracking.policyHash;
-                if (refresh || tracking.offline || !tracking.policy || versionChanged || hashChanged) {
-                    await syncV1Policy(tracking, { sweepTabs: true });
-                }
-            }
-        } catch {
-            await syncV1Policy(tracking, { sweepTabs: false });
-        }
+        await emitV1Pulse(tracking, { checkSync: true, refresh });
         return;
     }
     const now = Date.now();
@@ -669,6 +718,9 @@ chrome.tabs.onUpdated.addListener((tabId, changes, tab) => {
     }
     if (changes.url || changes.audible !== undefined) enqueue(() => track({ flush: true }));
 });
+if (chrome.tabs.onCreated) {
+    chrome.tabs.onCreated.addListener(() => enqueue(() => track({ flush: true })));
+}
 chrome.tabs.onRemoved.addListener(() => enqueue(() => track({ flush: true })));
 chrome.windows.onFocusChanged.addListener(() => enqueue(() => track({ flush: true })));
 chrome.idle.onStateChanged.addListener(() => enqueue(() => track({ flush: true })));
@@ -680,7 +732,10 @@ chrome.alarms.onAlarm.addListener(alarm => {
 if (chrome.webNavigation?.onCommitted) {
     chrome.webNavigation.onCommitted.addListener(details => {
         if (details && details.frameId === 0 && details.tabId != null && details.url) {
-            enqueue(() => enforceV1NavigationEvent(details.tabId, details.url));
+            enqueue(async () => {
+                await enforceV1NavigationEvent(details.tabId, details.url);
+                await track();
+            });
         }
     });
 }

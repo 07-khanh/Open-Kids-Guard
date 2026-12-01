@@ -129,14 +129,29 @@ class SyncEngine:
             policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
         self.on_policy(policy)
 
+    async def _transport_call(self, method, path, *, token, payload, with_headers=False):
+        if with_headers and hasattr(self.transport, 'request_with_headers'):
+            return await self.transport.request_with_headers(method, path, token=token, json=payload)
+        body = await self.transport.request(method, path, token=token, json=payload)
+        if with_headers:
+            headers = {k.lower(): v for k, v in (getattr(self.transport, 'last_headers', None) or {}).items()}
+            return body, headers
+        return body
+
     async def request(self, method, path, payload=None):
+        return await self._request(method, path, payload=payload, with_headers=False)
+
+    async def request_with_headers(self, method, path, payload=None):
+        return await self._request(method, path, payload=payload, with_headers=True)
+
+    async def _request(self, method, path, payload=None, *, with_headers=False):
         if self.wiped or self.cache.get('wiped'):
             raise ValueError('device wiped; parent enrollment required')
         tokens = self.cache.get('tokens')
         if not tokens:
             raise RuntimeError('provision device credentials first')
         try:
-            response = await self.transport.request(method, path, token=tokens['access_token'], json=payload)
+            response = await self._transport_call(method, path, token=tokens['access_token'], payload=payload, with_headers=with_headers)
             if self.wiped or self.cache.get('wiped'):
                 raise ValueError('discard in-flight response after wipe')
             return response
@@ -154,7 +169,7 @@ class SyncEngine:
                 raise RuntimeError('device wiped; parent enrollment required')
             current = self.cache.get('tokens')
             if current['access_token'] != tokens['access_token']:
-                return await self.transport.request(method, path, token=current['access_token'], json=payload)
+                return await self._transport_call(method, path, token=current['access_token'], payload=payload, with_headers=with_headers)
             # Never retry a rotating refresh automatically after an ambiguous
             # network response: family reuse would revoke the replacement token.
             if self.cache.get('refresh_pending'):
@@ -165,7 +180,7 @@ class SyncEngine:
             if any(str(replacement[k]) != self.identity[k] for k in ('device_id', 'child_id')):
                 raise ValueError('refresh binding mismatch')
             self.cache.put_many({'tokens': replacement, 'refresh_pending': False})
-            return await self.transport.request(method, path, token=replacement['access_token'], json=payload)
+            return await self._transport_call(method, path, token=replacement['access_token'], payload=payload, with_headers=with_headers)
 
     async def deletion_check(self, tokens):
         async with self.deletion_guard:
@@ -228,9 +243,8 @@ class SyncEngine:
         try:
             executable = (self.bridge.foreground_app or '').lower()
             if executable in {'chrome.exe', 'msedge.exe'}:
-                value = await self.request('GET', 'agent/browser-domain?browser=' + executable)
+                value, headers = await self.request_with_headers('GET', 'agent/browser-domain?browser=' + executable)
                 self.browser_timing.observe(value['domain'], executable)
-                headers = {k.lower(): v for k, v in (getattr(self.transport, 'last_headers', None) or {}).items()}
                 if headers.get('x-mmt-extension-enforcing') == '1':
                     raw_ver = headers.get('x-mmt-extension-policy-version')
                     ver = int(raw_ver) if raw_ver and raw_ver.isdigit() else None

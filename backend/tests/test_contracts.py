@@ -313,12 +313,21 @@ def test_ipc_payloads_do_not_accept_privileged_credentials(local_session):
 
 
 def test_content_inspection_modules_are_not_imported_by_active_python_paths():
+    import json
     root = Path(__file__).resolve().parents[2]
+    assert not (root / "agent" / "ai_filter").exists()
     paths = list((root / "backend" / "app").rglob("*.py"))
-    paths += [p for p in (root / "agent").rglob("*.py") if "ai_filter" not in p.parts]
+    paths += list((root / "agent").rglob("*.py"))
     for path in paths:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 assert not any("ai_filter" in name.name for name in node.names), path
             elif isinstance(node, ast.ImportFrom):
                 assert "ai_filter" not in (node.module or ""), path
+    # SPEC F2: no real adult domains may be shipped in extension fixture rules or manifest static rulesets.
+    manifest = json.loads((root / "browser-extension" / "manifest.json").read_text(encoding="utf-8"))
+    assert "declarative_net_request" not in manifest
+    adult_rules = json.loads((root / "browser-extension" / "adult-rules.json").read_text(encoding="utf-8"))
+    for rule in adult_rules:
+        for domain in rule.get("condition", {}).get("requestDomains", []):
+            assert domain.endswith(".example"), domain

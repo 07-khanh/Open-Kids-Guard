@@ -267,6 +267,16 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
         else:
             ipv6_listening = None
             udp_connreset_disabled = None
+        from agent.sync_engine import SyncEngine
+        from agent.secure_transport import SecureTransport
+        import inspect
+        dns_params = inspect.signature(DNSProxy.__init__).parameters
+        extension_notice_dedup = (
+            'extension_notice_active' in dns_params
+            and hasattr(SyncEngine, 'extension_handles_notice')
+            and hasattr(SyncEngine, 'request_with_headers')
+            and hasattr(SecureTransport, 'request_with_headers')
+        )
         return {
             'httpcore_async_library': httpcore_lib,
             'anyio_backend': anyio_backend,
@@ -275,6 +285,7 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
             'dns_ephemeral_port': ephemeral_port,
             'dns_ipv6_listening': ipv6_listening,
             'dns_udp_connreset_disabled': udp_connreset_disabled,
+            'extension_notice_dedup': extension_notice_dedup,
         }
 
     return asyncio.run(exercise())

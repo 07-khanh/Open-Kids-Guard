@@ -302,6 +302,9 @@ The optional category and delivery IDs stay in the envelope, never in `subject`.
 | SessionObservation.idle_seconds | Stop at five minutes without input | Latest sample in RAM | Same | Same |
 | foreground app basename | Attribute active app, not window title or path history | Latest observation; completed F3 interval ≤90d | Local GCM for interval | P/C reports; agent |
 | active browser hostname/browser | Domain attribution; browser is chrome.exe/msedge.exe | Server RAM ≤10s; agent current observation only | Scoped TLS pulse; no persisted full hostname | Bound browser/agent; S |
+| TimingPulse.navigation_enforcing / policy_version | Suppress duplicate companion popups only while the focused browser extension enforces the matching policy version | Server RAM ≤10s | Scoped TLS pulse | Bound browser/agent; S |
+| Extension policy snapshot (`/api/v1/extension/policy`) | Deliver device-scoped domain/category rules and immutable exemptions to connected extension | Browser `chrome.storage.session` only (cleared on full restart / 401 / expiry) | Scoped TLS; no agent credentials | Bound browser extension; S |
+| Extension local status (`v1Status`, `last_origin`) | Display connected/disconnected/expired state and `/child/` reconnect link after browser restart | Browser `chrome.storage.local` (non-secret; zero tokens or browsing history) | Local browser profile storage | Child browser UI |
 | DNS qname, qtype, answers, TTL | Resolve/block A/AAAA/CNAME; SafeSearch | RAM DNS cache until TTL/timeout/stop | Loopback DNS + LAN upstream | Agent/resolver |
 | BlockExplanation.explanation_id | Match displayed notice/acknowledgement | Live bounded UI queue only | Authenticated IPC | Intended child/agent |
 | BlockExplanation.session_id | Correct user session for notice | Same | Same | Same |

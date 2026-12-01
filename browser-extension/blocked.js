@@ -68,6 +68,15 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
         request.href = url.href;
         request.textContent = action || "Mở Góc Của Con / Xin phép";
         request.hidden = false;
+    }
+    if (isV1) {
+        // Keep v1 extension enforcement pulse fresh while blocked.html is visible
+        // (content script pulse.js only runs on http/https pages).
+        const sendBlockedPulse = () => {
+            if (!document.hidden) chrome.runtime.sendMessage({ type: "pulse" }).catch(() => {});
+        };
+        sendBlockedPulse();
+        setInterval(sendBlockedPulse, 4000);
     } else if (action && (kind === "daily" || host)) {
         const request = document.getElementById("request");
         const url = new URL(dashboard);

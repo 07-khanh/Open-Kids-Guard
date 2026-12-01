@@ -2,11 +2,11 @@
 import json
 import os
 from datetime import timedelta
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import HTTPException
 from agent.domain_filter import defaults_6_11, DomainTable
 from shared.contracts.policy import Policy, SignedPolicyEnvelope
-from shared.contracts.events import AuditSnapshot
+from shared.contracts.events import ActivityEvent, AuditSnapshot
 from .. import core_models as m
 from . import core, commands
 
@@ -28,9 +28,36 @@ def policy_view(db, device):
     return {'published': False, 'policy': policy.model_dump(mode='json')}
 
 
-def track_request(db, record, device_id=None):
+def track_request(db, record, device_id=None, *, target_type=None, appeal_subject=None):
     db.flush()
-    db.add(m.RequestState(request_id=record.id, device_id=device_id, created_at=core.stamp().timestamp(), status='pending'))
+    instant = core.stamp()
+    db.add(m.RequestState(request_id=record.id, device_id=device_id, created_at=instant.timestamp(), status='pending'))
+    if device_id is not None:
+        policy_record = core.latest_policy(db, str(device_id))
+        if policy_record is not None:
+            delivery_id = str(uuid5(NAMESPACE_URL, f'mmt-event:unlock_request:{record.id}'))
+            if db.get(m.Activity, delivery_id) is None:
+                event = ActivityEvent(
+                    ts=instant,
+                    device_id=device_id,
+                    child_id=record.child_id,
+                    type='unlock_request',
+                    subject='mmt-agent.exe',
+                    duration_sec=0,
+                    policy_id=policy_record.id,
+                )
+                canonical = json.dumps(event.model_dump(mode='json'), sort_keys=True, separators=(',', ':'))
+                db.add(m.Activity(
+                    delivery_id=delivery_id,
+                    device_id=str(device_id),
+                    child_id=str(record.child_id),
+                    ts=event.ts.timestamp(),
+                    type=event.type.value,
+                    subject=event.subject,
+                    duration_sec=0,
+                    policy_id=str(event.policy_id),
+                    canonical=canonical,
+                ))
     db.flush()
 
 

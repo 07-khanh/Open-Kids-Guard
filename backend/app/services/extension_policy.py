@@ -148,6 +148,7 @@ def build_extension_policy(db, device, *, server_host: str | None = None, used_s
             'domain': rule.domain,
             'action': action,
             'category': rule.category.value,
+            'include_subdomains': bool(rule.include_subdomains),
             'reason': ACTION_REASONS[action],
             'author': 'Phụ huynh',
         })

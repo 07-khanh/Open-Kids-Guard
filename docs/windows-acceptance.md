@@ -198,12 +198,13 @@ separate unrestricted emergency device available. No public relay or telemetry.
 - [ ] Verify Google/Bing SafeSearch DNS mappings with nslookup **and browsers**,
   including mapping failure, proxy failure/crash, reboot and uninstall restoration.
 - [ ] Execute the safe 50-domain blocking corpus: ≥48/50 (≥95%); separately run
-  twenty education domains: 0/20 false positives. Record exact dataset/version,
-  expected/actual results and configured policies. The current synthetic 50/50
-  and 0/20 unit-test results do not prove browser filtering. Never visit adult
-  domains. Keep six categories and ≥200 curated entries. Preserve the documented
-  instructor question about the appendix's 60 suggested entries; do not silently
-  substitute acceptance criteria. Appeals must not instantly bypass a block.
+  twenty education domains: 0/20 false positives; and separately run and report
+  the 60-entry Appendix corpus (20 education, 10 child entertainment, 8 social,
+  7 games, 5 DoH, 10 neutral simulated blocked). Record exact dataset/version,
+  expected/actual results and configured policies for each set separately. The
+  current synthetic unit-test results do not prove browser filtering. Never
+  visit or submit real adult domains. Keep six categories and ≥200 curated
+  entries. Appeals must not instantly bypass a block.
 - [ ] **Cached-page navigation blocking (implemented in `browser-extension/`;
   live Windows Edge/Chrome acceptance pending — see
   [extension-navigation-blocking.md](./extension-navigation-blocking.md)):**
@@ -300,7 +301,11 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
    reports agree between parent and child, including requests and policy audit.
 3. Publish a policy; time ≤60s. Issue lock and +15m; time ≤5s and show exactly-once
    delivery. Exercise schedule, safe app/domain block, explanation, appeal and
-   immutable emergency destination/alternate access path while quota locked.
+   immutable emergency destination exemptions whenever browsing is available.
+   Note honestly that native Windows lock preserves OS emergency functions but
+   prevents ordinary same-device browser access; a separate emergency device is
+   an operational fallback, not proof of compliance if SPEC NT6 requires
+   in-lock website access.
 4. Disconnect both devices, demonstrate independent offline use/accepted possible
    overspending, restart, reconnect, deduplicate and reconcile without new quota.
 5. Delete the profile with one device offline; show immediate server erasure,

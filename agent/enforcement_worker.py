@@ -22,7 +22,7 @@ class VisibilityUnavailable(RuntimeError):
 class EnforcementWorker:
     def __init__(self, *, policy, counter, store, session, processes, activity_sink,
                  security_sink, tray, emergency_hashes=frozenset(), restrictions_active=lambda: True,
-                 foreground=lambda: None):
+                 foreground=lambda: None, clock_uncertain=lambda: False):
         """policy must already be verified against provisioned keys/device binding.
 
         tray exposes visible(), recover(), and notice(AppDecision); notice must
@@ -46,6 +46,7 @@ class EnforcementWorker:
         self._stopped = False
         self.restrictions_active = restrictions_active
         self.foreground = foreground
+        self.clock_uncertain = clock_uncertain
         self._foreground = None
         self._fraction = 0
         self.browser_timing = None
@@ -73,9 +74,15 @@ class EnforcementWorker:
                 elapsed_monotonic_sec=fault.elapsed))
         if not self.restrictions_active() or self.counter.state.trusted_time >= self.policy.expires_at:
             if not self._expired_notice:
-                self.tray.notice(AppDecision("mmt-agent.exe", "Chính sách hết hạn: đã tạm ngưng hạn chế"))
+                reason = (
+                    "Chưa đồng bộ được thời gian sau khi khởi động lại: tạm ngưng hạn chế chờ kết nối máy chủ hoặc khôi phục tại máy"
+                    if self.clock_uncertain() and self.counter.state.trusted_time < self.policy.expires_at
+                    else "Chính sách hết hạn: đã tạm ngưng hạn chế"
+                )
+                self.tray.notice(AppDecision("mmt-agent.exe", reason))
                 self._expired_notice = True
             return result
+        self._expired_notice = False
         name = self.foreground() if observation.unlocked and observation.idle_seconds < 300 else None
         domain = self.browser_timing.active(name) if self.browser_timing else None
         target = ('domain', domain) if domain else ('app', name)
