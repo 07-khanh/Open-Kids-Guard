@@ -11,8 +11,25 @@ import json
 import os
 import subprocess
 
+from agent.startup_diagnostics import sanitize_diagnostic_text
+
 
 BROWSERS = (r"SOFTWARE\Policies\Google\Chrome", r"SOFTWARE\Policies\Microsoft\Edge")
+MAX_STDERR_DETAIL = 1200
+
+
+class SubprocessCommandError(subprocess.CalledProcessError):
+    """CalledProcessError that exposes bounded, redacted stderr in diagnostics."""
+
+    def __str__(self):
+        base = super().__str__()
+        raw_stderr = self.stderr.decode("utf-8", errors="replace") if isinstance(self.stderr, bytes) else (self.stderr or "")
+        detail = " ".join(sanitize_diagnostic_text(raw_stderr).split())
+        if len(detail) > MAX_STDERR_DETAIL:
+            detail = detail[:MAX_STDERR_DETAIL - 3] + "..."
+        if detail:
+            return f"{base} stderr: {detail}"
+        return base
 
 
 class SettingsTransaction:
@@ -52,26 +69,42 @@ class WindowsDNSDriver:
         self.indexes, self.run = tuple(interface_indexes), run
 
     def command(self, args):
-        return self.run(args, check=True, capture_output=True, text=True, timeout=15).stdout
+        try:
+            return self.run(args, check=True, capture_output=True, text=True, timeout=15).stdout
+        except subprocess.CalledProcessError as exc:
+            raise SubprocessCommandError(
+                exc.returncode, exc.cmd, output=exc.output, stderr=exc.stderr
+            ) from None
 
-    def snapshot(self):
-        import winreg
+    def snapshot_script(self):
         indexes = ",".join(str(i) for i in self.indexes)
-        script = (
+        return (
             f"$ErrorActionPreference='Stop'; Get-NetAdapter | Where-Object {{$_.ifIndex -in @({indexes})}} | ForEach-Object {{ "
-            "$adapter=$_; foreach($family in @('ipv4','ipv6')) { "
+            "$adapter=$_; "
+            "$escapedName=[Management.Automation.WildcardPattern]::Escape($adapter.Name); "
+            "$bindings=@(Get-NetAdapterBinding -Name $escapedName -IncludeHidden); "
+            "foreach($family in @('ipv4','ipv6')) { "
             "$service=if($family -eq 'ipv4'){'Tcpip'}else{'Tcpip6'}; "
             "$af=if($family -eq 'ipv4'){'IPv4'}else{'IPv6'}; "
             "$comp=if($family -eq 'ipv4'){'ms_tcpip'}else{'ms_tcpip6'}; "
             "$key='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\'+$service+'\\Parameters\\Interfaces\\'+([guid]$adapter.InterfaceGuid).ToString('B'); "
-            "$servers=(Get-ItemProperty -LiteralPath $key -Name NameServer -ErrorAction SilentlyContinue).NameServer; "
-            "$effective=@((Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily $af -ErrorAction SilentlyContinue).ServerAddresses | Where-Object {$_}); "
-            "$binding=Get-NetAdapterBinding -InterfaceIndex $adapter.ifIndex -ComponentID $comp -ErrorAction SilentlyContinue; "
-            "$enabled=if($null -eq $binding){$true}else{[bool]$binding.Enabled}; "
+            "$servers=''; "
+            "if (Test-Path -LiteralPath $key) { "
+            "$item=Get-ItemProperty -LiteralPath $key; "
+            "if ($null -ne $item -and $null -ne $item.PSObject.Properties['NameServer']) { $servers=[string]$item.NameServer } "
+            "}; "
+            "$dns=@(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily $af -ErrorAction SilentlyContinue); "
+            "$effective=@($dns | ForEach-Object {$_.ServerAddresses} | Where-Object {$_}); "
+            "$binding=$bindings | Where-Object {$_.ComponentID -eq $comp} | Select-Object -First 1; "
+            "$enabled=if($null -eq $binding){$false}else{[bool]$binding.Enabled}; "
             "[pscustomobject]@{index=[int]$adapter.ifIndex; family=$family; "
             "servers=@(($servers -split '[,; ]+') | Where-Object {$_}); "
             "effective_servers=$effective; enabled=$enabled} } } | ConvertTo-Json -Depth 5 -Compress"
         )
+
+    def snapshot(self):
+        import winreg
+        script = self.snapshot_script()
         data = json.loads(self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]))
         rows = data if isinstance(data, list) else [data]
         if {(r["index"], r["family"]) for r in rows} != {(i, f) for i in self.indexes for f in ("ipv4", "ipv6")}:
@@ -118,7 +151,7 @@ class WindowsDNSDriver:
             v4 = families.get("ipv4")
             v6 = families.get("ipv6")
             addresses = []
-            if v4 and v4.get("enabled", True):
+            if v4 and (v4.get("enabled", True) or bool(v4.get("effective_servers", v4["servers"]))):
                 addresses.append("127.0.0.1")
             if v6:
                 v6_active = bool(v6.get("effective_servers", v6["servers"]))
@@ -140,7 +173,7 @@ class WindowsDNSDriver:
     def restore(self, snapshot):
         failures = []
         for row in snapshot["adapters"]:
-            if (row["family"] == "ipv6" and not row.get("enabled", True)
+            if (not row.get("enabled", True)
                     and not row["servers"] and not row.get("effective_servers")):
                 continue
             try:

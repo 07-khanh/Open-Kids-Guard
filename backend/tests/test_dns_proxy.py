@@ -770,3 +770,163 @@ def test_blocked_explanations_coalesce_related_and_concurrent_queries_without_hi
         assert len(tray.notices) == 5
 
     asyncio.run(check())
+
+
+def _extract_powershell_cmdlet_params(script: str) -> list[tuple[str, list[str]]]:
+    """Extract (cmdlet_name, [param_names]) pairs from PowerShell pipeline segments."""
+    import re
+    cmdlet_re = re.compile(r'\b([A-Z][a-z]+-[A-Z][A-Za-z0-9]+)\b')
+    param_re = re.compile(r'(?<!\w)-([A-Za-z][A-Za-z0-9]+)\b')
+    # Split script into individual command segments (stopping before pipes, semicolons, braces, parens).
+    segments = re.split(r'[|;{}()]', script)
+    invocations: list[tuple[str, list[str]]] = []
+    for segment in segments:
+        match = cmdlet_re.search(segment)
+        if not match:
+            continue
+        cmdlet = match.group(1)
+        tail = segment[match.end():]
+        # Ignore PowerShell comparison/logical operators like -in, -eq, -ne, -and, -split.
+        operators = {'in', 'eq', 'ne', 'and', 'or', 'not', 'split', 'like', 'match'}
+        params = [p for p in param_re.findall(tail) if p.lower() not in operators]
+        invocations.append((cmdlet, params))
+    return invocations
+
+
+def test_windows_driver_powershell_cmdlets_use_valid_parameters_and_safe_property_guards(monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+    from agent import dns_settings
+
+    # Official Windows PowerShell parameter sets for every cmdlet used by WindowsDNSDriver.
+    common = {'ErrorAction', 'ErrorVariable', 'WarningAction', 'InformationAction', 'OutVariable'}
+    allowed_params = {
+        'Get-NetAdapter': {'Name', 'InterfaceDescription', 'IncludeHidden', 'Physical', 'CimSession', 'ThrottleLimit', 'AsJob'} | common,
+        'Get-NetAdapterBinding': {'Name', 'InterfaceDescription', 'ComponentID', 'DisplayName', 'IncludeHidden', 'AllBindings', 'CimSession', 'ThrottleLimit', 'AsJob'} | common,
+        'Get-DnsClientServerAddress': {'InterfaceIndex', 'InterfaceAlias', 'AddressFamily', 'CimSession', 'ThrottleLimit', 'AsJob'} | common,
+        'Set-DnsClientServerAddress': {'InterfaceIndex', 'InterfaceAlias', 'ServerAddresses', 'ResetServerAddresses', 'PassThru', 'CimSession', 'ThrottleLimit', 'AsJob'} | common,
+        'Clear-DnsClientCache': {'CimSession', 'ThrottleLimit', 'AsJob'} | common,
+        'Where-Object': {'Property', 'FilterScript', 'EQ', 'NE', 'In'} | common,
+        'ForEach-Object': {'Process', 'Begin', 'End', 'MemberName'} | common,
+        'Select-Object': {'First', 'Last', 'Property', 'ExpandProperty', 'Unique'} | common,
+        'Test-Path': {'Path', 'LiteralPath', 'PathType', 'IsValid'} | common,
+        'Get-ItemProperty': {'Path', 'LiteralPath', 'Name'} | common,
+        'ConvertTo-Json': {'InputObject', 'Depth', 'Compress'} | common,
+    }
+    assert 'InterfaceIndex' not in allowed_params['Get-NetAdapterBinding']
+    assert 'InterfaceIndex' not in allowed_params['Get-NetAdapter']
+
+    values = {}
+    class Key:
+        def __init__(self, path):
+            self.path = path
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+    registry = SimpleNamespace(HKEY_LOCAL_MACHINE=1, KEY_READ=2, KEY_SET_VALUE=4,
+        KEY_WOW64_64KEY=8, REG_SZ=1, OpenKey=lambda hive, path, **kw: Key(path),
+        CreateKeyEx=lambda hive, path, **kw: Key(path),
+        QueryValueEx=lambda key, name: (_ for _ in ()).throw(FileNotFoundError()),
+        SetValueEx=lambda key, name, reserved, kind, value: values.update({key.path: (value, kind)}),
+        DeleteValue=lambda key, name: None)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(dns_settings, "os", SimpleNamespace(name="nt"))
+
+    scripts = []
+    def run(args, **kwargs):
+        if args[0] == "powershell.exe":
+            scripts.append(args[-1])
+        return SimpleNamespace(stdout=json.dumps([
+            {"index": 8, "family": "ipv4", "servers": [], "effective_servers": ["192.168.64.1"], "enabled": True},
+            {"index": 8, "family": "ipv6", "servers": [], "effective_servers": ["fe80::147f:ceff:feed:a164"], "enabled": True},
+        ]))
+
+    driver = dns_settings.WindowsDNSDriver([8], run=run)
+    snap = driver.snapshot()
+    driver.enable(snap, ipv6_enabled=True)
+    driver.restore(snap)
+
+    assert len(scripts) >= 4
+    snapshot_script = scripts[0]
+    # Binding query uses wildcard-escaped adapter Name and does not swallow binding errors.
+    assert "WildcardPattern]::Escape($adapter.Name)" in snapshot_script
+    assert "Get-NetAdapterBinding -Name $escapedName -IncludeHidden" in snapshot_script
+    assert "Get-NetAdapterBinding -InterfaceIndex" not in snapshot_script
+    # Optional NameServer registry property is guarded cleanly without swallowing read errors.
+    assert "Test-Path -LiteralPath $key" in snapshot_script
+    assert "PSObject.Properties['NameServer']" in snapshot_script
+
+    seen_cmdlets: dict[str, set[str]] = {}
+    for script in scripts:
+        for cmdlet, params in _extract_powershell_cmdlet_params(script):
+            assert cmdlet in allowed_params, f"Unexpected cmdlet {cmdlet} in {script}"
+            for param in params:
+                assert param in allowed_params[cmdlet], f"Unsupported parameter -{param} on {cmdlet}"
+            seen_cmdlets.setdefault(cmdlet, set()).update(params)
+
+    assert {'Get-NetAdapter', 'Get-NetAdapterBinding', 'Get-DnsClientServerAddress',
+            'Set-DnsClientServerAddress', 'Clear-DnsClientCache'}.issubset(seen_cmdlets)
+
+    # On real Windows, also verify every invoked parameter against live Get-Command metadata (read-only).
+    if os.name == 'nt':
+        cmdlet_list = ','.join(f"'{name}'" for name in sorted(seen_cmdlets))
+        probe = (
+            f"$ErrorActionPreference='Stop'; @({cmdlet_list}) | ForEach-Object {{ "
+            "$c=Get-Command $_; [pscustomobject]@{name=$_; params=@($c.Parameters.Keys)} "
+            "} | ConvertTo-Json -Depth 4 -Compress"
+        )
+        raw = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", probe],
+            check=True, capture_output=True, text=True, timeout=15,
+        ).stdout
+        meta = json.loads(raw)
+        if isinstance(meta, dict):
+            meta = [meta]
+        live_params = {row['name']: set(row['params']) for row in meta}
+        for cmdlet, used in seen_cmdlets.items():
+            assert used.issubset(live_params[cmdlet]), f"Live Windows cmdlet {cmdlet} rejected {used - live_params[cmdlet]}"
+
+
+def test_windows_driver_subprocess_stderr_captured_safely_in_startup_diagnostics(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from agent import dns_settings
+    from agent.dns_settings import SubprocessCommandError
+    from agent.startup_diagnostics import LOG_FILENAME, StartupTracker
+
+    monkeypatch.setattr(dns_settings, "os", SimpleNamespace(name="nt"))
+    secret_token = "tok_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"
+
+    def failing_run(args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1,
+            args,
+            output="",
+            stderr=f"Get-NetAdapterBinding : A parameter cannot be found that matches parameter name 'InterfaceIndex'. Bearer {secret_token}\n",
+        )
+
+    driver = dns_settings.WindowsDNSDriver([8], run=failing_run)
+    with pytest.raises(SubprocessCommandError) as exc_info:
+        driver.command(["powershell.exe", "-NoProfile", "-Command", "Get-NetAdapterBinding"])
+
+    err = exc_info.value
+    assert isinstance(err, subprocess.CalledProcessError)
+    assert err.returncode == 1
+    assert "A parameter cannot be found that matches parameter name 'InterfaceIndex'" in str(err)
+    assert secret_token not in str(err)
+
+    # Verify StartupTracker captures subprocess exit_code and redacted stderr even inside ExceptionGroup.
+    tracker = StartupTracker("running")
+    group = ExceptionGroup("unhandled errors in a TaskGroup", [err])
+    summary, log_path = tracker.record_failure(group, data_dir=tmp_path)
+    assert log_path == tmp_path / LOG_FILENAME
+    assert "sub=SubprocessCommandError(exit=1)" in summary
+    assert secret_token not in summary
+    content = log_path.read_text(encoding="utf-8")
+    assert "subprocess_errors:" in content
+    assert "command: powershell.exe exit_code=1" in content
+    assert "A parameter cannot be found that matches parameter name 'InterfaceIndex'" in content
+    assert secret_token not in content

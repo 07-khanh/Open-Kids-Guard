@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ LOG_FILENAME = 'startup-diagnostics.log'
 MAX_LOG_BYTES = 64 * 1024
 KEEP_LOG_BYTES = 32 * 1024
 MAX_SUMMARY_DETAIL = 220
+MAX_SUBPROCESS_STDERR = 2000
 
 _SENSITIVE_FIELD_RE = re.compile(
     r'(?i)(["\']?(?:access_token|refresh_token|wipe_token|token|password|pin|'
@@ -72,6 +74,49 @@ def _cause_chain(exc: BaseException) -> list[str]:
         names.append(type(current).__name__)
         current = current.__cause__ or current.__context__
     return names
+
+
+def _walk_exceptions(exc: BaseException) -> list[BaseException]:
+    found: list[BaseException] = []
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack and len(found) < 20:
+        current = stack.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        found.append(current)
+        if isinstance(current, BaseExceptionGroup):
+            stack.extend(current.exceptions)
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return found
+
+
+def _format_subprocess_details(exc: BaseException) -> list[str]:
+    lines: list[str] = []
+    for item in _walk_exceptions(exc):
+        if isinstance(item, subprocess.CalledProcessError):
+            cmd = item.cmd
+            exe = Path(cmd[0]).name if isinstance(cmd, (list, tuple)) and cmd else str(cmd or '')
+            raw_stderr = item.stderr.decode('utf-8', errors='replace') if isinstance(item.stderr, bytes) else (item.stderr or '')
+            raw_stdout = item.output.decode('utf-8', errors='replace') if isinstance(item.output, bytes) else (item.output or '')
+            stderr = sanitize_diagnostic_text(raw_stderr).strip()
+            stdout = sanitize_diagnostic_text(raw_stdout).strip()
+            if len(stderr) > MAX_SUBPROCESS_STDERR:
+                stderr = stderr[:MAX_SUBPROCESS_STDERR - 3] + '...'
+            if len(stdout) > MAX_SUBPROCESS_STDERR:
+                stdout = stdout[:MAX_SUBPROCESS_STDERR - 3] + '...'
+            lines.append(f'  - command: {sanitize_diagnostic_text(exe)} exit_code={item.returncode}')
+            if stderr:
+                lines.append(f'    stderr: {stderr}')
+            elif stdout:
+                lines.append(f'    stdout: {stdout}')
+            else:
+                lines.append('    stderr: (empty)')
+    return lines
 
 
 def _ensure_protected_dir(directory: Path) -> None:
@@ -147,6 +192,17 @@ class StartupTracker:
         meta: list[str] = []
         if causes:
             meta.append('cause=' + '->'.join(causes))
+        if isinstance(exc, BaseExceptionGroup):
+            sub_desc = []
+            for sub in _walk_exceptions(exc)[1:]:
+                if isinstance(sub, subprocess.CalledProcessError):
+                    sub_desc.append(f'{type(sub).__name__}(exit={sub.returncode})')
+                elif not isinstance(sub, BaseExceptionGroup):
+                    sub_desc.append(type(sub).__name__)
+                if len(sub_desc) >= 3:
+                    break
+            if sub_desc:
+                meta.append('sub=' + ','.join(sub_desc))
         if log_path is not None:
             meta.append(f'diagnostics={log_path}')
         if meta:
@@ -158,6 +214,7 @@ class StartupTracker:
         redacted_msg = ' '.join(sanitize_diagnostic_text(str(exc)).split())
         raw_tb = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         redacted_tb = sanitize_diagnostic_text(raw_tb).rstrip()
+        subprocess_lines = _format_subprocess_details(exc)
         presence = {
             name: (data_dir / name).exists()
             for name in ('service.json', 'bootstrap.json', 'cache.key', 'agent.sqlite3')
@@ -176,10 +233,15 @@ class StartupTracker:
             f'exception_type: {type(exc).__name__}',
             f'cause_chain: {" -> ".join(causes) if causes else "(none)"}',
             f'message: {redacted_msg or "(empty)"}',
+        ]
+        if subprocess_lines:
+            lines.append('subprocess_errors:')
+            lines.extend(subprocess_lines)
+        lines.extend([
             'traceback:',
             redacted_tb,
             '',
-        ]
+        ])
         return '\n'.join(lines)
 
     def record_failure(self, exc: BaseException, *, data_dir: Path) -> tuple[str, Path | None]:
