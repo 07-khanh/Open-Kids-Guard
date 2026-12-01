@@ -1070,14 +1070,29 @@ def test_windows_udp_connreset_constants_and_predicate():
 
     assert SIO_UDP_CONNRESET == (0x80000000 | 0x18000000 | 12) == 0x9800000C
     assert WSAECONNRESET == 10054
-    assert _is_windows_udp_connreset(ConnectionResetError(10054, "WSAECONNRESET"))
-    err = ConnectionResetError(104, "win")
-    err.winerror = 10054
-    assert _is_windows_udp_connreset(err)
-    assert not _is_windows_udp_connreset(ConnectionResetError(104, "non-10054"))
-    assert not _is_windows_udp_connreset(ConnectionResetError(54, "non-10054"))
-    assert not _is_windows_udp_connreset(OSError(10054, "not ConnectionResetError"))
-    assert not _is_windows_udp_connreset(OSError(errno.EBADF, "bad fd"))
+
+    connreset_errno = ConnectionResetError(10054, "WSAECONNRESET")
+    assert type(connreset_errno) is ConnectionResetError
+    assert _is_windows_udp_connreset(connreset_errno)
+
+    connreset_winerror = ConnectionResetError(104, "win")
+    connreset_winerror.winerror = 10054
+    assert type(connreset_winerror) is ConnectionResetError
+    assert _is_windows_udp_connreset(connreset_winerror)
+
+    for non_10054 in (104, 54):
+        other_reset = ConnectionResetError(non_10054, "non-10054")
+        assert type(other_reset) is ConnectionResetError
+        assert not _is_windows_udp_connreset(other_reset)
+
+    plain_oserror = OSError()
+    plain_oserror.errno = 10054
+    assert type(plain_oserror) is OSError
+    assert not _is_windows_udp_connreset(plain_oserror)
+
+    bad_fd = OSError(errno.EBADF, "bad fd")
+    assert not isinstance(bad_fd, ConnectionResetError)
+    assert not _is_windows_udp_connreset(bad_fd)
 
 
 def test_real_loopback_udp_closed_client_and_connreset_recovery_both_families():
