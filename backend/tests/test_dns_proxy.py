@@ -1071,10 +1071,11 @@ def test_windows_udp_connreset_constants_and_predicate():
     assert SIO_UDP_CONNRESET == (0x80000000 | 0x18000000 | 12) == 0x9800000C
     assert WSAECONNRESET == 10054
     assert _is_windows_udp_connreset(ConnectionResetError(10054, "WSAECONNRESET"))
-    err = ConnectionResetError(errno.ECONNRESET, "win")
+    err = ConnectionResetError(104, "win")
     err.winerror = 10054
     assert _is_windows_udp_connreset(err)
-    assert not _is_windows_udp_connreset(ConnectionResetError(errno.ECONNRESET, "non-10054"))
+    assert not _is_windows_udp_connreset(ConnectionResetError(104, "non-10054"))
+    assert not _is_windows_udp_connreset(ConnectionResetError(54, "non-10054"))
     assert not _is_windows_udp_connreset(OSError(10054, "not ConnectionResetError"))
     assert not _is_windows_udp_connreset(OSError(errno.EBADF, "bad fd"))
 
