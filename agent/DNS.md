@@ -8,9 +8,11 @@ interception are introduced.
 
 ## Components and composition
 
-- [DNSProxy](./dns_proxy.py) binds UDP and TCP exclusively to `127.0.0.1:53`.
-  Pass `port=0` for an OS-selected test port, or an explicit lab test port.
-  DNS settings activation is rejected on any port other than 53.
+- [DNSProxy](./dns_proxy.py) binds UDP and TCP exclusively to `127.0.0.1:53`
+  and, when IPv6 loopback is supported, `::1:53`. Pass `port=0` for an
+  OS-selected test port, or an explicit lab test port. DNS settings activation
+  is rejected on any port other than 53, and IPv6 DNS is pointed to `::1` only
+  when both `::1:53` UDP and TCP listeners are active.
 - [DomainFilter](./domain_filter.py) consumes an already verified effective
   canonical [Policy](../shared/contracts/policy.py), the bundled classification
   table and PSL, and installation-controlled school/emergency destinations.
@@ -77,8 +79,10 @@ are also available for controlled test lifecycles.
 3. Most-specific domain label rule wins, then the matched category default.
    Matching is exact or dot-delimited subdomain matching, never substrings.
    `ask` and `block` return DNS `REFUSED` with no addresses, emit
-   `blocked_domain`, and queue an explanation with reason/author. An appeal
-   does not mutate policy or immediately bypass the refusal.
+   `blocked_domain`, and queue an explanation with reason/author (coalescing
+   concurrent/repeated queries for the same registrable domain, reason, and
+   author within a short cooldown window while keeping distinct blocked domains
+   visible). An appeal does not mutate policy or immediately bypass the refusal.
 4. Default ages 6–11: education and uncategorized allowed; games/social require
    parent permission; age-inappropriate blocked; entertainment allowed for
    1,800 seconds/day. A signed effective rule can declare another allowance.

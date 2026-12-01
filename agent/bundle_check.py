@@ -259,13 +259,17 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
             )
             await proxy.start()
             ephemeral_port = proxy.port
+            ipv6_listening = proxy.ipv6_listening
             await proxy.close()
+        else:
+            ipv6_listening = None
         return {
             'httpcore_async_library': httpcore_lib,
             'anyio_backend': anyio_backend,
             'dns_backend': dns_backend,
             'uvicorn_http': config.http_protocol_class.__name__,
             'dns_ephemeral_port': ephemeral_port,
+            'dns_ipv6_listening': ipv6_listening,
         }
 
     return asyncio.run(exercise())

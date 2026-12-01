@@ -5,6 +5,7 @@ durable journal exposing read()/write(snapshot)/clear(); write MUST be atomic
 and durable before returning. On service recovery/uninstall call restore first.
 No firewall, certificate, hosts-file or unrelated browser policy changes.
 """
+import inspect
 import ipaddress
 import json
 import os
@@ -18,13 +19,17 @@ class SettingsTransaction:
     def __init__(self, driver, journal):
         self.driver, self.journal = driver, journal
 
-    def apply(self):
+    def apply(self, *, ipv6_enabled=False):
         if self.journal.read() is not None:
             raise RuntimeError("restore pending DNS settings before activation")
         snapshot = self.driver.snapshot()
         self.journal.write(snapshot)
         try:
-            self.driver.enable(snapshot)
+            params = inspect.signature(self.driver.enable).parameters
+            if "ipv6_enabled" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                self.driver.enable(snapshot, ipv6_enabled=ipv6_enabled)
+            else:
+                self.driver.enable(snapshot)
         except BaseException:
             self.restore()
             raise
@@ -56,10 +61,16 @@ class WindowsDNSDriver:
             f"$ErrorActionPreference='Stop'; Get-NetAdapter | Where-Object {{$_.ifIndex -in @({indexes})}} | ForEach-Object {{ "
             "$adapter=$_; foreach($family in @('ipv4','ipv6')) { "
             "$service=if($family -eq 'ipv4'){'Tcpip'}else{'Tcpip6'}; "
+            "$af=if($family -eq 'ipv4'){'IPv4'}else{'IPv6'}; "
+            "$comp=if($family -eq 'ipv4'){'ms_tcpip'}else{'ms_tcpip6'}; "
             "$key='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\'+$service+'\\Parameters\\Interfaces\\'+([guid]$adapter.InterfaceGuid).ToString('B'); "
             "$servers=(Get-ItemProperty -LiteralPath $key -Name NameServer -ErrorAction SilentlyContinue).NameServer; "
+            "$effective=@((Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily $af -ErrorAction SilentlyContinue).ServerAddresses | Where-Object {$_}); "
+            "$binding=Get-NetAdapterBinding -InterfaceIndex $adapter.ifIndex -ComponentID $comp -ErrorAction SilentlyContinue; "
+            "$enabled=if($null -eq $binding){$true}else{[bool]$binding.Enabled}; "
             "[pscustomobject]@{index=[int]$adapter.ifIndex; family=$family; "
-            "servers=@(($servers -split '[,; ]+') | Where-Object {$_})} } } | ConvertTo-Json -Depth 5 -Compress"
+            "servers=@(($servers -split '[,; ]+') | Where-Object {$_}); "
+            "effective_servers=$effective; enabled=$enabled} } } | ConvertTo-Json -Depth 5 -Compress"
         )
         data = json.loads(self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]))
         rows = data if isinstance(data, list) else [data]
@@ -98,20 +109,40 @@ class WindowsDNSDriver:
                     except FileNotFoundError:
                         pass
 
-    def enable(self, snapshot):
+    def enable(self, snapshot, *, ipv6_enabled=False):
         import winreg
+        by_index = {}
         for row in snapshot["adapters"]:
-            # Configure the interface once. AAAA uses the IPv4 DNS transport.
-            # Verify effective IPv4/IPv6 resolver behavior in the Windows VM.
-            if row["family"] == "ipv4":
+            by_index.setdefault(int(row["index"]), {})[row["family"]] = row
+        for index, families in by_index.items():
+            v4 = families.get("ipv4")
+            v6 = families.get("ipv6")
+            addresses = []
+            if v4 and v4.get("enabled", True):
+                addresses.append("127.0.0.1")
+            if v6:
+                v6_active = bool(v6.get("effective_servers", v6["servers"]))
+                v6_bound = bool(v6.get("enabled", True))
+                if not ipv6_enabled:
+                    if v6_active:
+                        raise RuntimeError(
+                            f"IPv6 DNS resolvers are active on adapter {index} without a working ::1:53 listener"
+                        )
+                elif v6_bound or v6_active:
+                    addresses.append("::1")
+            if addresses:
+                ps_list = ",".join(f"'{addr}'" for addr in addresses)
                 self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                    f"$ErrorActionPreference='Stop'; Set-DnsClientServerAddress -InterfaceIndex {int(row['index'])} -ServerAddresses @('127.0.0.1')"])
+                    f"$ErrorActionPreference='Stop'; Set-DnsClientServerAddress -InterfaceIndex {index} -ServerAddresses @({ps_list})"])
         self.policies([{"present": True, "value": "off", "kind": winreg.REG_SZ}] * 2)
         self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Clear-DnsClientCache -ErrorAction Stop"])
 
     def restore(self, snapshot):
         failures = []
         for row in snapshot["adapters"]:
+            if (row["family"] == "ipv6" and not row.get("enabled", True)
+                    and not row["servers"] and not row.get("effective_servers")):
+                continue
             try:
                 self.dns(row, row["servers"])
             except Exception as exc:

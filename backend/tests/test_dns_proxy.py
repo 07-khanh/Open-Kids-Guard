@@ -591,3 +591,182 @@ def test_fixture_regeneration_preserves_real_directory_and_placeholder_only_age_
     assert len(rows) == len(DomainTable().categories)
     assert any(row['domain'] == 'pbskids.org' and row['category'] == 'entertainment' for row in rows)
     assert all(row['domain'].endswith('.example') for row in rows if row['category'] == 'age_inappropriate')
+
+
+def test_real_loopback_ipv6_udp_tcp_and_upstream_loopback_guard():
+    with pytest.raises(ValueError, match="upstream must not point back to the proxy"):
+        Upstream("::1", port=53)
+    with pytest.raises(ValueError, match="upstream must not point back to the proxy"):
+        Upstream("127.0.0.1", port=53)
+
+    async def check():
+        proxy = make_proxy()
+        await proxy.start()
+        try:
+            assert proxy.ipv6_listening is True
+            assert proxy.tcp_v6 is not None and proxy.udp_v6 is not None
+            for transport in [dns.asyncquery.udp, dns.asyncquery.tcp]:
+                result = await transport(query("school.example", "AAAA"), "::1", port=proxy.port, timeout=2)
+                assert result.rcode() == dns.rcode.NOERROR
+                assert result.answer[0][0].address == "2001:db8::42"
+                blocked = await transport(query(CORPUS["games"][0], "AAAA"), "::1", port=proxy.port, timeout=2)
+                assert blocked.rcode() == dns.rcode.REFUSED
+        finally:
+            await proxy.close()
+        assert proxy.tcp is None and proxy.udp is None
+        assert proxy.tcp_v6 is None and proxy.udp_v6 is None
+        assert proxy.ipv6_listening is False and not proxy.tasks
+    asyncio.run(check())
+
+
+def test_windows_driver_dual_stack_ipv6_guard_and_exact_restore(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from agent import dns_settings
+
+    values = {dns_settings.BROWSERS[0]: ("automatic", 1)}
+    class Key:
+        def __init__(self, path):
+            self.path = path
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+    def read(key, name):
+        if key.path not in values:
+            raise FileNotFoundError
+        return values[key.path]
+    def delete(key, name):
+        if key.path not in values:
+            raise FileNotFoundError
+        del values[key.path]
+    registry = SimpleNamespace(HKEY_LOCAL_MACHINE=1, KEY_READ=2, KEY_SET_VALUE=4,
+        KEY_WOW64_64KEY=8, REG_SZ=1, OpenKey=lambda hive, path, **kw: Key(path),
+        CreateKeyEx=lambda hive, path, **kw: Key(path), QueryValueEx=read,
+        SetValueEx=lambda key, name, reserved, kind, value: values.update({key.path: (value, kind)}),
+        DeleteValue=delete)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(dns_settings, "os", SimpleNamespace(name="nt"))
+
+    commands = []
+    snapshot_rows = [
+        {"index": 8, "family": "ipv4", "servers": ["192.0.2.53"], "effective_servers": ["192.0.2.53"], "enabled": True},
+        {"index": 8, "family": "ipv6", "servers": [], "effective_servers": ["fe80::147f:ceff:feed:a164", "fe80::147f:ceff:feed:a164"], "enabled": True},
+        {"index": 9, "family": "ipv4", "servers": [], "effective_servers": ["192.0.2.54"], "enabled": True},
+        {"index": 9, "family": "ipv6", "servers": ["2001:db8::53"], "effective_servers": ["2001:db8::53"], "enabled": True},
+        {"index": 10, "family": "ipv4", "servers": [], "effective_servers": ["192.0.2.55"], "enabled": True},
+        {"index": 10, "family": "ipv6", "servers": [], "effective_servers": [], "enabled": False},
+    ]
+    def run(args, **kwargs):
+        commands.append(args)
+        return SimpleNamespace(stdout=json.dumps(snapshot_rows))
+
+    driver = dns_settings.WindowsDNSDriver([8, 9, 10], run=run)
+    journal = Journal()
+    tx = SettingsTransaction(driver, journal)
+    original = driver.snapshot()
+
+    # Never point IPv6 to ::1 (and refuse silent bypass) when no ::1:53 listener exists.
+    commands.clear()
+    with pytest.raises(RuntimeError, match="without a working ::1:53 listener"):
+        driver.enable(original, ipv6_enabled=False)
+    assert not any("::1" in part for cmd in commands for part in cmd)
+
+    # With a working ::1:53 listener, dual-stack adapters configure both 127.0.0.1 and ::1;
+    # IPv4-only adapter (index 10, enabled=False) configures only 127.0.0.1.
+    commands.clear()
+    tx.apply(ipv6_enabled=True)
+    ps_set = [cmd[-1] for cmd in commands if cmd[0] == "powershell.exe" and "Set-DnsClientServerAddress" in cmd[-1]]
+    assert any("-InterfaceIndex 8 -ServerAddresses @('127.0.0.1','::1')" in cmd for cmd in ps_set)
+    assert any("-InterfaceIndex 9 -ServerAddresses @('127.0.0.1','::1')" in cmd for cmd in ps_set)
+    assert any("-InterfaceIndex 10 -ServerAddresses @('127.0.0.1')" in cmd for cmd in ps_set)
+    assert all(value == ("off", 1) for value in values.values())
+
+    # Restore reverts adapter 8 IPv6 to DHCP/RDNSS, adapter 9 IPv6 to static 2001:db8::53,
+    # skips unbound IPv6 on adapter 10, and restores browser policies.
+    commands.clear()
+    tx.restore()
+    assert journal.read() is None
+    assert values == {dns_settings.BROWSERS[0]: ("automatic", 1)}
+    netsh = [cmd for cmd in commands if cmd[0] == "netsh.exe"]
+    assert any("ipv4" in cmd and "name=8" in cmd and "address=192.0.2.53" in cmd for cmd in netsh)
+    assert any("ipv6" in cmd and "name=8" in cmd and "source=dhcp" in cmd for cmd in netsh)
+    assert any("ipv4" in cmd and "name=9" in cmd and "source=dhcp" in cmd for cmd in netsh)
+    assert any("ipv6" in cmd and "name=9" in cmd and "address=2001:db8::53" in cmd for cmd in netsh)
+    assert any("ipv4" in cmd and "name=10" in cmd and "source=dhcp" in cmd for cmd in netsh)
+    assert not any("ipv6" in cmd and "name=10" in cmd for cmd in netsh)
+
+
+def test_blocked_explanations_coalesce_related_and_concurrent_queries_without_hiding_distinct_blocks():
+    import threading
+    elapsed = [100.0]
+
+    class SlowTray(Tray):
+        def __init__(self):
+            super().__init__()
+            self.gate = threading.Event()
+            self.entered = threading.Event()
+            self.block_once = True
+
+        def notice(self, notice):
+            if self.block_once:
+                self.block_once = False
+                self.entered.set()
+                assert self.gate.wait(2)
+            super().notice(notice)
+
+    async def check():
+        tray = SlowTray()
+        proxy = make_proxy(tray=tray, monotonic=lambda: elapsed[0], notice_cooldown_seconds=5.0)
+        first_domain = CORPUS["games"][0]
+        second_domain = CORPUS["social_media"][0]
+
+        # Concurrent A, AAAA, HTTPS, and subdomain queries for the same blocked registrable domain
+        # coalesce into one companion explanation while every query still returns REFUSED.
+        tasks = [
+            asyncio.create_task(proxy.resolve(query(first_domain, "A"))),
+            asyncio.create_task(proxy.resolve(query(first_domain, "AAAA"))),
+            asyncio.create_task(proxy.resolve(query(first_domain, "HTTPS"))),
+            asyncio.create_task(proxy.resolve(query("www." + first_domain, "A"))),
+        ]
+        while not tray.entered.is_set():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # allow sibling tasks to hit the in-flight coalescing gate
+        tray.gate.set()
+        replies = await asyncio.gather(*tasks)
+        assert all(reply.rcode() == dns.rcode.REFUSED for reply in replies)
+        assert len(tray.notices) == 1
+        assert tray.notices[0].name == first_domain
+
+        # Immediate repeat within cooldown is coalesced.
+        assert (await proxy.resolve(query(first_domain, "A"))).rcode() == dns.rcode.REFUSED
+        assert len(tray.notices) == 1
+
+        # Distinct blocked domain is never hidden by another domain's cooldown.
+        assert (await proxy.resolve(query(second_domain, "A"))).rcode() == dns.rcode.REFUSED
+        assert len(tray.notices) == 2
+        assert tray.notices[1].name == second_domain
+
+        # Distinct reason on the same domain (e.g. policy changed from ask -> explicit block) is shown immediately.
+        proxy.filter = DomainFilter(
+            policy(domain_rules=[{"domain": first_domain, "category": "games", "action": "block"}]),
+            school_portals=["school.example"], used_seconds=lambda *_: 0,
+        )
+        assert (await proxy.resolve(query(first_domain, "A"))).rcode() == dns.rcode.REFUSED
+        assert len(tray.notices) == 3
+
+        # After cooldown elapses, a later retry for the same domain shows the explanation again.
+        elapsed[0] += 5.0
+        assert (await proxy.resolve(query(first_domain, "A"))).rcode() == dns.rcode.REFUSED
+        assert len(tray.notices) == 4
+
+        # Visibility/notice failure must still propagate and must not suppress retries.
+        elapsed[0] += 5.0
+        tray.alive = False
+        with pytest.raises(RuntimeError):
+            await proxy.resolve(query(first_domain, "A"))
+        tray.alive = True
+        assert (await proxy.resolve(query(first_domain, "A"))).rcode() == dns.rcode.REFUSED
+        assert len(tray.notices) == 5
+
+    asyncio.run(check())

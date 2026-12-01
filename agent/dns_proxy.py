@@ -5,7 +5,9 @@ acknowledged visible tray, and an optional reversible settings adapter.
 """
 import asyncio
 import copy
+import errno
 import ipaddress
+import socket
 import struct
 import time
 from collections import OrderedDict
@@ -47,10 +49,19 @@ async def settings_call(operation):
         raise
 
 
+_IPV6_UNAVAILABLE_ERRNOS = frozenset({
+    errno.EAFNOSUPPORT,
+    errno.EADDRNOTAVAIL,
+    10047,  # WSAEAFNOSUPPORT
+    10049,  # WSAEADDRNOTAVAIL
+    10051,  # WSAENETUNREACH
+})
+
+
 class Upstream:
     def __init__(self, address, *, port=53, timeout=2):
-        ipaddress.ip_address(address)  # no bootstrap DNS or hidden public resolver
-        if address == "127.0.0.1" and port == 53:
+        addr = ipaddress.ip_address(address)  # no bootstrap DNS or hidden public resolver
+        if addr.is_loopback and port == 53:
             raise ValueError("upstream must not point back to the proxy")
         self.address, self.port, self.timeout = address, port, timeout
 
@@ -64,7 +75,7 @@ class DNSProxy:
     def __init__(self, domain_filter, *, upstream, activity_sink, tray, trusted_now,
                  fault_sink, settings=None, port=53, timeout=5, cache_size=2048,
                  monotonic=time.monotonic, max_inflight=100, restrictions_active=lambda: True,
-                 visibility_recovery_seconds=0):
+                 visibility_recovery_seconds=0, notice_cooldown_seconds=5.0):
         self.filter, self.upstream = domain_filter, upstream
         self.activity_sink, self.tray = activity_sink, tray
         self.trusted_now, self.fault_sink = trusted_now, fault_sink
@@ -74,11 +85,16 @@ class DNSProxy:
         self.tasks = set()
         self.max_inflight = max_inflight
         self.udp = self.tcp = None
+        self.udp_v6 = self.tcp_v6 = None
+        self.ipv6_listening = False
         self.failed = asyncio.Event()
         self._closing = False
         self._expiry_notified = False
         self.restrictions_active = restrictions_active
         self.visibility_recovery_seconds = visibility_recovery_seconds
+        self.notice_cooldown_seconds = notice_cooldown_seconds
+        self._recent_notices = {}
+        self._notice_inflight = {}
 
     def expire_cache(self):
         now = self.monotonic()
@@ -98,12 +114,35 @@ class DNSProxy:
                 device_id=policy.device_id, child_id=policy.child_id,
                 type=kind, subject=subject, duration_sec=0, policy_id=policy.policy_id))
 
-    async def refuse(self, query, name, decision):
-        await self.emit("blocked_domain", name)
+    async def _notify_block(self, subject, decision):
+        """Coalesce repeated/concurrent companion explanations for the same block."""
+        key = (subject, decision.reason, decision.author)
+        now = self.monotonic()
+        if self.notice_cooldown_seconds > 0:
+            for existing_key, shown_at in tuple(self._recent_notices.items()):
+                if now - shown_at >= self.notice_cooldown_seconds:
+                    del self._recent_notices[existing_key]
+            if key in self._recent_notices:
+                return
+        if inflight := self._notice_inflight.get(key):
+            await asyncio.shield(inflight)
+            return
         # Existing TrayNotices queues and waits for the GUI acknowledgement.
         # Never block the networking event loop on that acknowledgement.
-        await asyncio.to_thread(self.tray.notice, AppDecision(
-            self.filter.table.registrable(name) or "mmt-agent.exe", decision.reason, decision.author))
+        task = asyncio.create_task(asyncio.to_thread(
+            self.tray.notice, AppDecision(subject, decision.reason, decision.author)
+        ))
+        self._notice_inflight[key] = task
+        try:
+            await task
+            if self.notice_cooldown_seconds > 0:
+                self._recent_notices[key] = self.monotonic()
+        finally:
+            self._notice_inflight.pop(key, None)
+
+    async def refuse(self, query, name, decision):
+        await self.emit("blocked_domain", name)
+        await self._notify_block(self.filter.table.registrable(name) or "mmt-agent.exe", decision)
         response = dns.message.make_response(query)
         response.set_rcode(dns.rcode.REFUSED)
         return response
@@ -224,13 +263,14 @@ class DNSProxy:
         task.add_done_callback(done)
         return True
 
-    async def _datagram(self, data, addr):
+    async def _datagram(self, transport, data, addr):
         try:
             query = dns.message.from_wire(data)
         except dns.exception.DNSException:
             return
         result = await self.resolve(query)
-        self.udp.sendto(result.to_wire(max_size=min(query.payload or 512, 1232), prefer_truncation=True), addr)
+        if transport is not None and not transport.is_closing():
+            transport.sendto(result.to_wire(max_size=min(query.payload or 512, 1232), prefer_truncation=True), addr)
 
     async def _connection(self, reader, writer):
         try:
@@ -247,6 +287,26 @@ class DNSProxy:
             writer.close()
             await writer.wait_closed()
 
+    async def _bind_ipv6(self, client, protocol_factory):
+        try:
+            self.tcp_v6 = await asyncio.start_server(client, "::1", self.port, family=socket.AF_INET6)
+            self.udp_v6, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                protocol_factory, local_addr=("::1", self.port), family=socket.AF_INET6)
+            self.ipv6_listening = True
+        except OSError as exc:
+            if self.udp_v6:
+                self.udp_v6.close()
+                self.udp_v6 = None
+            if self.tcp_v6:
+                self.tcp_v6.close()
+                await self.tcp_v6.wait_closed()
+                self.tcp_v6 = None
+            self.ipv6_listening = False
+            code = getattr(exc, "winerror", None) or exc.errno
+            if code in _IPV6_UNAVAILABLE_ERRNOS:
+                return
+            raise
+
     async def start(self):
         if self.tcp is not None:
             raise RuntimeError("already started")
@@ -256,8 +316,10 @@ class DNSProxy:
         self.failed.clear()
         proxy = self
         class UDP(asyncio.DatagramProtocol):
+            def connection_made(self, transport):
+                self.transport = transport
             def datagram_received(self, data, addr):
-                proxy.spawn(proxy._datagram(data, addr))
+                proxy.spawn(proxy._datagram(self.transport, data, addr))
             def error_received(self, exc):
                 proxy.failed.set()
             def connection_lost(self, exc):
@@ -266,15 +328,31 @@ class DNSProxy:
         def client(reader, writer):
             if not self.spawn(self._connection(reader, writer)):
                 writer.close()
+        requested_port = self.port
         try:
-            self.tcp = await asyncio.start_server(client, "127.0.0.1", self.port)
-            self.port = self.tcp.sockets[0].getsockname()[1]
-            self.udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                UDP, local_addr=("127.0.0.1", self.port))
+            attempts = 3 if requested_port == 0 else 1
+            for attempt in range(attempts):
+                self.tcp = await asyncio.start_server(client, "127.0.0.1", requested_port, family=socket.AF_INET)
+                self.port = self.tcp.sockets[0].getsockname()[1]
+                self.udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                    UDP, local_addr=("127.0.0.1", self.port), family=socket.AF_INET)
+                try:
+                    await self._bind_ipv6(client, UDP)
+                    break
+                except OSError as exc:
+                    if requested_port == 0 and attempt + 1 < attempts and exc.errno == errno.EADDRINUSE:
+                        self.udp.close()
+                        self.udp = None
+                        self.tcp.close()
+                        await self.tcp.wait_closed()
+                        self.tcp = None
+                        continue
+                    raise
             if self.settings:
                 if self.port != 53:
                     raise ValueError("system DNS configuration requires port 53")
-                await settings_call(self.settings.apply)
+                ipv6_ready = self.ipv6_listening
+                await settings_call(lambda: self.settings.apply(ipv6_enabled=ipv6_ready))
         except BaseException:
             await self.close()
             raise
@@ -282,18 +360,28 @@ class DNSProxy:
 
     async def close(self):
         self._closing = True
+        self.ipv6_listening = False
         if self.udp:
             self.udp.close()
             self.udp = None
+        if self.udp_v6:
+            self.udp_v6.close()
+            self.udp_v6 = None
         if self.tcp:
             self.tcp.close()
             await self.tcp.wait_closed()
             self.tcp = None
+        if self.tcp_v6:
+            self.tcp_v6.close()
+            await self.tcp_v6.wait_closed()
+            self.tcp_v6 = None
         for task in tuple(self.tasks):
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks.clear()
         self.cache.clear()
+        self._recent_notices.clear()
+        self._notice_inflight.clear()
         if self.settings:
             await settings_call(self.settings.restore)
 
