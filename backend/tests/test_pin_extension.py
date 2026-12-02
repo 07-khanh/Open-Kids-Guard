@@ -168,6 +168,7 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server,
     from datetime import datetime, timezone
     import json
     from pathlib import Path
+    import shutil
     import subprocess
     from agent.domain_filter import DomainFilter
     from app.services import core as service
@@ -274,8 +275,14 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server,
         "}"
         "process.stdout.write(JSON.stringify(out));"
     )
+    node_exe = shutil.which('node')
+    assert node_exe is not None, (
+        'Missing test prerequisite: `node` (Node.js 20+) was not found on PATH. '
+        'The Python DomainFilter <-> browser-extension/policy_eval.js parity test requires Node.js 20+. '
+        'Install Node.js 20+ (e.g. `winget install OpenJS.NodeJS.LTS`), reopen the terminal, and rerun pytest.'
+    )
     proc = subprocess.run(
-        ['node', '-e', script],
+        [node_exe, '-e', script],
         input=json.dumps({'snapshot': after_budget, 'corpus': corpus}),
         text=True, capture_output=True, check=True,
     )

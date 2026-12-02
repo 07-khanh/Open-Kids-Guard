@@ -139,11 +139,26 @@ def test_service_cli_native_run_handles_frozen_and_source_interpreter(tmp_path, 
             return None
 
     class FakeProcess:
+        def __init__(self):
+            self.closed = False
         def Close(self):
-            pass
+            self.closed = True
+
+    stopped = []
+    created_processes = []
+
+    def fake_launch(sid, handoff, **kw):
+        launched.append(kw)
+        proc = FakeProcess()
+        created_processes.append(proc)
+        return proc
+
+    def fake_stop(proc):
+        stopped.append(proc)
+        proc.Close()
 
     monkeypatch.setattr(service_cli, '_is_windows', lambda: True)
-    monkeypatch.setattr(sys, 'frozen', frozen, raising=False)
+    monkeypatch.setattr(service_cli, '_is_frozen', lambda: frozen)
     monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: DevelopmentProtection(d))
     monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
     monkeypatch.setattr(service_cli, 'active_session', lambda: (session_called.append(True) or (1, 'S-1-5-21-1')))
@@ -152,16 +167,20 @@ def test_service_cli_native_run_handles_frozen_and_source_interpreter(tmp_path, 
     monkeypatch.setattr(service_cli, 'WindowsDNSDriver', lambda idxs: SimpleNamespace())
     monkeypatch.setattr(service_cli, 'SettingsTransaction', lambda driver, journal: SimpleNamespace())
     monkeypatch.setattr(service_cli, 'AgentService', FakeService)
-    monkeypatch.setattr(service_cli, 'launch_companion', lambda sid, handoff, **kw: (launched.append(kw), FakeProcess())[1])
+    monkeypatch.setattr(service_cli, 'launch_companion', fake_launch)
+    monkeypatch.setattr(service_cli, 'stop_companion', fake_stop)
 
     if not frozen and not with_interpreter:
         with pytest.raises(ValueError, match='python_executable is required'):
             asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True))
         assert not session_called
         assert not launched
+        assert not stopped
     else:
         asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True))
         assert len(launched) == 1
+        assert stopped == created_processes and created_processes[0].closed
+        assert not getattr(sys, 'frozen', False)
         expected_interp = None if frozen else str(fake_python)
         expected_cwd = Path(sys.executable).resolve().parent if frozen else ROOT
         assert launched[0]['python_executable'] == expected_interp
@@ -531,21 +550,29 @@ def test_service_cli_tracker_records_exact_failure_stage_and_preserves_cache(tmp
             pass
 
     class FakeProcess:
+        def __init__(self):
+            self.closed = False
         def Close(self):
-            pass
+            self.closed = True
+
+    stopped = []
+    fake_proc = FakeProcess()
 
     monkeypatch.setattr(service_cli, '_is_windows', lambda: True)
-    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(service_cli, '_is_frozen', lambda: True)
     monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: DevelopmentProtection(d))
     monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
     monkeypatch.setattr(service_cli, 'active_session', lambda: (0, 'S-1-5-21-1'))
     monkeypatch.setattr(service_cli, 'WindowsHandoff', FakeHandoff)
-    monkeypatch.setattr(service_cli, 'launch_companion', lambda sid, handoff, **kw: FakeProcess())
+    monkeypatch.setattr(service_cli, 'launch_companion', lambda sid, handoff, **kw: fake_proc)
+    monkeypatch.setattr(service_cli, 'stop_companion', lambda proc: (stopped.append(proc), proc.Close()))
     monkeypatch.setattr(service_cli, 'WindowsProcesses', lambda sid: (_ for _ in ()).throw(ValueError('explicit interactive Windows session required')))
 
     tracker = StartupTracker('service_init')
     with pytest.raises(ValueError, match='explicit interactive Windows session required') as exc_info:
         asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True, tracker=tracker))
+    assert stopped == [fake_proc] and fake_proc.closed
+    assert not getattr(sys, 'frozen', False)
 
     logged = []
     summary, log_path = report_service_failure(exc_info.value, tracker, data_dir=data_dir, log_error=logged.append)

@@ -68,9 +68,13 @@ def _is_windows():
     return os.name == 'nt'
 
 
+def _is_frozen():
+    return bool(getattr(sys, 'frozen', False))
+
+
 def companion_interpreter(config, *, frozen=None):
     """Return companion Python interpreter for source launches, or None when frozen."""
-    if getattr(sys, 'frozen', False) if frozen is None else frozen:
+    if _is_frozen() if frozen is None else frozen:
         return None
     interpreter = config.get('python_executable')
     if not isinstance(interpreter, str) or not interpreter.strip():
@@ -82,7 +86,7 @@ def companion_interpreter(config, *, frozen=None):
 
 
 def companion_working_directory(*, frozen=None):
-    if getattr(sys, 'frozen', False) if frozen is None else frozen:
+    if _is_frozen() if frozen is None else frozen:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[1]
 

@@ -3,9 +3,12 @@
 Use **CPython 3.13, 64-bit**, on Windows 10/11 x64. This is the tested Python
 minor; Python 3.11+ in the specification is a minimum, not the dependency-lock
 target. Install the official Python 3.13 Windows x64 distribution with the `py`
-launcher and Tcl/Tk support. Install Git; Node.js 20+ is needed only for extension
-tests. Run the commands below in **PowerShell**, from the repository root.
-Development and pure logic/API tests do not require administrator privileges.
+launcher and Tcl/Tk support. Install Git and **Node.js 20+** (`node` on `PATH`),
+which is required for the full test suite (both the browser-extension/frontend
+Node tests and `pytest`'s Python↔JavaScript policy-parity test in
+`backend/tests/test_pin_extension.py`). Run the commands below in **PowerShell**,
+from the repository root. Development and pure logic/API tests do not require
+administrator privileges.
 
 ## Create an empty environment
 
@@ -13,6 +16,7 @@ Development and pure logic/API tests do not require administrator privileges.
 git clone https://github.com/huynhyesen/MMT-Project.git
 Set-Location MMT-Project
 py -3.13 -c "import sys, struct; print(sys.version); assert struct.calcsize('P') == 8"
+node --version
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install pip==25.2
 .\.venv\Scripts\python.exe -m pip install -r requirements/backend.txt -r requirements/windows-agent.txt -r requirements/dev.txt
@@ -75,7 +79,7 @@ with the same database and keys and revokes existing sessions.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
-node --test browser-extension/tests/worker.test.cjs
+node --test browser-extension/tests/*.test.cjs frontend-tests/*.test.cjs
 ```
 
 Run from the root so [pytest.ini](../pytest.ini) configures import paths. Tests
