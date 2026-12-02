@@ -101,6 +101,7 @@ class SyncEngine:
         self.wakeup = asyncio.Event()
         self.browser_timing = None
         self.extension_enforcing = None
+        self._browser_poll_task = None
         self.commands = CommandProcessor(cache, clock, device_id=identity['device_id'],
             child_id=identity['child_id'], period_id=self.period_id, changed=on_command, visible=bridge.visible)
 
@@ -236,15 +237,27 @@ class SyncEngine:
 
     async def browser_loop(self):
         while not self.wiped:
-            await self.poll_browser()
+            await self._refresh_browser()
             await asyncio.sleep(1)
+
+    async def _refresh_browser(self):
+        task = self._browser_poll_task
+        if task is None or task.done():
+            task = asyncio.create_task(self.poll_browser())
+            self._browser_poll_task = task
+        try:
+            await asyncio.shield(task)
+        finally:
+            if self._browser_poll_task is task and task.done():
+                self._browser_poll_task = None
 
     async def poll_browser(self):
         try:
             executable = (self.bridge.foreground_app or '').lower()
             if executable in {'chrome.exe', 'msedge.exe'}:
                 value, headers = await self.request_with_headers('GET', 'agent/browser-domain?browser=' + executable)
-                self.browser_timing.observe(value['domain'], executable)
+                if self.browser_timing is not None:
+                    self.browser_timing.observe(value['domain'], executable)
                 if headers.get('x-mmt-extension-enforcing') == '1':
                     raw_ver = headers.get('x-mmt-extension-policy-version')
                     ver = int(raw_ver) if raw_ver and raw_ver.isdigit() else None
@@ -252,10 +265,12 @@ class SyncEngine:
                 else:
                     self.extension_enforcing = None
             else:
-                self.browser_timing.observe(None)
+                if self.browser_timing is not None:
+                    self.browser_timing.observe(None)
                 self.extension_enforcing = None
         except (httpx.HTTPError, OSError, ValueError):
-            self.browser_timing.observe(None)
+            if self.browser_timing is not None:
+                self.browser_timing.observe(None)
             self.extension_enforcing = None
 
     def extension_handles_notice(self):
@@ -267,6 +282,26 @@ class SyncEngine:
         if (self.bridge.foreground_app or '').lower() != state['browser']:
             return False
         return state['policy_version'] == self.policy.policy_version
+
+    async def check_extension_handles_notice(self, *, timeout=0.4):
+        if self.policy is None:
+            return False
+        executable = (self.bridge.foreground_app or '').lower()
+        if executable not in {'chrome.exe', 'msedge.exe'}:
+            return False
+        state = self.extension_enforcing
+        if (
+            state
+            and state['browser'] == executable
+            and state['policy_version'] == self.policy.policy_version
+            and time.monotonic() - state['at'] <= 0.25
+        ):
+            return True
+        try:
+            await asyncio.wait_for(self._refresh_browser(), timeout=timeout)
+        except (asyncio.TimeoutError, httpx.HTTPError, OSError, ValueError):
+            return False
+        return self.extension_handles_notice()
 
     def remaining(self):
         snapshot = self.cache.get('quota')

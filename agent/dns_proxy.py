@@ -6,6 +6,7 @@ acknowledged visible tray, and an optional reversible settings adapter.
 import asyncio
 import copy
 import errno
+import inspect
 import ipaddress
 import os
 import socket
@@ -173,7 +174,10 @@ class DNSProxy:
 
     async def _notify_block(self, subject, decision):
         """Coalesce repeated/concurrent companion explanations for the same block."""
-        if self.extension_notice_active():
+        active = self.extension_notice_active()
+        if inspect.isawaitable(active):
+            active = await active
+        if active:
             # Active extension handles in-tab block UI for the foreground browser at
             # this policy_version; preserve visibility verification without duplicating
             # a floating companion popup.

@@ -235,7 +235,7 @@ class ServerTransport:
     def __init__(self, client):
         self.client, self.lose_receipt, self.calls = client, False, []
 
-    async def request(self, method, path, *, token=None, json=None):
+    async def request_with_headers(self, method, path, *, token=None, json=None):
         response = self.client.request(method, '/api/v1/' + path,
             headers={'Authorization': 'Bearer ' + token} if token else {}, json=json)
         response.raise_for_status()
@@ -243,7 +243,13 @@ class ServerTransport:
         if path == 'events/batch' and self.lose_receipt:
             self.lose_receipt = False
             raise httpx.ReadTimeout('simulated lost committed response')
-        return None if response.status_code == 204 else response.json()
+        headers = {k.lower(): v for k, v in response.headers.items()}
+        body = None if response.status_code == 204 else response.json()
+        return body, headers
+
+    async def request(self, method, path, *, token=None, json=None):
+        body, _ = await self.request_with_headers(method, path, token=token, json=json)
+        return body
 
     async def close(self):
         pass
@@ -822,3 +828,132 @@ def test_online_startup_reconciles_uncertain_reboot_clock_without_false_expiry(c
     worker.clock_uncertain = lambda: False
     worker.step(monotonic=11.0, wall_time=engine.policy.issued_at, scan_apps=False)
     assert worker._expired_notice is False
+
+
+def test_speculative_dns_refreshes_extension_status_and_preserves_inprivate_fallback(server, cache):
+    import dns.message
+    import dns.rcode
+    from agent.dns_proxy import DNSProxy, Upstream
+    from agent.domain_filter import DomainFilter
+
+    from test_server_core import policy_data
+
+    client, _, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    payload = policy_data(ids, tokens, version=1)
+    payload['domain_rules'] = [dict(domain='example.com', category='unclassified', action='block')]
+    envelope = client.put(
+        f"/api/v1/devices/{tokens['device_id']}/policy",
+        headers=parent,
+        json=payload,
+    ).json()
+    # Issue a real scoped child extension token (matching PIN login flow).
+    assert client.put(
+        f"/api/v1/devices/{tokens['device_id']}/child-pin",
+        headers=parent,
+        json={'pin': '123456'},
+    ).status_code == 204
+    child_res = client.post(
+        '/api/v1/auth/child-login',
+        json={'device_id': tokens['device_id'], 'pin': '123456'},
+    )
+    assert child_res.status_code == 200
+    ext_token = client.post(
+        '/api/v1/auth/extension-credential',
+        json={},
+        headers={'X-CSRF-Token': child_res.json()['csrf_token']},
+    ).json()['extension_token']
+    ext_headers = {'Authorization': 'Bearer ' + ext_token}
+
+    # 1. Confirm backend rejects raw IPv4 literal (422) and accepts domain: null (204) after connect/New Tab.
+    assert client.post('/api/v1/extension/pulse', headers=ext_headers, json={
+        'domain': '192.168.1.10', 'browser': 'msedge.exe',
+        'navigation_enforcing': True, 'policy_version': 1,
+    }).status_code == 422
+    assert client.post('/api/v1/extension/pulse', headers=ext_headers, json={
+        'domain': None, 'browser': 'msedge.exe',
+        'navigation_enforcing': True, 'policy_version': 1,
+    }).status_code == 204
+
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    engine.bridge.foreground_app = 'msedge.exe'
+    # Wrap transport to count browser-domain polls and verify coalescing.
+    poll_calls = []
+    orig_req_with_headers = engine.transport.request_with_headers
+    async def counting_request_with_headers(method, path, *, token=None, json=None):
+        if path.startswith('agent/browser-domain'):
+            poll_calls.append(path)
+        return await orig_req_with_headers(method, path, token=token, json=json)
+    engine.transport.request_with_headers = counting_request_with_headers
+
+    notices = []
+    events = []
+    tray = SimpleNamespace(visible=lambda: True, notice=notices.append)
+    async def record_activity(ev):
+        events.append(ev)
+    async def noop_fault(_):
+        return None
+    proxy = DNSProxy(
+        DomainFilter(engine.policy, school_portals=engine.policy.nt6_allowlist.school_portals, used_seconds=lambda *_: 0),
+        upstream=Upstream('127.0.0.1', port=5353),
+        activity_sink=record_activity,
+        tray=tray,
+        trusted_now=engine.clock.now,
+        fault_sink=noop_fault,
+        settings=None,
+        port=0,
+        extension_notice_active=engine.check_extension_handles_notice,
+    )
+
+    async def exercise():
+        # 2. Speculative A + AAAA queries immediately after connect/New Tab while
+        #    engine.extension_enforcing is still None (before browser_loop's 1s tick):
+        #    on-demand coalesced poll confirms extension is enforcing -> ZERO companion popup,
+        #    DNS still refuses and records F3 blocked_domain.
+        assert engine.extension_enforcing is None
+        q_a = dns.message.make_query('example.com', 'A')
+        q_aaaa = dns.message.make_query('example.com', 'AAAA')
+        r_a, r_aaaa = await asyncio.gather(proxy.resolve(q_a), proxy.resolve(q_aaaa))
+        assert r_a.rcode() == dns.rcode.REFUSED
+        assert r_aaaa.rcode() == dns.rcode.REFUSED
+        assert len(poll_calls) == 1
+        assert len(notices) == 0
+        assert sum(1 for e in events if e.type == 'blocked_domain') == 2
+
+        # 3. User switches to unprotected InPrivate (extension sends navigation_enforcing: false):
+        #    even 0.3s later (well within old 5s cache), check_extension_handles_notice refreshes
+        #    and MUST show the companion fallback notice.
+        assert client.post('/api/v1/extension/pulse', headers=ext_headers, json={
+            'domain': None, 'browser': 'msedge.exe',
+            'navigation_enforcing': False,
+        }).status_code == 204
+        engine.extension_enforcing['at'] -= 0.3
+        r_inprivate = await proxy.resolve(dns.message.make_query('example.com', 'A'))
+        assert r_inprivate.rcode() == dns.rcode.REFUSED
+        assert len(notices) == 1
+
+        # 4. Non-browser foreground app (e.g. nslookup.exe) never suppresses companion fallback
+        #    and does not waste a server poll.
+        notices.clear()
+        proxy._recent_notices.clear()
+        before_non_browser = len(poll_calls)
+        engine.bridge.foreground_app = 'nslookup.exe'
+        r_cli = await proxy.resolve(dns.message.make_query('example.com', 'A'))
+        assert r_cli.rcode() == dns.rcode.REFUSED
+        assert len(poll_calls) == before_non_browser
+        assert len(notices) == 1
+
+        # 5. Offline / network error during on-demand check fails safe -> shows companion fallback.
+        notices.clear()
+        proxy._recent_notices.clear()
+        engine.bridge.foreground_app = 'msedge.exe'
+        engine.extension_enforcing = None
+        async def failing_request_with_headers(*a, **kw):
+            raise httpx.ConnectError('offline')
+        engine.transport.request_with_headers = failing_request_with_headers
+        r_offline = await proxy.resolve(dns.message.make_query('example.com', 'A'))
+        assert r_offline.rcode() == dns.rcode.REFUSED
+        assert len(notices) == 1
+
+    asyncio.run(exercise())

@@ -39,10 +39,19 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
     let dynamicRules = [{id: 1000}, {id: 9000}];
     let nowMs = Date.parse('2026-12-01T12:00:00Z');
     let openTabs = [{id: 1, url: 'https://news.example.org/private?q=secret', active: true}];
+    let nextTimerId = 1;
+    const intervals = new Map();
+    let rejectNonNullPulseOnce = false;
     const ui = {focused: true, activity: 'active'};
     const event = name => ({addListener: callback => {handlers[name] = callback;}});
     const context = vm.createContext({
         URL, URLSearchParams, AbortSignal, console, navigator: {userAgent},
+        setInterval: (fn, ms) => {
+            const id = nextTimerId++;
+            intervals.set(id, {fn, ms});
+            return id;
+        },
+        clearInterval: id => {intervals.delete(id);},
         Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(nowMs); }, {
             now: () => nowMs,
             parse: Date.parse,
@@ -53,6 +62,18 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
             const headers = new Map();
             if (currentPolicy?.policy_version != null) headers.set('x-mmt-policy-version', String(currentPolicy.policy_version));
             if (currentPolicy?.policy_hash) headers.set('x-mmt-policy-hash', currentPolicy.policy_hash);
+            if (url.endsWith('/api/v1/extension/pulse') && rejectNonNullPulseOnce) {
+                const parsed = JSON.parse(options?.body || '{}');
+                if (parsed.domain !== null) {
+                    rejectNonNullPulseOnce = false;
+                    return {
+                        ok: false,
+                        status: 422,
+                        headers: {get: key => headers.get(key.toLowerCase()) || null},
+                        json: async () => ({detail: 'invalid domain'}),
+                    };
+                }
+            }
             if (url.endsWith('/api/v1/extension/policy')) {
                 return {
                     ok: status === 200,
@@ -131,11 +152,19 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
     vm.runInContext(policyEvalSource, context);
     vm.runInContext(workerSource, context);
     return {
-        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui,
+        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui, intervals,
         rules: () => dynamicRules,
         setPolicy: value => {currentPolicy = value;},
         setTabs: value => {openTabs = value;},
         setNow: iso => {nowMs = Date.parse(iso);},
+        advanceMs: delta => {nowMs += delta;},
+        rejectNonNullPulseOnce: () => {rejectNonNullPulseOnce = true;},
+        simulateSwIdleReset: () => {
+            vm.runInContext('stopV1Keepalive()', context);
+        },
+        runIntervals: () => {
+            for (const entry of [...intervals.values()]) entry.fn();
+        },
         setNetworkError: flag => {networkError = flag;},
         status: value => {status = value;},
         settle: () => vm.runInContext('work', context),
@@ -327,4 +356,48 @@ test('full browser restart, policy expiry, 401 revocation, and offline outage re
     assert.equal(revoked.state, 'disconnected');
     assert.equal(revoked.reason, 'revoked_or_expired_token');
     assert(app.calls.every(call => call.url.includes('/api/v1/extension/')));
+});
+
+test('v1 connect from IPv4 LAN child portal never sends IP literal as domain and restarts keepalive on New Tab', async () => {
+    const app = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.1.10'}));
+    app.setTabs([{id: 1, url: 'https://192.168.1.10:8008/child/', active: true}]);
+    assert.equal((await app.connect('https://192.168.1.10:8008', '/child/')).connected, true);
+
+    // Immediate post-connect pulse must send domain: null (never "192.168.1.10", which causes HTTP 422).
+    const connectPulse = app.calls.filter(c => c.url.endsWith('/api/v1/extension/pulse')).at(-1);
+    assert(connectPulse);
+    assert.deepEqual(JSON.parse(connectPulse.options.body), {
+        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    });
+    assert.equal(app.intervals.size, 1);
+
+    // Simulate MV3 service worker suspension clearing setInterval, then wake on New Tab activation.
+    app.simulateSwIdleReset();
+    assert.equal(app.intervals.size, 0);
+    app.setTabs([{id: 2, url: 'edge://newtab/', active: true}]);
+    app.handlers.activated({tabId: 2});
+    await app.settle();
+    assert.equal(app.intervals.size, 1);
+
+    // Keepalive keeps refreshing enforcement status on edge://newtab once min-gap passes.
+    const beforeKeepalive = app.calls.filter(c => c.url.endsWith('/api/v1/extension/pulse')).length;
+    app.advanceMs(4500);
+    app.runIntervals();
+    await app.settle();
+    const afterKeepalive = app.calls.filter(c => c.url.endsWith('/api/v1/extension/pulse'));
+    assert.equal(afterKeepalive.length, beforeKeepalive + 1);
+    assert.deepEqual(JSON.parse(afterKeepalive.at(-1).options.body), {
+        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    });
+
+    // Defense-in-depth: an unexpected 422 on a non-null domain retries once with domain: null.
+    app.setTabs([{id: 3, url: 'https://news.example.org/page', active: true}]);
+    app.rejectNonNullPulseOnce();
+    app.handlers.activated({tabId: 3});
+    await app.settle();
+    const lastTwo = app.calls.filter(c => c.url.endsWith('/api/v1/extension/pulse')).slice(-2);
+    assert.equal(JSON.parse(lastTwo[0].options.body).domain, 'news.example.org');
+    assert.deepEqual(JSON.parse(lastTwo[1].options.body), {
+        domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
+    });
 });

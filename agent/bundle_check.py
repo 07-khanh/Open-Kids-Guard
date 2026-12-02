@@ -274,6 +274,7 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
         extension_notice_dedup = (
             'extension_notice_active' in dns_params
             and hasattr(SyncEngine, 'extension_handles_notice')
+            and hasattr(SyncEngine, 'check_extension_handles_notice')
             and hasattr(SyncEngine, 'request_with_headers')
             and hasattr(SecureTransport, 'request_with_headers')
         )

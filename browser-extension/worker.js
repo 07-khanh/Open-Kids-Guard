@@ -5,10 +5,12 @@ if (typeof globalThis.MMTPolicyEval === "undefined" && typeof importScripts === 
 const ALARM = "mmt-web-usage";
 const HOST_CAPTURE = "^https?://([a-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$";
 const MAX_SAMPLE_MS = 35_000;
-const V1_KEEPALIVE_MS = 6_000;
+const V1_KEEPALIVE_MS = 4_000;
+const V1_KEEPALIVE_MIN_GAP_MS = 2_000;
 let work = Promise.resolve();
 let adultRules;
 let v1KeepaliveTimer = null;
+let lastV1PulseAt = 0;
 
 function detectedBrowser() {
     if (typeof navigator !== "undefined") {
@@ -33,6 +35,7 @@ function stopV1Keepalive() {
 function startV1Keepalive() {
     if (v1KeepaliveTimer != null || typeof setInterval !== "function") return;
     v1KeepaliveTimer = setInterval(() => {
+        if (Date.now() - lastV1PulseAt < V1_KEEPALIVE_MIN_GAP_MS) return;
         enqueue(() => track());
     }, V1_KEEPALIVE_MS);
 }
@@ -187,10 +190,26 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
     if (page) {
         await enforceV1UrlOnTab(page.id, page.url, tracking);
     }
+    const active = activeV1Enforcement(tracking);
+    if (active) {
+        startV1Keepalive();
+    } else {
+        stopV1Keepalive();
+    }
     const focused = await protectedWindowFocused();
-    const enforcing = focused && activeV1Enforcement(tracking);
+    const enforcing = focused && active;
+    let pulseDomain = page?.host || null;
+    if (pulseDomain && page?.url && tracking?.origin) {
+        try {
+            if (new URL(page.url).origin === tracking.origin) {
+                pulseDomain = null;
+            }
+        } catch {
+            // Keep validated hostname if origin parsing fails.
+        }
+    }
     const pulseBody = {
-        domain: page?.host || null,
+        domain: pulseDomain,
         browser: detectedBrowser(),
         navigation_enforcing: enforcing,
     };
@@ -198,10 +217,20 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
         pulseBody.policy_version = tracking.policy.policy_version;
     }
     try {
-        const response = await backendRequest(tracking, "/api/v1/extension/pulse", {
+        let response = await backendRequest(tracking, "/api/v1/extension/pulse", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify(pulseBody),
         });
+        if (response.status === 422 && pulseBody.domain !== null) {
+            pulseBody.domain = null;
+            response = await backendRequest(tracking, "/api/v1/extension/pulse", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(pulseBody),
+            });
+        }
+        if (response.ok) {
+            lastV1PulseAt = Date.now();
+        }
         if (response.status === 401) {
             await disconnectV1("revoked_or_expired_token", tracking.origin);
             return false;
@@ -342,8 +371,16 @@ function hostname(value) {
     try {
         const url = new URL(value);
         if (!["http:", "https:"].includes(url.protocol)) return "";
-        const host = url.hostname.replace(/\.$/, "").replace(/^www\.(?=[^.]+\.)/, "");
-        return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ? host : "";
+        const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\.(?=[^.]+\.)/, "");
+        if (!host || host.length > 253) return "";
+        if (host.includes(":") || host.startsWith("[") || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) return "";
+        const labels = host.split(".");
+        if (labels.length < 2) return "";
+        for (const label of labels) {
+            if (!label || label.length > 63) return "";
+            if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return "";
+        }
+        return host;
     } catch {
         return "";
     }
