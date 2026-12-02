@@ -324,3 +324,56 @@ test('child request submission surfaces actionable stale-session/CSRF and networ
     assert.equal(fetchCalls, 0);
     assert.equal(r6.busy, true);
 });
+
+test('child dashboard extension connect probes bridge liveness, reconnects re-injected bridges, and gives explicit reload guidance when stale/missing', async () => {
+    const {connectExtensionBridge} = await moduleAt('child-app/extension-connect.js');
+    const makeEnv = onEvent => {
+        const dataset = {mmtDashboard: 'child'};
+        const statuses = [];
+        const minted = [];
+        const doc = {documentElement: {dataset}};
+        const win = {dispatchEvent: evt => onEvent(evt, dataset)};
+        const api = {call: async (p, body) => { minted.push({p, body}); return {extension_token: 'a'.repeat(43)}; }};
+        return {dataset, statuses, minted, doc, win, api, setStatus: (text, state) => statuses.push({text, state})};
+    };
+
+    // 1. Stale invalidated content script (no live bridge) -> does NOT mint token, shows explicit reload instruction.
+    const e1 = makeEnv((evt, ds) => { if (evt.type === 'mmt-web-ping') ds.mmtWebBridge = 'stale'; });
+    const r1 = await connectExtensionBridge({...e1, pingTimeoutMs: 40, connectTimeoutMs: 60, pollIntervalMs: 10});
+    assert.deepEqual(r1, {connected: false, reason: 'stale_bridge'});
+    assert.equal(e1.minted.length, 0);
+    assert.equal(e1.statuses.at(-1).state, 'error');
+    assert.match(e1.statuses.at(-1).text, /Reload this page/i);
+
+    // 2. Missing bridge (extension disabled/uninstalled) -> does NOT mint token, shows explicit enable + reload instruction.
+    const e2 = makeEnv(() => {});
+    const r2 = await connectExtensionBridge({...e2, pingTimeoutMs: 40, connectTimeoutMs: 60, pollIntervalMs: 10});
+    assert.deepEqual(r2, {connected: false, reason: 'no_bridge'});
+    assert.equal(e2.minted.length, 0);
+    assert.match(e2.statuses.at(-1).text, /reload this page/i);
+
+    // 3. Old stale world writes 'stale' first, newly re-injected live world writes 'ready' 15ms later -> reconnects!
+    const e3 = makeEnv((evt, ds) => {
+        if (evt.type === 'mmt-web-ping') {
+            ds.mmtWebBridge = 'stale';
+            setTimeout(() => { ds.mmtWebBridge = 'ready'; }, 15);
+        }
+        if (evt.type === 'mmt-web-connect') {
+            setTimeout(() => { ds.mmtWebTracking = 'connected'; }, 15);
+        }
+    });
+    const r3 = await connectExtensionBridge({...e3, pingTimeoutMs: 100, connectTimeoutMs: 100, pollIntervalMs: 10});
+    assert.deepEqual(r3, {connected: true, reason: 'connected'});
+    assert.equal(e3.minted.length, 1);
+    assert.equal(e3.statuses.at(-1).state, 'success');
+
+    // 4. Live bridge responds, but worker rejects origin/token check -> explicit rejection error, never silent success.
+    const e4 = makeEnv((evt, ds) => {
+        if (evt.type === 'mmt-web-ping') ds.mmtWebBridge = 'ready';
+        if (evt.type === 'mmt-web-connect') ds.mmtWebTracking = 'rejected';
+    });
+    const r4 = await connectExtensionBridge({...e4, pingTimeoutMs: 50, connectTimeoutMs: 60, pollIntervalMs: 10});
+    assert.deepEqual(r4, {connected: false, reason: 'rejected'});
+    assert.equal(e4.statuses.at(-1).state, 'error');
+    assert.match(e4.statuses.at(-1).text, /rejected/i);
+});

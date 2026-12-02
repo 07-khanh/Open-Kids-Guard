@@ -8,6 +8,7 @@
     "alarms",
     "declarativeNetRequest",
     "idle",
+    "scripting",
     "storage",
     "tabs",
     "webNavigation"

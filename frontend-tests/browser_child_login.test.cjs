@@ -59,6 +59,7 @@ test('all dashboard ES module imports resolve to real exported symbols on disk',
     const jsFiles = [
         'child-app/v1.js',
         'child-app/request-submit.js',
+        'child-app/extension-connect.js',
         'parent-app/script.js',
         'parent-app/v1-auth.js',
         'parent-app/policy-editor.js',

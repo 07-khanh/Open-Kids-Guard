@@ -1,6 +1,7 @@
 import {API, node} from '/assets/v1-api.js';
 import {loadTransparency} from '/assets/v1-reports.js';
 import {submitChildRequest} from './request-submit.js';
+import {connectExtensionBridge} from './extension-connect.js';
 const api = new API(), statusText = document.querySelector('#status');
 const requestForm = document.querySelector('#request');
 const reasonInput = requestForm.elements.reason;
@@ -58,19 +59,7 @@ if (loginSubmit) loginSubmit.disabled = false;
 if (scriptWarning) scriptWarning.hidden = true;
 
 document.querySelector('#connect').onclick = () => run(async () => {
-    delete document.documentElement.dataset.mmtWebTracking;
-    const result = await api.call('auth/extension-credential', {});
-    window.dispatchEvent(new CustomEvent('mmt-web-connect', {detail: {token: result.extension_token, protocol: 'v1'}}));
-    setStatus('Connecting to browser extension…', 'info');
-    const deadline = Date.now() + 1500;
-    while (Date.now() < deadline) {
-        if (document.documentElement.dataset.mmtWebTracking === 'connected') {
-            setStatus('Browser extension connected. Open its toolbar icon to confirm policy version and cached-page protection.', 'success');
-            return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    setStatus('No response from the browser extension. Confirm it is installed and enabled in Edge/Chrome, then click Connect again. Agent DNS enforcement remains active independently.', 'error');
+    await connectExtensionBridge({api, setStatus});
 });
 
 document.querySelector('#preset-time')?.addEventListener('click', () => {

@@ -349,9 +349,62 @@ async function useAgentEnforcement(reason = "not_connected") {
     });
 }
 
+function isChildDashboardUrl(value) {
+    try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== "https:") return false;
+        return ["/child/", "/child/index.html", "/child/v1.html"].includes(parsed.pathname);
+    } catch {
+        return false;
+    }
+}
+
+async function reattachChildBridgeTab(tab) {
+    if (!chrome.scripting?.executeScript || !tab || tab.id == null || !isChildDashboardUrl(tab.url)) {
+        return false;
+    }
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ["connect.js"],
+        });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function reattachOpenChildBridges() {
+    if (!chrome.scripting?.executeScript || !chrome.tabs?.query) return 0;
+    let tabs = [];
+    try {
+        tabs = await chrome.tabs.query({ url: ["https://*/child/*"] });
+    } catch {
+        return 0;
+    }
+    let attached = 0;
+    for (const tab of Array.isArray(tabs) ? tabs : []) {
+        if (await reattachChildBridgeTab(tab)) attached += 1;
+    }
+    return attached;
+}
+
+async function reconcileV1OnWorkerWake() {
+    const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
+    if (stored.protocol === "v1") {
+        const { tracking } = await chrome.storage.session.get("tracking");
+        if (tracking?.protocol !== "v1") {
+            const hadPriorOrigin = Boolean(stored.v1Status?.last_origin);
+            await useAgentEnforcement(hadPriorOrigin ? "browser_restarted" : "not_connected");
+        }
+    }
+    await reattachOpenChildBridges();
+}
+
 async function startup(source = "startup") {
     const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
     if (stored.protocol === "v1") {
+        await reattachOpenChildBridges();
         const { tracking } = await chrome.storage.session.get("tracking");
         if (tracking?.protocol === "v1") {
             return syncV1Policy(tracking, { sweepTabs: true });
@@ -693,6 +746,10 @@ async function getExtensionStatus() {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (message.type === "ping") {
+        respond({ alive: true });
+        return;
+    }
     if (message.type === "pulse" && sender.tab?.active) {
         enqueue(() => track());
         return;
@@ -741,10 +798,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.runtime.onInstalled.addListener(() => enqueue(() => startup("installed")));
 chrome.runtime.onStartup.addListener(() => enqueue(() => startup("startup")));
 chrome.tabs.onActivated.addListener(activeInfo => enqueue(async () => {
+    const tab = activeInfo?.tabId != null && chrome.tabs.get
+        ? await chrome.tabs.get(activeInfo.tabId).catch(() => null)
+        : null;
+    if (tab?.url && isChildDashboardUrl(tab.url)) {
+        await reattachChildBridgeTab(tab);
+    }
     const { tracking } = await chrome.storage.session.get("tracking");
-    if (tracking?.protocol === "v1" && activeInfo?.tabId != null && chrome.tabs.get) {
-        const tab = await chrome.tabs.get(activeInfo.tabId).catch(() => null);
-        if (tab?.url) await enforceV1UrlOnTab(tab.id, tab.url, tracking);
+    if (tracking?.protocol === "v1" && tab?.url) {
+        await enforceV1UrlOnTab(tab.id, tab.url, tracking);
     }
     await track({ flush: true });
 }));
@@ -783,3 +845,7 @@ if (chrome.webNavigation?.onHistoryStateUpdated) {
         }
     });
 }
+
+// Reconcile v1 state and re-inject connect.js into already-open HTTPS /child/ tabs
+// when the service worker wakes after disable/re-enable (where onInstalled/onStartup do not fire).
+enqueue(() => reconcileV1OnWorkerWake());

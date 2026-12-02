@@ -31,14 +31,14 @@ function samplePolicy(overrides = {}) {
     };
 }
 
-function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
-    const handlers = {}, storage = {}, local = {}, calls = [], ruleUpdates = [], tabUpdates = [], badges = [];
+function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {initialLocal = {}, initialTabs = null} = {}) {
+    const handlers = {}, storage = {}, local = structuredClone(initialLocal), calls = [], ruleUpdates = [], tabUpdates = [], badges = [], injected = [];
     let status = 200;
     let networkError = false;
     let currentPolicy = initialPolicy;
     let dynamicRules = [{id: 1000}, {id: 9000}];
     let nowMs = Date.parse('2026-12-01T12:00:00Z');
-    let openTabs = [{id: 1, url: 'https://news.example.org/private?q=secret', active: true}];
+    let openTabs = initialTabs ? structuredClone(initialTabs) : [{id: 1, url: 'https://news.example.org/private?q=secret', active: true}];
     let nextTimerId = 1;
     const intervals = new Map();
     let rejectNonNullPulseOnce = false;
@@ -141,6 +141,12 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
                 },
                 onActivated: event('activated'), onCreated: event('created'), onUpdated: event('updated'), onRemoved: event('removed'),
             },
+            scripting: {
+                executeScript: async spec => {
+                    injected.push(structuredClone(spec));
+                    return [];
+                },
+            },
             webNavigation: {
                 onCommitted: event('navCommitted'),
                 onHistoryStateUpdated: event('navHistory'),
@@ -152,7 +158,7 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
     vm.runInContext(policyEvalSource, context);
     vm.runInContext(workerSource, context);
     return {
-        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui, intervals,
+        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui, intervals, injected,
         rules: () => dynamicRules,
         setPolicy: value => {currentPolicy = value;},
         setTabs: value => {openTabs = value;},
@@ -183,7 +189,7 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy()) {
 test('manifest permissions stay minimal and scoped token never enters local storage', async () => {
     const manifest = JSON.parse(readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
     assert.deepEqual([...manifest.permissions].sort(), [
-        'alarms', 'declarativeNetRequest', 'idle', 'storage', 'tabs', 'webNavigation',
+        'alarms', 'declarativeNetRequest', 'idle', 'scripting', 'storage', 'tabs', 'webNavigation',
     ]);
     const app = browser();
     assert.equal((await app.connect()).connected, true);
@@ -400,4 +406,79 @@ test('v1 connect from IPv4 LAN child portal never sends IP literal as domain and
     assert.deepEqual(JSON.parse(lastTwo[1].options.body), {
         domain: null, browser: 'msedge.exe', navigation_enforcing: true, policy_version: 1,
     });
+});
+
+test('disable/re-enable re-injects connect.js only into open HTTPS /child/ tabs and connect.js handles stale contexts safely', async () => {
+    // 1. Worker wake (simulating disable -> re-enable where onInstalled/onStartup do not fire)
+    //    reconciles disconnected state and re-injects connect.js ONLY into HTTPS /child/ tabs.
+    const app = browser('Chrome/100 Edg/100', samplePolicy(), {
+        initialLocal: {protocol: 'v1', v1Status: {state: 'connected', last_origin: 'https://192.168.1.10:8008'}},
+        initialTabs: [
+            {id: 10, url: 'https://192.168.1.10:8008/child/', active: false},
+            {id: 11, url: 'http://192.168.1.10:8008/child/', active: false},
+            {id: 12, url: 'https://192.168.1.10:8008/parent/', active: false},
+            {id: 13, url: 'https://news.example.org/', active: true},
+        ],
+    });
+    await app.settle();
+    assert.equal((await app.getStatus()).state, 'disconnected');
+    assert.deepEqual(app.injected, [{target: {tabId: 10}, files: ['connect.js']}]);
+
+    // Switching to an already-open HTTPS /child/ tab also reattaches connect.js; ping responds alive.
+    app.injected.length = 0;
+    app.handlers.activated({tabId: 10});
+    await app.settle();
+    assert.deepEqual(app.injected, [{target: {tabId: 10}, files: ['connect.js']}]);
+    const pingResp = await new Promise(resolve => app.handlers.message({type: 'ping'}, {}, resolve));
+    assert.equal(pingResp.alive, true);
+
+    // 2. Test connect.js directly with stale world (from before disable) + newly injected live world.
+    const connectSource = readFileSync(path.join(extDir, 'connect.js'), 'utf8');
+    const dataset = {mmtDashboard: 'child'};
+    const listeners = new Map();
+    const sharedWindow = {
+        addEventListener: (name, fn) => {
+            if (!listeners.has(name)) listeners.set(name, []);
+            listeners.get(name).push(fn);
+        },
+        dispatch: async (name, detail) => {
+            for (const fn of listeners.get(name) || []) await fn({detail});
+        },
+    };
+    const sharedDocument = {documentElement: {dataset}};
+    const sharedLocation = {origin: 'https://192.168.1.10:8008'};
+
+    // World #1: stale invalidated extension runtime (chrome.runtime.id undefined).
+    vm.runInContext(connectSource, vm.createContext({
+        window: sharedWindow, document: sharedDocument, location: sharedLocation,
+        chrome: {runtime: {id: undefined, sendMessage: async () => { throw new Error('Extension context invalidated.'); }}},
+    }));
+    await sharedWindow.dispatch('mmt-web-ping');
+    assert.equal(dataset.mmtWebBridge, 'stale');
+
+    // World #2: freshly re-injected live connect.js alongside stale World #1.
+    let connectResult = {connected: true};
+    vm.runInContext(connectSource, vm.createContext({
+        window: sharedWindow, document: sharedDocument, location: sharedLocation,
+        chrome: {
+            runtime: {
+                id: 'live-ext-id',
+                sendMessage: async msg => msg.type === 'ping' ? {alive: true} : connectResult,
+            },
+        },
+    }));
+    delete dataset.mmtWebBridge;
+    await sharedWindow.dispatch('mmt-web-ping');
+    assert.equal(dataset.mmtWebBridge, 'ready');
+
+    // Live connect succeeds and stale World #1 does NOT clobber "connected".
+    delete dataset.mmtWebTracking;
+    await sharedWindow.dispatch('mmt-web-connect', {token: 'a'.repeat(43), protocol: 'v1'});
+    assert.equal(dataset.mmtWebTracking, 'connected');
+
+    // Rejected connect sets "rejected" (never silently reports "connected").
+    connectResult = {connected: false};
+    delete dataset.mmtWebTracking;
+    await sharedWindow.dispatch('mmt-web-connect', {token: 'bad', protocol: 'v1'});
+    assert.equal(dataset.mmtWebTracking, 'rejected');
 });

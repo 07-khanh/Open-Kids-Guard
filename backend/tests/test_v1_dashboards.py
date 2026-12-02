@@ -114,7 +114,7 @@ def test_dashboard_routes_templates_policy_controls_csrf_and_owned_devices(serve
     for path in (
         '/assets/v1-api.js', '/assets/v1-reports.js', '/assets/v1.css',
         '/parent/policy-editor.js', '/parent/device-status.js', '/parent/script.js', '/parent/v1-auth.js',
-        '/child/v1.js', '/child/request-submit.js',
+        '/child/v1.js', '/child/request-submit.js', '/child/extension-connect.js',
     ):
         asset = client.get(path)
         assert asset.status_code == 200, path
