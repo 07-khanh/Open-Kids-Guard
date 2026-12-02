@@ -1,7 +1,8 @@
 <!doctype html><html lang="en" data-mmt-dashboard="parent"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MMT Parent dashboard</title><link rel="stylesheet" href="/assets/v1.css"></head><body>
 <h1>Family computer rules</h1><p>Visible support for your child, on your household server. Reports and rule changes are also visible to your child.</p>
 <p id="status" role="status" aria-live="polite"></p>
-<form id="login"><label>Username<input name="username" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button>Sign in</button></form>
+<p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so credentials are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p>
+<form id="login" method="post" action=""><label>Username<input name="username" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button type="submit" disabled>Sign in</button></form>
 <main id="workspace" hidden><button id="logout">Sign out</button><a href="v1-auth.html">Device PIN settings</a>
 <section><label>Child<select id="child"></select></label><label>Device<select id="device"></select></label><button id="refresh">Refresh device status, reports and command states</button><p id="device-status" role="status" aria-live="polite"></p>
 <form id="new-child"><label>New child name<input name="name" required maxlength="100"></label><button>Add child</button></form><button id="pair">Create pairing code (10 minutes)</button><button id="repair-device" type="button">Re-pair selected device</button><button id="revoke-device" type="button">Revoke selected device</button><p id="pairing"></p></section>

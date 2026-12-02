@@ -90,10 +90,15 @@ async function loadChild() {
     await Promise.all([loadPolicy(), refresh({includeDevices: false})]);
 }
 async function children() { choices(child, await api.call('children'), row => row.name); await loadChild(); }
-document.querySelector('#login').onsubmit = event => { event.preventDefault(); run(async () => {
+const loginForm = document.querySelector('#login');
+const loginSubmit = loginForm.querySelector('button[type="submit"], button:not([type="button"])');
+const scriptWarning = document.querySelector('#script-warning');
+loginForm.onsubmit = event => { event.preventDefault(); run(async () => {
     const form = event.target; await api.login('auth/login', Object.fromEntries(new FormData(form))); form.elements.password.value = '';
     document.querySelector('#workspace').hidden = false; form.hidden = true; await children(); message('Signed in.');
 }); };
+if (loginSubmit) loginSubmit.disabled = false;
+if (scriptWarning) scriptWarning.hidden = true;
 document.querySelector('#logout').onclick = () => run(async () => {
     await api.logout(); generation++; deviceGeneration++; editor.current = null;
     document.querySelector('#workspace').hidden = true; document.querySelector('#login').hidden = false;

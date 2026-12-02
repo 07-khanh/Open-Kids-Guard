@@ -43,7 +43,10 @@ async function refresh() {
     if (seq === generation && child) document.querySelector('#reports').replaceChildren(...holder.childNodes);
 }
 
-document.querySelector('#login').onsubmit = event => { event.preventDefault(); run(async () => {
+const loginForm = document.querySelector('#login');
+const loginSubmit = loginForm.querySelector('button[type="submit"], button:not([type="button"])');
+const scriptWarning = document.querySelector('#script-warning');
+loginForm.onsubmit = event => { event.preventDefault(); run(async () => {
     const form = event.target; await api.login('auth/child-login', Object.fromEntries(new FormData(form))); form.elements.pin.value = '';
     [child] = await api.call('children'); document.querySelector('#workspace').hidden = false; form.hidden = true;
     if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
@@ -51,6 +54,8 @@ document.querySelector('#login').onsubmit = event => { event.preventDefault(); r
     applyPendingAppeal();
     await refresh(); setStatus('Signed in. See your time, websites, requests and rule changes below.', 'success');
 }); };
+if (loginSubmit) loginSubmit.disabled = false;
+if (scriptWarning) scriptWarning.hidden = true;
 
 document.querySelector('#connect').onclick = () => run(async () => {
     delete document.documentElement.dataset.mmtWebTracking;

@@ -2,9 +2,10 @@
 <title>MMT authentication settings</title>
 <style>body{font:18px system-ui;max-width:640px;margin:3rem auto;padding:1rem}label{display:block;margin:1rem 0}input,button{font:inherit;padding:.5rem}</style>
 <h1>Device PIN settings</h1><p>Sign in with your parent account, then set a PIN on an enrolled device you own.</p>
-<form id="login"><label>Username <input name="username" required autocomplete="username"></label>
-<label>Password <input type="password" name="password" required autocomplete="current-password"></label><button>Sign in</button></form>
-<form id="pin"><label>Device ID <input name="device_id" required></label>
-<label>New device PIN <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password"></label><button>Set PIN</button></form>
+<p id="script-warning" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in and PIN forms stay disabled so credentials are never sent in the URL. Hard-refresh (Ctrl+Shift+R).</p>
+<form id="login" method="post" action=""><label>Username <input name="username" required autocomplete="username"></label>
+<label>Password <input type="password" name="password" required autocomplete="current-password"></label><button type="submit" disabled>Sign in</button></form>
+<form id="pin" method="post" action=""><label>Device ID <input name="device_id" required></label>
+<label>New device PIN <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password"></label><button type="submit" disabled>Set PIN</button></form>
 <p>Setting a PIN revokes child page and extension sessions for that device. Share its device ID and PIN with the child through a trusted local channel.</p>
 <button id="logout">Sign out</button><p><a href="/parent/">Parent dashboard</a></p><p id="status" role="status"></p><script type="module" src="v1-auth.js"></script></html>

@@ -1,4 +1,16 @@
-import {isStaleSessionError} from '/assets/v1-api.js';
+/**
+ * Detect stale-session / CSRF failures across both typed APIError and plain Error objects
+ * so this module stays compatible with any v1-api.js export surface.
+ */
+function isStaleSession(error) {
+    if (error?.kind === 'session' || error?.kind === 'csrf') return true;
+    if (error?.status === 401) return true;
+    if (error?.status === 403 && /(csrf|session required|child session)/i.test(String(error?.detail || error?.message || ''))) {
+        return true;
+    }
+    const msg = String(error?.message || '');
+    return /^401\b/.test(msg) || (/^403\b/.test(msg) && /(csrf|session required|child session)/i.test(msg));
+}
 
 /**
  * Single-attempt child request submission with explicit inline + status feedback.
@@ -47,7 +59,7 @@ export async function submitChildRequest({
     try {
         record = await api.call(`children/${encodeURIComponent(childId)}/requests`, {reason});
     } catch (error) {
-        const stale = isStaleSessionError(error);
+        const stale = isStaleSession(error);
         const detail = error?.message || 'Request failed.';
         const guidance = stale
             ? `${detail} Your draft text is kept below — click "Sign in again" and then submit once.`
@@ -66,7 +78,7 @@ export async function submitChildRequest({
         setFeedback('Your request was saved for your parent and added to your history below.', 'success', {showReauth: false});
         return {submitted: true, refreshed: true, staleSession: false, record};
     } catch (refreshError) {
-        const stale = isStaleSessionError(refreshError);
+        const stale = isStaleSession(refreshError);
         const msg = `Your request WAS saved for your parent, but refreshing the history list failed (${refreshError?.message || 'refresh error'}). Click "Refresh my reports" instead of resending to avoid duplicates.`;
         setFeedback(msg, 'error', {showReauth: stale});
         return {submitted: true, refreshed: false, staleSession: stale, record, error: refreshError};
