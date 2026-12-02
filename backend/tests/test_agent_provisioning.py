@@ -780,3 +780,99 @@ def test_child_tray_poll_network_exits_immediately_on_403_session_stopped(monkey
     while not tray.incoming.empty():
         events.append(tray.incoming.get_nowait())
     assert events == [('service_stopped', None)]
+
+
+def test_windows_updater_script_safety_invariants():
+    """Verify packaging/update-windows.ps1 enforces lock-safe developer updater invariants."""
+    import re
+
+    script_path = ROOT / 'packaging' / 'update-windows.ps1'
+    assert script_path.is_file()
+    raw = script_path.read_bytes()
+    # Keep script pure ASCII so Windows PowerShell 5.1 parses UTF-8 without BOM cleanly.
+    assert raw.isascii(), 'packaging/update-windows.ps1 must stay pure ASCII for Windows PowerShell 5.1 compatibility'
+    text = raw.decode('ascii')
+
+    # Strict error handling and Windows Administrator gate.
+    assert "Set-StrictMode -Version Latest" in text
+    assert "$ErrorActionPreference = 'Stop'" in text
+    assert "WindowsBuiltInRole]::Administrator" in text
+    assert "$env:OS -ne 'Windows_NT'" in text
+
+    # Source/destination validation and strict ProgramData preservation.
+    assert "OGK-Agent.exe" in text and "_internal" in text
+    assert "Join-Path $programDataDir 'OGK-Agent'" in text
+    assert "Test-PathOverlap -PathA $destFull -PathB $agentProgramData" in text
+    assert "Test-PathOverlap -PathA $sourceFull -PathB $destFull" in text
+
+    # Never kills EventLog or unrelated processes.
+    lower = text.lower()
+    assert 'stop-process' not in lower
+    assert 'taskkill' not in lower
+    assert 'stop-service' not in lower or 'eventlog' not in re.findall(r'stop-service[^\n]+', lower)
+    assert 'net stop' not in lower
+
+    # Lock check uses exclusive file open across every destination file, not tasklist alone.
+    assert "Get-ChildItem -LiteralPath $destFull -Recurse -File" in text
+    assert "[System.IO.File]::Open(" in text
+    assert "[System.IO.FileAccess]::ReadWrite" in text
+    assert "[System.IO.FileShare]::None" in text
+    assert "diagnostic only; does not prove other files are unlocked" in text
+
+    # Bounded no-retry robocopy preserving destination NTFS ACLs (no /COPYALL, /SEC, /SECFIX).
+    assert "robocopy.exe $sourceFull $destFull /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP" in text
+    assert '/COPYALL' not in text.upper()
+    assert '/SEC' not in text.upper()
+    assert '$robocopyExit -ge 8' in text
+
+    # Reboot recovery accounts for Automatic startup so the lock is not immediately recreated.
+    assert '[switch]$PrepareRebootOnLock' in text
+    assert "[ValidateSet('Preserve', 'Automatic', 'Manual')]" in text
+    assert 'Set-Service -Name $ServiceName -StartupType Manual' in text
+    assert 'Set-Service -Name $ServiceName -StartupType $targetStartup' in text
+    assert 'update-windows.ps1 -StartupType Automatic' in text
+
+    # Enforce strict execution order of the main stages.
+    stage_source_check = text.index("Invoke-BundleSelfCheck -ExePath $sourceExe -Label 'source'")
+    stage_stop_service = text.index("$serviceObj.Stop()")
+    stage_wait_stopped = text.index("ServiceControllerStatus]::Stopped")
+    stage_wait_procs = text.index("Get-Process -Name 'OGK-Agent'")
+    stage_lock_probe = text.index("[System.IO.File]::Open(")
+    stage_robocopy = text.index("& robocopy.exe $sourceFull $destFull")
+    stage_hash_verify = text.index("$destExeHash -ne $sourceExeHash")
+    stage_installed_check = text.index("Invoke-BundleSelfCheck -ExePath $destExe -Label 'installed'")
+    stage_start_service = text.index("$serviceObj.Start()")
+
+    assert (
+        stage_source_check
+        < stage_stop_service
+        < stage_wait_procs
+        < stage_lock_probe
+        < stage_robocopy
+        < stage_hash_verify
+        < stage_installed_check
+        < stage_start_service
+    )
+    assert stage_source_check < stage_wait_stopped < stage_wait_procs
+
+
+def test_windows_updater_powershell_ast_parses_cleanly():
+    """Parse packaging/update-windows.ps1 with PowerShell when available (runs on Windows)."""
+    import shutil
+    import subprocess
+
+    shell = shutil.which('pwsh') or shutil.which('powershell')
+    if not shell:
+        pytest.skip('PowerShell (pwsh/powershell) is not installed on this host; Windows AST parse remains a Windows check')
+
+    script_path = ROOT / 'packaging' / 'update-windows.ps1'
+    escaped = str(script_path).replace("'", "''")
+    ps_cmd = (
+        "$tokens = $null; $errors = $null; "
+        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{escaped}', [ref]$tokens, [ref]$errors); "
+        "if ($errors -and $errors.Count -gt 0) { "
+        "  $errors | ForEach-Object { [Console]::Error.WriteLine($_.ToString()) }; exit 1 "
+        "}"
+    )
+    proc = subprocess.run([shell, '-NoProfile', '-Command', ps_cmd], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f'PowerShell syntax error:\n{proc.stderr}\n{proc.stdout}'

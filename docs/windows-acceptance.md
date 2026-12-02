@@ -77,42 +77,52 @@ separate unrestricted emergency device available. No public relay or telemetry.
    securely remove the bootstrap plaintext. Source `python -m
    agent.windows_service` remains the development alternative, not bundle proof.
 6. **Repeatable developer bundle update procedure (preserves `%ProgramData%\OGK-Agent`):**
-   Before replacing `C:\Program Files\OGK-Agent`, always confirm the service and
-   companion have fully exited and no external reader holds `servicemanager.pyd`
-   (pywin32 registers `EventMessageFile = ...\servicemanager.pyd` under
-   `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\OGKAgentService`,
+   Use the small lock-safe developer updater [packaging/update-windows.ps1](../packaging/update-windows.ps1)
+   (this is a developer helper, separate from the pending guided end-user
+   installer below). It requires an elevated PowerShell window, verifies the
+   newly built `dist\OGK-Agent` bundle with `OGK-Agent.exe self-check` before
+   touching the running installation, stops `OGKAgentService`, waits for
+   `Stopped` plus zero `OGK-Agent` processes, probes **every existing file**
+   under `C:\Program Files\OGK-Agent` with an exclusive write handle before
+   copying (`tasklist /m servicemanager.pyd` is printed only as supplemental
+   diagnostic context and never treated as proof that all files are unlocked),
+   mirrors with bounded no-retry `robocopy /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA`
+   to preserve destination NTFS ACLs and leave `%ProgramData%\OGK-Agent`
+   untouched, verifies installed SHA-256 + `self-check` before restarting, and
+   never starts a partially updated bundle or kills Event Log / unrelated
+   processes.
+
+   Why locks happen: pywin32 registers `EventMessageFile = ...\servicemanager.pyd`
+   under `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\OGKAgentService`,
    so running `Get-WinEvent` in the same PowerShell session, keeping Event
-   Viewer open, or Windows Event Log can keep `servicemanager.pyd` mapped after
-   the service stops). Run updates from a **fresh elevated PowerShell window**
-   that has not called `Get-WinEvent`, with Event Viewer closed:
+   Viewer open, or Windows Event Log (`svchost.exe`) can keep `servicemanager.pyd`
+   mapped after the service stops. Always run updates from a **fresh elevated
+   PowerShell window** that has not called `Get-WinEvent`, with Event Viewer
+   closed:
 
    ```powershell
-   # 1. Stop service and wait until SCM reports Stopped
-   Stop-Service OGKAgentService -ErrorAction SilentlyContinue
-   (Get-Service OGKAgentService).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+   # Standard developer update (preserves startup type and %ProgramData%\OGK-Agent)
+   powershell -ExecutionPolicy Bypass -File packaging\update-windows.ps1
 
-   # 2. Wait until zero OGK-Agent.exe processes remain (service + companion)
-   $deadline = (Get-Date).AddSeconds(20)
-   while ((Get-Process -Name 'OGK-Agent' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
-       Start-Sleep -Milliseconds 250
-   }
-   if (Get-Process -Name 'OGK-Agent' -ErrorAction SilentlyContinue) {
-       throw 'OGK-Agent process is still running; do not overwrite bundle'
-   }
+   # Update and verify installed bundle, but leave OGKAgentService stopped
+   powershell -ExecutionPolicy Bypass -File packaging\update-windows.ps1 -NoStart
 
-   # 3. Check for any external process holding servicemanager.pyd (e.g. PowerShell/mmc/EventLog)
-   tasklist /m servicemanager.pyd
-   # If powershell.exe or mmc.exe appears: close Event Viewer / run from a fresh PowerShell window.
-   # If svchost.exe (Windows Event Log) holds it: do not kill EventLog; reboot before replacing
-   # or install into a versioned directory and update binPath/EventMessageFile.
-
-   # 4. Replace bundle only after lock checks pass; verify robocopy exit code < 8 and ACLs
-   robocopy .\dist\OGK-Agent 'C:\Program Files\OGK-Agent' /MIR
-   if ($LASTEXITCODE -ge 8) { throw "Bundle mirror failed (robocopy exit $LASTEXITCODE); check file locks" }
-   icacls 'C:\Program Files\OGK-Agent'
-   Start-Service OGKAgentService
-   (Get-Service OGKAgentService).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+   # If svchost.exe (Windows Event Log) holds a lock and reboot is required:
+   # -PrepareRebootOnLock switches Automatic startup to Manual on lock so reboot
+   # does not immediately auto-start OGKAgentService and recreate the same lock.
+   powershell -ExecutionPolicy Bypass -File packaging\update-windows.ps1 -PrepareRebootOnLock
+   Restart-Computer
+   # After reboot, open a fresh elevated PowerShell (do not run Get-WinEvent first):
+   powershell -ExecutionPolicy Bypass -File packaging\update-windows.ps1 -StartupType Automatic
    ```
+
+   **Windows verification status for `packaging/update-windows.ps1`: pending.**
+   Only static invariant checks ran on macOS (`pwsh` is not installed on the
+   macOS build host). PowerShell AST parsing, live elevation/source checks,
+   service stop/process-exit waiting, exclusive lock detection on locked files,
+   bounded `robocopy` failure handling, `Automatic` → `Manual` → `Automatic`
+   reboot recovery, ACL preservation, and `%ProgramData%\OGK-Agent`
+   preservation must be verified on Windows.
 
 ## Trust and credential acceptance (milestone 6)
 
