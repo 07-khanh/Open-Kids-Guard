@@ -8,8 +8,8 @@ const child = document.querySelector('#child'), device = document.querySelector(
 const deviceStatus = document.querySelector('#device-status');
 const status = document.querySelector('#status');
 let generation = 0, deviceGeneration = 0, polling = false;
-const message = text => { status.textContent = text; };
-const run = async action => { try { await action(); } catch (error) { message(error.message); } };
+const message = (text, state = 'info') => { status.textContent = text; status.setAttribute('data-state', state); };
+const run = async action => { try { await action(); } catch (error) { message(error.message, 'error'); } };
 const devicePath = () => { if (!device.value) throw Error('Enroll and select a device first.'); return `devices/${encodeURIComponent(device.value)}`; };
 function choices(input, values, label) { input.replaceChildren(...values.map(value => node('option', label(value), {value: value.id}))); }
 function updateDeviceButtons() {

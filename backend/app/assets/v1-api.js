@@ -1,16 +1,75 @@
 // One same-origin API helper; session/CSRF secrets stay in memory.
+// Never silently retry write requests (POST/PUT/PATCH/DELETE), which risks duplicates.
+export class APIError extends Error {
+    constructor(message, {status = null, detail = null, kind = 'http'} = {}) {
+        super(message);
+        this.name = 'APIError';
+        this.status = status;
+        this.detail = detail;
+        this.kind = kind;
+    }
+}
+export function isStaleSessionError(error) {
+    return error?.kind === 'session' || error?.kind === 'csrf';
+}
+export function formatAPIError(status, detail) {
+    const raw = typeof detail === 'string' && detail.trim() ? detail.trim() : null;
+    if (status === 401) {
+        return {
+            kind: 'session',
+            message: `401: ${raw || 'Session required'} — your session expired or was signed out. Nothing was sent; sign in again in this tab.`,
+        };
+    }
+    if (status === 403 && raw && /(csrf|session required|child session|parent required)/i.test(raw)) {
+        return {
+            kind: 'csrf',
+            message: `403: ${raw} — this tab's session is stale (another dashboard tab signed in or out). Nothing was sent; sign in again in this tab.`,
+        };
+    }
+    if (status === 403) {
+        return {
+            kind: 'forbidden',
+            message: `403: ${raw || 'Action not permitted for this session.'}`,
+        };
+    }
+    if (status === 422) {
+        return {
+            kind: 'validation',
+            message: `422: ${raw || 'Check the fields and try again.'}`,
+        };
+    }
+    if (status >= 500) {
+        return {
+            kind: 'server',
+            message: `${status}: ${raw || 'Server error'}. Delivery is uncertain — refresh your history before resending to avoid duplicates.`,
+        };
+    }
+    return {
+        kind: 'http',
+        message: `${status}: ${raw || 'Request failed. Check the fields and sign in again if your session expired.'}`,
+    };
+}
 export class API {
     constructor() { this.csrf = null; }
     async call(path, body, method = body === undefined ? 'GET' : 'POST') {
-        const response = await fetch('/api/v1/' + path, {
-            method, credentials: 'same-origin', headers: {'Content-Type': 'application/json',
-                ...(this.csrf ? {'X-CSRF-Token': this.csrf} : {})},
-            body: body === undefined ? undefined : JSON.stringify(body)
-        });
+        let response;
+        try {
+            response = await fetch('/api/v1/' + path, {
+                method, credentials: 'same-origin', headers: {'Content-Type': 'application/json',
+                    ...(this.csrf ? {'X-CSRF-Token': this.csrf} : {})},
+                body: body === undefined ? undefined : JSON.stringify(body)
+            });
+        } catch (cause) {
+            throw new APIError(
+                'Network error: could not reach the server. Delivery is uncertain — refresh your history before resending to avoid duplicates.',
+                {status: null, detail: cause?.message || 'network_error', kind: 'network'}
+            );
+        }
         if (!response.ok) {
-            let detail;
-            try { detail = (await response.json()).detail; } catch {}
-            throw Error(`${response.status}: ${typeof detail === 'string' ? detail : 'Request failed. Check the fields and sign in again if your session expired.'}`);
+            let detail = null;
+            try { detail = (await response.json()).detail ?? null; } catch {}
+            const formatted = formatAPIError(response.status, detail);
+            throw new APIError(formatted.message, {status: response.status, detail, kind: formatted.kind});
         }
         return response.status === 204 ? null : response.json();
     }

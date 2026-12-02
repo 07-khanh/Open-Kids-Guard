@@ -183,3 +183,144 @@ test('device status refresh updates last-contact timestamps in place without dis
     assert.match(scriptSource, /async function pollStatus\(\)[\s\S]*syncDevices\(\)/);
     assert.match(scriptSource, /visibilitychange/);
 });
+
+test('child request submission surfaces actionable stale-session/CSRF and network errors without silent retries', async () => {
+    dom();
+    const {API} = await moduleAt('backend/app/assets/v1-api.js');
+    const {submitChildRequest} = await moduleAt('child-app/request-submit.js');
+
+    const makeHarness = () => {
+        const reasonInput = new Element('textarea');
+        reasonInput.value = 'Con nghĩ trang này bị chặn nhầm: example.com — bài tập';
+        const submitButton = new Element('button');
+        submitButton.disabled = false;
+        const feedbackEl = new Element('p');
+        const reauthButton = new Element('button');
+        reauthButton.hidden = true;
+        const statuses = [];
+        let resetCount = 0;
+        const form = {reset: () => { resetCount += 1; reasonInput.value = ''; }};
+        return {
+            reasonInput, submitButton, feedbackEl, reauthButton, statuses, form,
+            getResetCount: () => resetCount,
+            setStatus: (text, state) => statuses.push({text, state}),
+        };
+    };
+
+    // 1. Stale CSRF / overwritten cookie (403) -> single attempt (no silent retry), draft kept,
+    //    actionable inline + status error, and manual reauth button revealed.
+    let fetchCalls = 0;
+    global.fetch = async () => {
+        fetchCalls += 1;
+        return {ok: false, status: 403, json: async () => ({detail: 'CSRF verification failed'})};
+    };
+    const api = new API();
+    api.csrf = 'stale-csrf';
+    const h1 = makeHarness();
+    let refreshed = 0;
+    const r1 = await submitChildRequest({
+        api, childId: 'child-1', form: h1.form, reasonInput: h1.reasonInput,
+        submitButton: h1.submitButton, feedbackEl: h1.feedbackEl, reauthButton: h1.reauthButton,
+        setStatus: h1.setStatus, refresh: async () => { refreshed += 1; },
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(r1.submitted, false);
+    assert.equal(r1.staleSession, true);
+    assert.equal(refreshed, 0);
+    assert.equal(h1.getResetCount(), 0);
+    assert.equal(h1.reasonInput.value, 'Con nghĩ trang này bị chặn nhầm: example.com — bài tập');
+    assert.equal(h1.submitButton.disabled, false);
+    assert.equal(h1.reauthButton.hidden, false);
+    assert.equal(h1.feedbackEl.attributes['data-state'], 'error');
+    assert.match(h1.feedbackEl.textContent, /403: CSRF verification failed/);
+    assert.match(h1.feedbackEl.textContent, /Nothing was sent/);
+    assert.equal(h1.statuses.at(-1).state, 'error');
+
+    // 2. Expired session (401) -> single attempt, draft kept, manual reauth shown.
+    fetchCalls = 0;
+    global.fetch = async () => {
+        fetchCalls += 1;
+        return {ok: false, status: 401, json: async () => ({detail: 'Session required'})};
+    };
+    const h2 = makeHarness();
+    const r2 = await submitChildRequest({
+        api, childId: 'child-1', form: h2.form, reasonInput: h2.reasonInput,
+        submitButton: h2.submitButton, feedbackEl: h2.feedbackEl, reauthButton: h2.reauthButton,
+        setStatus: h2.setStatus, refresh: async () => {},
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(r2.submitted, false);
+    assert.equal(r2.staleSession, true);
+    assert.equal(h2.reauthButton.hidden, false);
+    assert.match(h2.feedbackEl.textContent, /401: Session required/);
+
+    // 3. Network failure -> single attempt (never silently retry), warns delivery uncertain.
+    fetchCalls = 0;
+    global.fetch = async () => {
+        fetchCalls += 1;
+        throw new TypeError('Failed to fetch');
+    };
+    const h3 = makeHarness();
+    const r3 = await submitChildRequest({
+        api, childId: 'child-1', form: h3.form, reasonInput: h3.reasonInput,
+        submitButton: h3.submitButton, feedbackEl: h3.feedbackEl, reauthButton: h3.reauthButton,
+        setStatus: h3.setStatus, refresh: async () => {},
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(r3.submitted, false);
+    assert.equal(r3.staleSession, false);
+    assert.equal(h3.reauthButton.hidden, true);
+    assert.equal(h3.getResetCount(), 0);
+    assert.match(h3.feedbackEl.textContent, /Delivery is uncertain/);
+    assert.match(h3.feedbackEl.textContent, /avoid duplicates/);
+
+    // 4. 201 Created followed by refresh failure -> form cleared, explicitly tells child
+    //    the request WAS saved so they do not resend a duplicate.
+    fetchCalls = 0;
+    global.fetch = async () => {
+        fetchCalls += 1;
+        return {ok: true, status: 201, json: async () => ({request_id: 'req-1', status: 'pending'})};
+    };
+    const h4 = makeHarness();
+    const r4 = await submitChildRequest({
+        api, childId: 'child-1', form: h4.form, reasonInput: h4.reasonInput,
+        submitButton: h4.submitButton, feedbackEl: h4.feedbackEl, reauthButton: h4.reauthButton,
+        setStatus: h4.setStatus, refresh: async () => { throw new Error('temporary read failure'); },
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(r4.submitted, true);
+    assert.equal(r4.refreshed, false);
+    assert.equal(h4.getResetCount(), 1);
+    assert.equal(h4.reasonInput.value, '');
+    assert.match(h4.feedbackEl.textContent, /WAS saved/);
+    assert.match(h4.feedbackEl.textContent, /avoid duplicates/);
+
+    // 5. 201 Created + refresh success -> single POST, green confirmation, reauth hidden.
+    fetchCalls = 0;
+    const h5 = makeHarness();
+    let refreshed5 = 0;
+    const r5 = await submitChildRequest({
+        api, childId: 'child-1', form: h5.form, reasonInput: h5.reasonInput,
+        submitButton: h5.submitButton, feedbackEl: h5.feedbackEl, reauthButton: h5.reauthButton,
+        setStatus: h5.setStatus, refresh: async () => { refreshed5 += 1; },
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(r5.submitted, true);
+    assert.equal(r5.refreshed, true);
+    assert.equal(refreshed5, 1);
+    assert.equal(h5.feedbackEl.attributes['data-state'], 'success');
+    assert.equal(h5.reauthButton.hidden, true);
+    assert.equal(h5.submitButton.disabled, false);
+
+    // 6. In-flight guard prevents duplicate submissions while button is disabled.
+    fetchCalls = 0;
+    const h6 = makeHarness();
+    h6.submitButton.disabled = true;
+    const r6 = await submitChildRequest({
+        api, childId: 'child-1', form: h6.form, reasonInput: h6.reasonInput,
+        submitButton: h6.submitButton, feedbackEl: h6.feedbackEl, reauthButton: h6.reauthButton,
+        setStatus: h6.setStatus, refresh: async () => {},
+    });
+    assert.equal(fetchCalls, 0);
+    assert.equal(r6.busy, true);
+});
