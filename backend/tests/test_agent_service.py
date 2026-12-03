@@ -957,3 +957,142 @@ def test_speculative_dns_refreshes_extension_status_and_preserves_inprivate_fall
         assert len(notices) == 1
 
     asyncio.run(exercise())
+
+
+def test_existing_installation_upgrades_from_legacy_hotline_policy_without_reset_or_repairing(server, cache):
+    from app import core_models as m
+    from app.crypto import signing_key
+    from agent.domain_filter import DomainFilter
+    from shared.contracts.policy import LegacyPolicy, Policy, SignedPolicyEnvelope, policy_signing_bytes
+    from test_server_core import policy_data
+
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+
+    # 1. Seed an existing historical v1 policy signed with the old "111.vn" literal in BOTH
+    #    the server DB and the agent's encrypted cache (plus existing tokens, consumed quota,
+    #    usage history, and a queued outbox event — simulating an already-deployed lab machine).
+    raw_v1 = policy_data(ids, tokens, version=1)
+    raw_v1['nt6_allowlist'] = {
+        'school_portals': ['school.example'],
+        'hotline_domain': '111.vn',
+        'os_emergency': True,
+    }
+    raw_v1['domain_rules'] = [
+        {'domain': 'tongdai111.vn', 'category': 'unclassified', 'action': 'block'},
+        {'domain': '111.vn', 'category': 'unclassified', 'action': 'block'},
+        {'domain': 'vietsi.net', 'category': 'unclassified', 'action': 'block'},
+    ]
+    legacy_v1 = LegacyPolicy.model_validate(raw_v1)
+    priv = signing_key('sign-v1')
+    v1_sig = base64.b64encode(priv.sign(policy_signing_bytes(legacy_v1))).decode('ascii')
+    v1_envelope = SignedPolicyEnvelope(policy=legacy_v1, signature=v1_sig)
+    with sessions.begin() as db:
+        db.add(m.PolicyRecord(
+            id=str(legacy_v1.policy_id),
+            device_id=tokens['device_id'],
+            version=1,
+            envelope=v1_envelope.model_dump_json(),
+        ))
+
+    now = datetime.now(timezone.utc)
+    clock = TrustedClock(cache, elapsed=lambda: 0.0, boot_id='upgrade-boot')
+    clock.reconcile(now)
+    counter = TimeEnforcer.provision(
+        TimePolicy(5400, 7200, '1' * 336), now, monotonic=0.0, observation=SessionObservation(True, 0),
+    )
+    counter.state.used_seconds = 320
+    SQLiteCounterStore(cache).save(counter.state)
+    cache.put_many({
+        'tokens': tokens,
+        'policy': v1_envelope.model_dump(mode='json'),
+        'usage': {counter.state.period: 320},
+    })
+    queued_event = ActivityEvent(
+        ts=now, device_id=legacy_v1.device_id, child_id=legacy_v1.child_id,
+        type='app_stop', subject='study.exe', duration_sec=45, policy_id=legacy_v1.policy_id,
+    )
+    cache.activity(queued_event)
+
+    # 2. Restart upgraded AgentService directly on the populated legacy cache (zero reset/re-pair).
+    identity = dict(parent_id=ids['parent'], child_id=ids['child'], device_id=tokens['device_id'])
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'), monotonic=lambda: 0.0)
+    transport = ServerTransport(client)
+    service = AgentService(
+        cache=cache, clock=clock, transport=transport, identity=identity,
+        keys={'sign-v1': priv.public_key()}, bridge=bridge, processes=lambda: [],
+        dns_upstream=None, dns_port=0,
+    )
+    assert isinstance(service.engine.policy, LegacyPolicy)
+    assert service.counter.state.used_seconds == 320
+    assert cache.get('tokens') == tokens
+
+    # 3. Even while LegacyPolicy v1 is active, effective runtime exemptions MUST be tongdai111.vn
+    #    ONLY — 111.vn and vietsi.net must NOT be exempted in either DNS or extension snapshots.
+    df = DomainFilter(
+        service.engine.policy,
+        school_portals=service.engine.policy.nt6_allowlist.school_portals,
+        used_seconds=lambda *_: 0,
+    )
+    assert df.decision('tongdai111.vn').exempt and not df.decision('tongdai111.vn').blocked
+    assert not df.decision('111.vn').exempt and df.decision('111.vn').blocked
+    assert not df.decision('vietsi.net').exempt and df.decision('vietsi.net').blocked
+
+    assert client.put(
+        f"/api/v1/devices/{tokens['device_id']}/child-pin", headers=parent, json={'pin': '123456'}
+    ).status_code == 204
+    child_res = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
+    ext_token = client.post(
+        '/api/v1/auth/extension-credential', json={},
+        headers={'X-CSRF-Token': child_res.json()['csrf_token']},
+    ).json()['extension_token']
+    ext_snap = client.get('/api/v1/extension/policy', headers={'Authorization': 'Bearer ' + ext_token}).json()
+    assert 'tongdai111.vn' in ext_snap['exempt_domains']
+    assert '111.vn' not in ext_snap['exempt_domains']
+    assert 'vietsi.net' not in ext_snap['exempt_domains']
+
+    # 4. Existing server read/sync endpoints work on legacy v1; new publication rejects "111.vn"
+    #    and accepts corrected v2 ("tongdai111.vn") without losing any device state.
+    parent = login(client)
+    assert client.get('/api/v1/policy', headers=bearer(tokens)).status_code == 200
+    loaded = client.get(f"/api/v1/devices/{tokens['device_id']}/policy", headers=parent).json()
+    assert loaded['published'] is True and loaded['policy']['nt6_allowlist']['hotline_domain'] == '111.vn'
+
+    bad_v2 = policy_data(ids, tokens, version=2)
+    bad_v2['nt6_allowlist'] = {'school_portals': ['school.example'], 'hotline_domain': '111.vn', 'os_emergency': True}
+    assert client.put(f"/api/v1/devices/{tokens['device_id']}/policy", headers=parent, json=bad_v2).status_code == 422
+
+    # Parent updates from legacy v1 -> corrected v2 (matching PolicyEditor's normalization).
+    good_v2 = dict(loaded['policy'])
+    good_v2['policy_id'] = str(uuid4())
+    good_v2['policy_version'] = 2
+    good_v2['issued_at'] = now.isoformat()
+    good_v2['expires_at'] = (now + timedelta(days=7)).isoformat()
+    good_v2['nt6_allowlist'] = {**good_v2['nt6_allowlist'], 'hotline_domain': 'tongdai111.vn'}
+    put_v2 = client.put(f"/api/v1/devices/{tokens['device_id']}/policy", headers=parent, json=good_v2)
+    assert put_v2.status_code == 200, put_v2.text
+
+    # 5. Existing agent uploads its queued outbox and synchronizes v2 while preserving credentials,
+    #    encryption cache, consumed quota (320s), and rejecting rollback back to legacy v1.
+    async def sync_upgrade():
+        await service.engine.cycle()
+    asyncio.run(sync_upgrade())
+
+    assert isinstance(service.engine.policy, Policy)
+    assert service.engine.policy.policy_version == 2
+    assert service.engine.policy.nt6_allowlist.hotline_domain == 'tongdai111.vn'
+    assert cache.get('tokens') == tokens
+    assert service.counter.state.used_seconds == 320
+    assert not cache.rows('activity')  # queued outbox flushed cleanly
+    with sessions() as db:
+        assert db.query(m.Activity).count() == 1
+        assert db.query(m.HeartbeatUsage).one().used_seconds == 320
+    audit_rows = client.get(f"/api/v1/children/{ids['child']}/audit", headers=parent).json()
+    changed = [row for row in audit_rows if row['action'] == 'policy_changed']
+    assert changed[-1]['before']['policy']['nt6_allowlist']['hotline_domain'] == '111.vn'
+    assert changed[-1]['after']['policy']['nt6_allowlist']['hotline_domain'] == 'tongdai111.vn'
+
+    # Rollback to legacy v1 is rejected after v2 is persisted.
+    with pytest.raises(PolicyVerificationError):
+        service.engine.accept_policy(v1_envelope.model_dump(mode='json'))

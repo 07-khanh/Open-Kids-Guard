@@ -176,6 +176,50 @@ def test_malformed_or_tampered_signature_is_rejected(policy_data):
             SignedPolicyEnvelope(policy=signed.policy, signature=signature)
 
 
+def test_legacy_hotline_policy_compatibility_preserves_signature_and_rejects_rewrites(policy_data):
+    from shared.contracts.policy import LegacyPolicy
+
+    key = Ed25519PrivateKey.generate()
+    legacy_data = dict(
+        policy_data,
+        nt6_allowlist={"school_portals": ["school.example"], "hotline_domain": "111.vn", "os_emergency": True},
+    )
+    legacy = LegacyPolicy.model_validate(legacy_data)
+    with pytest.raises(TypeError):
+        sign_policy(legacy, key)
+
+    raw_bytes = policy_signing_bytes(legacy)
+    assert b'"hotline_domain":"111.vn"' in raw_bytes
+    sig = base64.b64encode(key.sign(raw_bytes)).decode("ascii")
+    envelope = SignedPolicyEnvelope.model_validate({"policy": legacy.model_dump(mode="json"), "signature": sig})
+    assert isinstance(envelope.policy, LegacyPolicy)
+
+    verified = verify(envelope, key)
+    assert isinstance(verified, LegacyPolicy)
+    assert verified.nt6_allowlist.hotline_domain == "111.vn"
+
+    # Rewriting hotline_domain without re-signing MUST fail Ed25519 signature verification.
+    rewritten = legacy.model_dump(mode="json")
+    rewritten["nt6_allowlist"]["hotline_domain"] = "tongdai111.vn"
+    tampered = SignedPolicyEnvelope.model_validate({"policy": rewritten, "signature": sig})
+    with pytest.raises(PolicyVerificationError):
+        verify(tampered, key)
+
+    # Expiry, binding, and rollback checks still apply to LegacyPolicy.
+    with pytest.raises(PolicyVerificationError):
+        verify(envelope, key, now=NOW + timedelta(days=7))
+    with pytest.raises(PolicyVerificationError):
+        verify(envelope, key, expected_device_id=uuid4())
+    with pytest.raises(PolicyVerificationError):
+        verify(envelope, key, minimum_version=legacy.policy_version + 1)
+
+    # Arbitrary non-hotline values (including vietsi.net) remain rejected.
+    bad_redirect = legacy.model_dump(mode="json")
+    bad_redirect["nt6_allowlist"]["hotline_domain"] = "vietsi.net"
+    with pytest.raises(ValidationError):
+        SignedPolicyEnvelope.model_validate({"policy": bad_redirect, "signature": sig})
+
+
 def test_activity_has_exact_f3_fields_and_idempotency_is_outside_event(activity_data):
     event = ActivityEvent(**activity_data)
     assert set(event.model_dump()) == {"ts", "device_id", "child_id", "type", "subject", "duration_sec", "policy_id"}

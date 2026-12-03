@@ -8,7 +8,7 @@ from pydantic import Field, IPvAnyAddress, TypeAdapter, model_validator
 
 from .base import Code, Contract, Domain, ProcessName, Seconds, Timestamp
 from .identity import Principal, Role
-from .policy import Policy, DomainCategory
+from .policy import AnyPolicy, Policy, DomainCategory
 
 
 class ActivityType(StrEnum):
@@ -87,7 +87,7 @@ class BatchReceipt(Contract):
 
 class AuditSnapshot(Contract):
     """Allowlisted change data; never an arbitrary request/DB dump or secret."""
-    policy: Policy | None = None
+    policy: AnyPolicy | None = None
     role: Role | None = None
     child_id: UUID | None = None
     device_id: UUID | None = None

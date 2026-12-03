@@ -124,6 +124,24 @@ separate unrestricted emergency device available. No public relay or telemetry.
    reboot recovery, ACL preservation, and `%ProgramData%\OGK-Agent`
    preservation must be verified on Windows.
 
+   **Existing-installation transition for the `tongdai111.vn` hotline correction
+   (no re-pairing, cache deletion, key replacement, or DB reset):**
+   1. Upgrade and restart the backend first (reads/verifies existing `LegacyPolicy`
+      envelopes over their original `"111.vn"` bytes while enforcing effective
+      `tongdai111.vn` exemptions and rejecting `"111.vn"` on new publications).
+   2. Rebuild and update the Windows agent bundle with `packaging\update-windows.ps1`
+      and reload the unpacked `browser-extension\` (the upgraded agent starts cleanly
+      from its cached legacy policy while preserving credentials, DPAPI key, quota,
+      outbox, and history, and immediately enforces `tongdai111.vn` without exempting
+      `111.vn` or `vietsi.net`).
+   3. Open `/parent/` and publish the next policy version `vN+1` (`PolicyEditor`
+      loads the legacy policy and submits `"hotline_domain": "tongdai111.vn"`).
+      The agent downloads and persists `vN+1` on the next sync.
+   - *Rollback limitation:* Rolling back backend or agent to a pre-correction
+     build is only possible **before** publishing `vN+1`. Once `vN+1`
+     (`"tongdai111.vn"`) is published and persisted, pre-correction builds cannot
+     validate it and anti-rollback rejects reverting to `vN`.
+
 ## Trust and credential acceptance (milestone 6)
 
 - [ ] Real HTTPS/WSS accepts only installed CA + expected pin, refuses TLS 1.1,

@@ -74,7 +74,7 @@ test('policy editor preserves bindings, emits 336 slots, enrolled hashes and exp
         key_id:'lab', timezone:'Asia/Ho_Chi_Minh',daily_quotas:{weekday_seconds:180,weekend_seconds:600},weekly_schedule:'1'.repeat(336),
         app_rules:[{process_name:'game.exe',sha256:'a'.repeat(64),action:'block',daily_limit_seconds:null}],
         domain_rules:[{domain:'pbskids.org',category:'entertainment',action:'allow',daily_limit_seconds:1800}],
-        category_rules:categories.map(category => ({category,action:'allow',daily_limit_seconds:null})),nt6_allowlist:{school_portals:['moet.gov.vn']},safesearch:[]}});
+        category_rules:categories.map(category => ({category,action:'allow',daily_limit_seconds:null})),nt6_allowlist:{school_portals:['moet.gov.vn'],hotline_domain:'111.vn',os_emergency:true},safesearch:[]}});
     assert.equal(editor.slots.length,336); editor.slots[0].checked = false;
     form.elements.weekday.value = '5'; form.elements.schools.value = 'moet.gov.vn\nschool.example';
     const value = editor.value();
@@ -83,6 +83,7 @@ test('policy editor preserves bindings, emits 336 slots, enrolled hashes and exp
     assert.equal(value.app_rules[0].sha256,'a'.repeat(64)); assert.equal(value.domain_rules[0].daily_limit_seconds,1800);
     assert.equal(new Date(value.expires_at)-new Date(value.issued_at),7*86400000);
     assert.deepEqual(value.nt6_allowlist.school_portals,['moet.gov.vn','school.example']);
+    assert.equal(value.nt6_allowlist.hotline_domain,'tongdai111.vn');
     assert.ok(elements.get('#schedule').childNodes.length);
 });
 test('shared parent/child report view paginates history, separates lists and renders untrusted text safely', async () => {

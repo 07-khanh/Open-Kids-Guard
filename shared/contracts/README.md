@@ -94,7 +94,29 @@ They have no disable flag. (*Factual note:* `SPEC.md` NT6 names Vietnam's
 National Child Protection Hotline `111`, whose website is `tongdai111.vn`.
 Earlier draft contract/doc text mistakenly listed `111.vn`; `111.vn` and its
 observed redirect destination `vietsi.net` are **not** exempted, and `SPEC.md`
-itself is preserved unchanged.) Native Windows lock preserves OS emergency
+itself is preserved unchanged.)
+
+**Legacy `hotline_domain="111.vn"` compatibility & deployment order:** Existing
+signed `schema_version=1` envelopes that were signed with `"hotline_domain":
+"111.vn"` remain readable and verifiable via `LegacyPolicy` inside
+`SignedPolicyEnvelope` over their **exact original canonical signed bytes**
+(never rewritten before signature verification), with all signature, device
+binding, 7-day validity, and anti-rollback checks enforced. Runtime enforcers
+(`DomainFilter` and `extension_policy`) always apply `PERMANENT_SAFE`
+(`tongdai111.vn`, `moet.gov.vn`, `bocongan.gov.vn`) and never grant an
+effective exemption for `111.vn` or `vietsi.net`. All new policy publications
+(`PUT /api/v1/devices/{id}/policy`, `sign_policy`, appeal approvals, and
+`PolicyEditor`) require `"tongdai111.vn"`. Deploy in order: **(1) upgrade and
+restart backend → (2) upgrade Windows agent bundle and reload extension → (3)
+publish next policy version `vN+1` in `/parent/`** — preserving all device
+credentials, DPAPI keys, consumed quota, outbox, and history with no reset or
+re-pairing. **Rollback limitation:** before publishing `vN+1`, rolling back
+backend or agent to a pre-correction build remains possible; **after**
+publishing `vN+1` (`"tongdai111.vn"`), rolling back to a pre-correction build
+is unsupported without resetting/re-provisioning because older builds reject
+`"tongdai111.vn"` and anti-rollback blocks reverting to `vN`.
+
+Native Windows lock preserves OS emergency
 functions, but prevents ordinary same-device browser access to `tongdai111.vn`
 or school websites while locked. Safety-domain exemptions remain enforced
 whenever browsing is available. A separate unrestricted emergency device is an

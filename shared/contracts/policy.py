@@ -69,6 +69,18 @@ class NT6Allowlist(Contract):
     os_emergency: Literal[True] = True
 
 
+class LegacyNT6Allowlist(Contract):
+    """Read-only compatibility schema for v1 policies signed before the tongdai111.vn correction.
+
+    Preserves original signed payload bytes for Ed25519 verification only.
+    Runtime enforcers never grant an exemption for 111.vn; effective safety exemptions
+    always come from PERMANENT_SAFE (tongdai111.vn, moet.gov.vn, bocongan.gov.vn).
+    """
+    school_portals: Annotated[tuple[Domain, ...], Field(min_length=1)]
+    hotline_domain: Literal["111.vn"]
+    os_emergency: Literal[True] = True
+
+
 class SafeSearchMapping(Contract):
     provider: Literal["google", "bing"]
     query_domains: Annotated[tuple[Domain, ...], Field(min_length=1)]
@@ -82,7 +94,7 @@ class SafeSearchMapping(Contract):
         return self
 
 
-class Policy(Contract):
+class _PolicyBody(Contract):
     schema_version: Literal[1] = 1
     policy_id: UUID
     parent_id: UUID
@@ -98,7 +110,6 @@ class Policy(Contract):
     app_rules: tuple[AppRule, ...] = ()
     domain_rules: tuple[DomainRule, ...] = ()
     category_rules: Annotated[tuple[CategoryRule, ...], Field(min_length=6, max_length=6)]
-    nt6_allowlist: NT6Allowlist
     safesearch: Annotated[tuple[SafeSearchMapping, ...], Field(min_length=2, max_length=2)]
 
     @field_validator("timezone")
@@ -127,8 +138,20 @@ class Policy(Contract):
         return self
 
 
+class Policy(_PolicyBody):
+    nt6_allowlist: NT6Allowlist
+
+
+class LegacyPolicy(_PolicyBody):
+    """Existing schema_version=1 policy signed with the historical 111.vn literal."""
+    nt6_allowlist: LegacyNT6Allowlist
+
+
+AnyPolicy = Policy | LegacyPolicy
+
+
 class SignedPolicyEnvelope(Contract):
-    policy: Policy
+    policy: AnyPolicy
     signature: Annotated[str, Field(strict=True, min_length=88, max_length=88)]
 
     @field_validator("signature")
@@ -143,16 +166,20 @@ class SignedPolicyEnvelope(Contract):
         return value
 
 
-def policy_signing_bytes(policy: Policy) -> bytes:
+def policy_signing_bytes(policy: AnyPolicy) -> bytes:
     """MMT v1 canonical JSON: sorted keys, compact separators, ASCII escapes, UTC."""
-    validated = Policy.model_validate(policy.model_dump(mode="json"))
+    model = LegacyPolicy if isinstance(policy, LegacyPolicy) else Policy
+    validated = model.model_validate(policy.model_dump(mode="json"))
     return json.dumps(validated.model_dump(mode="json"), sort_keys=True,
                       separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
 
 
 def sign_policy(policy: Policy, private_key: Ed25519PrivateKey) -> SignedPolicyEnvelope:
-    return SignedPolicyEnvelope(policy=policy, signature=base64.b64encode(
-        private_key.sign(policy_signing_bytes(policy))).decode("ascii"))
+    if not isinstance(policy, Policy):
+        raise TypeError("new policy signatures require canonical Policy with hotline_domain='tongdai111.vn'")
+    validated = Policy.model_validate(policy.model_dump(mode="json"))
+    return SignedPolicyEnvelope(policy=validated, signature=base64.b64encode(
+        private_key.sign(policy_signing_bytes(validated))).decode("ascii"))
 
 
 class PolicyVerificationError(ValueError):
@@ -161,7 +188,7 @@ class PolicyVerificationError(ValueError):
 
 def verify_policy(envelope: SignedPolicyEnvelope, trusted_keys: Mapping[str, Ed25519PublicKey], *,
                   now: datetime, expected_parent_id: UUID, expected_child_id: UUID,
-                  expected_device_id: UUID, minimum_version: int) -> Policy:
+                  expected_device_id: UUID, minimum_version: int) -> AnyPolicy:
     # Revalidate even model_copy/model_construct inputs; never trust a parsed object alone.
     try:
         envelope = SignedPolicyEnvelope.model_validate(envelope.model_dump(mode="json"))

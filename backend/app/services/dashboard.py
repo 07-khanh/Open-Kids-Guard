@@ -100,6 +100,7 @@ def review(db, child, record, account, payload, ip):
         data = policy.model_dump(mode='json')
         data.update(policy_id=str(uuid4()), policy_version=policy.policy_version+1,
                     issued_at=instant, expires_at=instant+timedelta(days=7))
+        data['nt6_allowlist'] = {**data['nt6_allowlist'], 'hotline_domain': 'tongdai111.vn'}
         if payload.action == 'allow_domain':
             rule = {'domain': payload.domain, 'category': DomainTable().category(payload.domain).value, 'action': 'allow'}
             data['domain_rules'] = [r for r in data['domain_rules'] if r['domain'] != payload.domain] + [rule]
