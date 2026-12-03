@@ -316,6 +316,44 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
   transferred without making a DNS query (**cached-page blocking unresolved**,
   planned via browser-extension navigation blocking alongside the independent
   DNS agent).
+- **C1 partial observations (2026-12-02 – 2026-12-03):**
+  - Corrected hotline exemption check **passed**: `tongdai111.vn` remained
+    accessible despite an explicit block rule (while `111.vn` and `vietsi.net`
+    are not exempted).
+  - Extension `ON` blocked cached navigation to `example.com` and prefilled the
+    child appeal form; however, remaining C1 checks stay **pending/partial**
+    until re-verified live on Windows: omnibox autocomplete (`ex...`)
+    duplicate-notice suppression vs. unprotected InPrivate/extension-disabled
+    fallback notices, stale-session/CSRF request submission feedback,
+    extension disable/re-enable reconnection on already-open `/child/` tabs,
+    and a configured `nt6_allowlist.school_portals` conflicting-block check.
+- **C2 SafeSearch and DNS corpus observations (2026-12-03):**
+  - **SafeSearch:** Google (`forcesafesearch.google.com`) and Bing
+    (`strict.bing.com`) DNS and browser checks **passed**.
+  - **Corpus Run #1 (intermittent failure):** `Set1-blocked_50`: `50/50
+    REFUSED`; `Set2-education_20`: `14 NXDOMAIN`, `1 timeout`, `5
+    ConnectionResetError`; `Set3 Appendix`: `60/60 ConnectionResetError`.
+    Immediately afterward, `OGKAgentService` stayed `RUNNING` with IPv4/IPv6
+    UDP port 53 bound to PID `5080`; without restarting, `nslookup` returned
+    `REFUSED` (blocked synthetic domain) and `NXDOMAIN` (educational domain)
+    through both the agent and upstream `192.168.64.1`, and no matching new
+    failure appeared in `startup-diagnostics.log`.
+  - **Corpus Run #2 (targeted diagnostic retest — passed):** `Set1-blocked_50`:
+    `50/50 REFUSED`; `Set2-education_20`: `20/20 NXDOMAIN` (`0/20` false
+    positives); `Set3 Appendix`: `60/60` matched (`education 20/20 NXDOMAIN`,
+    `child_entertainment 10/10 NXDOMAIN`, `social_media 8/8 REFUSED`,
+    `games 7/7 REFUSED`, `doh 5/5 REFUSED`, `simulated_blocked_10 10/10
+    REFUSED`). No `LIVE FAILURE DIAGNOSTIC` block was triggered.
+  - **Remaining C2 uncertainties and pending checks:** Run #1's timeout and
+    `ConnectionResetError` burst was **not reproduced** in Run #2; its root
+    cause is **unconfirmed and not claimed fixed**. Three candidate causes
+    remain **unconfirmed hypotheses** only: (1) a momentary companion
+    visibility dip causing `DNSProxy.run()` to close and rebind port 53,
+    (2) a transient heartbeat reconnect triggering `policy_changed` and
+    restarting `DNSProxy`, or (3) UDP-only `_recover_udp_listener()` rebinding
+    after a late upstream reply / `WSAECONNRESET`. Verification of
+    `dns_udp_connreset_disabled` via `OGK-Agent.exe self-check --no-tk`
+    remains **pending** until actual output is recorded.
 - These compatibility notes are recorded separately; **all** native Windows
   10/11 x64 checklist items above and the guided installation/onboarding
   deliverable remain **pending**.
