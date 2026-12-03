@@ -117,7 +117,7 @@ loads all pages rather than silently stopping at 100 records.
 
 ## Dataset and timing
 
-See the [bundled directory](../agent/dns_data/README.md) for the 422 entries,
+See the [bundled directory](../agent/dns_data/README.md) for the 421 entries,
 category aliases, purpose-based curation, maintenance and safety limits.
 Age-inappropriate entries remain exclusively reserved `.example` fixtures.
 Fixture regeneration preserves the real directory. No public-site/adult-content

@@ -1,7 +1,7 @@
 # Bundled domain classification
 
-The CSV has 422 explicit entries: the original 239 reserved `.example` fixtures
-and 183 real service/publisher domains curated on 2026-11-30 from their publicly
+The CSV has 421 explicit entries: the original 239 reserved `.example` fixtures
+and 182 real service/publisher domains curated on 2026-11-30 from their publicly
 known purpose. No visits to adult sites or cloud classification API are used.
 This is a purpose-based offline directory, not a claim that every page, user post,
 redirect, advertisement or linked site is safe. Review the directory each term
@@ -24,9 +24,10 @@ real classifications. Its 50/50 and 0/20 results do not measure the public web.
 
 Matching uses canonical DNS label boundaries, most-specific entry first, and a
 bundled PSL for report minimization. Full hostnames are transient. A classification
-is not an immutable exemption. The fixed NT6 set covers 111.vn, tongdai111.vn,
-moet.gov.vn and bocongan.gov.vn; actual household school/rescue destinations must
-also be provisioned explicitly. Do not exempt whole education suffixes. DNS
+is not an immutable exemption. The fixed NT6 set covers `tongdai111.vn`,
+`moet.gov.vn` and `bocongan.gov.vn` (`111.vn` and its observed redirect
+destination `vietsi.net` are deliberately **not** exempted); actual household
+school/rescue destinations must also be provisioned explicitly. Do not exempt whole education suffixes. DNS
 lookups go to the configured LAN resolver as normal network operation; no
 telemetry/classification/history service is contacted. See [DNS operations](../DNS.md)
 for resolver restoration, SafeSearch mappings, and Windows validation limits.

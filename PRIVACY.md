@@ -244,7 +244,7 @@ The optional category and delivery IDs stay in the envelope, never in `subject`.
 | Policy.category_rules[].action | Default category decision | Same | Same | Same |
 | Policy.category_rules[].daily_limit_seconds | Optional category allowance | Same | Same | Same |
 | Policy.nt6_allowlist.school_portals | Parent-controlled immutable school safety destinations | Same | Same | Same |
-| Policy.nt6_allowlist.hotline_domain | Fixed 111.vn safety destination | Same | Same | Same |
+| Policy.nt6_allowlist.hotline_domain | Fixed tongdai111.vn safety destination (Hotline 111; 111.vn / vietsi.net are not exempted) | Same | Same | Same |
 | Policy.nt6_allowlist.os_emergency | Always-on OS emergency exemption | Same | Same | Same |
 | Policy.safesearch[].provider | Declared Google/Bing support | Same | Same | Same |
 | Policy.safesearch[].query_domains | Provider DNS names to map | Same | Same | Same |

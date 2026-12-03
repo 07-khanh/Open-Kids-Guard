@@ -143,13 +143,17 @@ def test_default_permission_blocks_and_doh(group):
 def test_nt6_precedes_explicit_category_and_doh_blocks():
     async def check():
         rules = [{"domain": name, "category": "age_inappropriate", "action": "block"}
-                 for name in ["111.vn", "school.example", "rescue.example", "dns.google"]]
+                 for name in ["tongdai111.vn", "111.vn", "vietsi.net", "school.example", "rescue.example", "dns.google"]]
         filtering = DomainFilter(policy(domain_rules=rules), school_portals=["school.example"],
                                  emergency_domains=["rescue.example", "dns.google"], used_seconds=lambda *_: 0)
         proxy = make_proxy(domain_filter=filtering)
-        for name in ["111.vn", "www.111.vn", "x.school.example", "rescue.example", "dns.google"]:
+        for name in ["tongdai111.vn", "www.tongdai111.vn", "x.school.example", "rescue.example", "dns.google"]:
             assert (await proxy.resolve(query(name))).rcode() == dns.rcode.NOERROR
         assert not proxy.tray.notices
+        # Mistaken 111.vn and its observed redirect destination vietsi.net are NOT immutable exemptions.
+        for non_exempt in ("111.vn", "vietsi.net"):
+            decision = filtering.decision(non_exempt)
+            assert not decision.exempt and decision.blocked
     asyncio.run(check())
 
 
@@ -574,9 +578,10 @@ def test_real_curated_domains_defaults_label_boundaries_and_nt6_priority():
     assert not filtering.decision('facebook.com.unclassified.example').blocked
     assert table.category('notfacebook.com').value == 'unclassified'
     conflicting = policy(domain_rules=[dict(domain=name, category='age_inappropriate', action='block')
-        for name in ('111.vn', 'tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'hcmus.edu.vn')])
+        for name in ('tongdai111.vn', '111.vn', 'vietsi.net', 'moet.gov.vn', 'bocongan.gov.vn', 'hcmus.edu.vn')])
     safety = DomainFilter(conflicting, school_portals=['hcmus.edu.vn'], used_seconds=lambda *_: 99999)
-    assert all(safety.decision(name).exempt for name in ('111.vn', 'tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'hcmus.edu.vn'))
+    assert all(safety.decision(name).exempt for name in ('tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'hcmus.edu.vn'))
+    assert all(not safety.decision(name).exempt and safety.decision(name).blocked for name in ('111.vn', 'vietsi.net'))
 
 
 def test_fixture_regeneration_preserves_real_directory_and_placeholder_only_age_group(tmp_path, monkeypatch):

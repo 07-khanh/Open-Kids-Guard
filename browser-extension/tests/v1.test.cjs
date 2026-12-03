@@ -16,12 +16,14 @@ function samplePolicy(overrides = {}) {
         policy_hash: 'hash-v1',
         expires_at: '2099-01-01T00:00:00Z',
         server_host: 'lab.example',
-        exempt_domains: ['111.vn', 'tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'school.example'],
+        exempt_domains: ['tongdai111.vn', 'moet.gov.vn', 'bocongan.gov.vn', 'school.example'],
         doh_domains: ['dns.google'],
         domain_rules: [
             {domain: 'example.com', action: 'block', category: 'unclassified', reason: 'Bị chặn theo nhóm tuổi/quy tắc', author: 'Phụ huynh'},
             {domain: 'ok.example.com', action: 'allow', category: 'education', reason: 'Được phép', author: 'Phụ huynh'},
+            {domain: 'tongdai111.vn', action: 'block', category: 'unclassified', reason: 'Bị chặn theo nhóm tuổi/quy tắc', author: 'Phụ huynh'},
             {domain: '111.vn', action: 'block', category: 'unclassified', reason: 'Bị chặn theo nhóm tuổi/quy tắc', author: 'Phụ huynh'},
+            {domain: 'vietsi.net', action: 'block', category: 'unclassified', reason: 'Bị chặn theo nhóm tuổi/quy tắc', author: 'Phụ huynh'},
         ],
         category_entries: [
             {domain: 'games.example', action: 'ask', category: 'games', reason: 'Cần phụ huynh cho phép', author: 'Phụ huynh'},
@@ -216,9 +218,12 @@ test('v1 credentials connect only from the HTTPS child PIN page and install prio
     assert.deepEqual(JSON.parse(connectPulse.options.body), {
         domain: 'news.example.org', browser: 'chrome.exe', navigation_enforcing: true, policy_version: 1,
     });
-    // NT6 emergency exemptions have priority 1000 allow (higher than conflicting 111.vn block at 502).
+    // NT6 emergency exemptions have priority 1000 allow (higher than conflicting tongdai111.vn block at 502);
+    // mistaken 111.vn and redirect vietsi.net are NOT exempted.
     const exemptAllow = app.rules().find(r => r.action?.type === 'allow' && r.priority === 1000);
-    assert(exemptAllow.condition.requestDomains.includes('111.vn'));
+    assert(exemptAllow.condition.requestDomains.includes('tongdai111.vn'));
+    assert(!exemptAllow.condition.requestDomains.includes('111.vn'));
+    assert(!exemptAllow.condition.requestDomains.includes('vietsi.net'));
     assert(exemptAllow.condition.requestDomains.includes('school.example'));
     assert(exemptAllow.condition.requestDomains.includes('lab.example'));
     // Specific subdomain allow beats parent domain block.
@@ -270,17 +275,17 @@ test('v1 blocks BFCache back/forward, existing open tabs, and live policy update
     app.setTabs([
         {id: 1, url: 'https://news.example.org/', active: true},
         {id: 2, url: 'https://example.com/cached-article?token=secret', active: false},
-        {id: 3, url: 'https://111.vn/help', active: false},
+        {id: 3, url: 'https://tongdai111.vn/help', active: false},
     ]);
     await app.connect();
     assert.equal(app.tabUpdates.length, 0);
 
-    // 1. Parent publishes v2 blocking example.com (and conflicting block on 111.vn).
+    // 1. Parent publishes v2 blocking example.com (and conflicting block on tongdai111.vn).
     app.setPolicy(samplePolicy({policy_version: 2, policy_hash: 'hash-v2'}));
     app.handlers.alarm({name: 'mmt-web-usage'});
     await app.settle();
 
-    // Background existing tab 2 is swept and redirected without leaking URL path/query; 111.vn stays untouched.
+    // Background existing tab 2 is swept and redirected without leaking URL path/query; tongdai111.vn stays untouched.
     assert.deepEqual(app.tabUpdates, [
         {id: 2, url: 'chrome-extension://fixture/blocked.html?kind=blocked&host=example.com&v=2'},
     ]);
@@ -291,7 +296,7 @@ test('v1 blocks BFCache back/forward, existing open tabs, and live policy update
     // 2. Back/Forward BFCache restore on frameId 0 is immediately intercepted; subframe is ignored.
     app.tabUpdates.length = 0;
     app.handlers.navCommitted({tabId: 1, frameId: 2, url: 'https://example.com/embed', transitionType: 'auto_subframe'});
-    app.handlers.navCommitted({tabId: 3, frameId: 0, url: 'https://111.vn/emergency', transitionType: 'back_forward'});
+    app.handlers.navCommitted({tabId: 3, frameId: 0, url: 'https://tongdai111.vn/emergency', transitionType: 'back_forward'});
     app.handlers.navCommitted({tabId: 1, frameId: 0, url: 'https://example.com/from-bfcache', transitionType: 'back_forward'});
     await app.settle();
     assert.deepEqual(app.tabUpdates, [

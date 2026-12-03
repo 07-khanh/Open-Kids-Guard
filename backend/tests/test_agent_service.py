@@ -639,7 +639,7 @@ def test_runtime_fail_open_suspends_app_time_and_dns_but_keeps_nt6(cache):
     worker.step(monotonic=1, wall_time=NOW + timedelta(seconds=1))
     assert not calls and len(notices) == 1
     domain_filter = DomainFilter(engine.policy, school_portals=['school.example'], used_seconds=lambda *args: 0)
-    assert domain_filter.decision('111.vn').exempt and domain_filter.decision('school.example').exempt
+    assert domain_filter.decision('tongdai111.vn').exempt and domain_filter.decision('school.example').exempt
     async def exercise():
         async def forward(query):
             response = dns.message.make_response(query)
@@ -650,7 +650,7 @@ def test_runtime_fail_open_suspends_app_time_and_dns_but_keeps_nt6(cache):
         proxy = DNSProxy(domain_filter, upstream=forward, activity_sink=sink, tray=bridge,
             trusted_now=engine.clock.now, fault_sink=sink, port=0,
             restrictions_active=lambda: not engine.clock.expired(engine.policy))
-        result = await proxy.resolve(dns.message.make_query('111.vn', 'A'))
+        result = await proxy.resolve(dns.message.make_query('tongdai111.vn', 'A'))
         assert result.answer and result.rcode() == 0
     asyncio.run(exercise())
 

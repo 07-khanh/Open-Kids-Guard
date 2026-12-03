@@ -57,7 +57,7 @@
 
     const { tracking } = await chrome.storage.session.get("tracking");
     status.textContent = `Thiết bị ${info.device_id || "—"} · Chính sách v${info.policy_version ?? "?"} · Hết hạn ${info.expires_at || "—"}.`;
-    detail.textContent = "Chặn trang đã lưu đệm (disk/memory cache, Back/Forward, tab đang mở) đang hoạt động đồng bộ với bộ lọc DNS độc lập của OGK-Agent. Các điểm đến khẩn cấp (111.vn, cổng trường học) luôn được giữ mở.";
+    detail.textContent = "Chặn trang đã lưu đệm (disk/memory cache, Back/Forward, tab đang mở) đang hoạt động đồng bộ với bộ lọc DNS độc lập của OGK-Agent. Các điểm đến khẩn cấp (tongdai111.vn, cổng trường học) luôn được giữ mở.";
 
     if (tracking?.protocol !== "v1") return;
     try {

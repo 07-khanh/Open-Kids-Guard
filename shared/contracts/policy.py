@@ -65,7 +65,7 @@ class CategoryRule(Contract):
 class NT6Allowlist(Contract):
     # No disable flag; omission or replacement of permanent entries is invalid.
     school_portals: Annotated[tuple[Domain, ...], Field(min_length=1)]
-    hotline_domain: Literal["111.vn"] = "111.vn"
+    hotline_domain: Literal["tongdai111.vn"] = "tongdai111.vn"
     os_emergency: Literal[True] = True
 
 

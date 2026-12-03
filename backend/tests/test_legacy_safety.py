@@ -35,7 +35,7 @@ def test_no_universal_password_in_any_agent_python_module():
 
 
 @pytest.mark.parametrize("target", [
-    "111.vn", "help.111.vn", "https://WWW.111.VN./help",
+    "tongdai111.vn", "help.tongdai111.vn", "https://WWW.TONGDAI111.VN./help",
     "schoolportal.edu.vn", "login.schoolportal.edu.vn",
 ])
 def test_nt6_precedes_policy_and_direct_hosts_blocking(target, tmp_path, monkeypatch):
@@ -48,7 +48,8 @@ def test_nt6_precedes_policy_and_direct_hosts_blocking(target, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("target", [
-    "111.vn.evil.example", "not111.vn", "schoolportal.edu.vn.evil.example",
+    "111.vn", "vietsi.net", "tongdai111.vn.evil.example", "nottongdai111.vn",
+    "schoolportal.edu.vn.evil.example",
     "notschoolportal.edu.vn", "emergency-game.example",
     "wikipedia.org.evil.example", "khanacademy.org", "duolingo.com",
 ])
@@ -73,7 +74,7 @@ def test_provisioned_school_and_rescue_domains_have_label_boundary_priority(tmp_
     assert not blocker.enforce_block_policy("rescue.example.evil.example", "block", "Parent", **provisioned)
 
 
-@pytest.mark.parametrize("target", ["bad.example\n127.0.0.1 111.vn", "bad.example # MMT_BLOCK", "https://111.vn@evil.example", "https://[invalid"])
+@pytest.mark.parametrize("target", ["bad.example\n127.0.0.1 tongdai111.vn", "bad.example # MMT_BLOCK", "https://tongdai111.vn@evil.example", "https://[invalid"])
 def test_invalid_hosts_targets_cannot_inject_entries(target, tmp_path, monkeypatch):
     hosts = tmp_path / "hosts"
     hosts.write_text("")

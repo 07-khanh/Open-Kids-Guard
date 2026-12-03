@@ -66,8 +66,11 @@ are also available for controlled test lifecycles.
 
 ## Decisions and wire behavior
 
-1. Safety: `111.vn` and its subdomains, installation-provisioned school and
-   emergency destinations, then the effective policy's school destinations.
+1. Safety: `tongdai111.vn` and its subdomains (plus `moet.gov.vn` and
+   `bocongan.gov.vn`), installation-provisioned school and emergency
+   destinations, then the effective policy's school destinations. (*Factual
+   correction:* Hotline 111's website is `tongdai111.vn`; `111.vn` and its
+   observed redirect destination `vietsi.net` are deliberately **not** exempted.)
    Ordinary policy updates cannot remove installed exemptions. Safe queries
    bypass domain/category limits, DoH blocks and SafeSearch rewriting, including
    restrictions on aliases returned for that safe query. OS emergency access
@@ -153,8 +156,8 @@ as recorded in the existing contract.
 
 ## Safe datasets and evidence
 
-[categories.csv](./dns_data/categories.csv) contains 422 entries: 239 neutral
-reserved `.example` scenarios and 183 real service/publisher domains, covering
+[categories.csv](./dns_data/categories.csv) contains 421 entries: 239 neutral
+reserved `.example` scenarios and 182 real service/publisher domains, covering
 all six categories. See the [directory notes](./dns_data/README.md) for curation,
 category aliases and review limits. No real age-inappropriate domains are added,
 visited or resolved; that category is strictly `.example` and loader-enforced.
@@ -205,8 +208,8 @@ alternate IPv6 resolver bypass. These tests cannot be established on macOS.
 ## Integrated v1 directory and counters (2026-11-30)
 
 The current [classification directory](./dns_data/README.md) supplements the
-original synthetic fixtures with 183 real learning/children's publisher,
-social/game and safety destinations (422 entries total). All age-inappropriate
+original synthetic fixtures with 182 real learning/children's publisher,
+social/game and safety destinations (421 entries total). All age-inappropriate
 entries remain `.example`. Fixture regeneration preserves the curated rows.
 
 The [service composition](./service_runtime.py) now supplies persisted

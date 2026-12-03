@@ -181,9 +181,11 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server,
     client, sessions, ids = server
     parent = login(client)
     tokens, _ = enroll(client, ids, parent)
-    # Publish a policy with conflicting NT6 block, parent block, subdomain allow, and entertainment budget.
+    # Publish a policy with conflicting NT6 block, non-exempt 111.vn/vietsi.net blocks, parent block, subdomain allow, and entertainment budget.
     rules = [
+        {'domain': 'tongdai111.vn', 'category': 'unclassified', 'action': 'block'},
         {'domain': '111.vn', 'category': 'unclassified', 'action': 'block'},
+        {'domain': 'vietsi.net', 'category': 'unclassified', 'action': 'block'},
         {'domain': 'example.com', 'category': 'unclassified', 'action': 'block'},
         {'domain': 'ok.example.com', 'category': 'education', 'action': 'allow'},
         {'domain': 'video.example.org', 'category': 'entertainment', 'action': 'allow', 'daily_limit_seconds': 600},
@@ -211,7 +213,9 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server,
     assert snapshot['expires_at'].endswith('Z')
     assert resp.headers['x-mmt-policy-version'] == '1'
     assert resp.headers['x-mmt-policy-hash'] == snapshot['policy_hash']
-    assert '111.vn' in snapshot['exempt_domains']
+    assert 'tongdai111.vn' in snapshot['exempt_domains']
+    assert '111.vn' not in snapshot['exempt_domains']
+    assert 'vietsi.net' not in snapshot['exempt_domains']
     assert 'school.example' in snapshot['exempt_domains']
 
     # Pulse returns 204 + policy headers and relays navigation_enforcing to agent/browser-domain headers.
@@ -259,7 +263,7 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server,
 
     py_filter = DomainFilter(policy, school_portals=policy.nt6_allowlist.school_portals, used_seconds=used_seconds)
     corpus = [
-        '111.vn', 'sub.111.vn', 'tongdai111.vn', 'school.example', 'portal.school.example',
+        'tongdai111.vn', 'sub.tongdai111.vn', '111.vn', 'vietsi.net', 'school.example', 'portal.school.example',
         'example.com', 'www.example.com', 'sub.example.com', 'ok.example.com', 'deep.ok.example.com',
         'notexample.com', 'dns.google', 'sub.dns.google', 'video.example.org', 'sub.video.example.org',
         'roblox.com', 'www.roblox.com', 'khanacademy.org', 'fresh-unknown.example',
@@ -290,6 +294,10 @@ def test_extension_policy_scope_headers_budget_and_cross_language_parity(server,
     for host in corpus:
         py = py_filter.decision(host)
         assert js_results[host] == {'blocked': py.blocked, 'exempt': py.exempt}, (host, py, js_results[host])
+    assert js_results['tongdai111.vn'] == {'blocked': False, 'exempt': True}
+    assert js_results['sub.tongdai111.vn'] == {'blocked': False, 'exempt': True}
+    assert js_results['111.vn'] == {'blocked': True, 'exempt': False}
+    assert js_results['vietsi.net'] == {'blocked': True, 'exempt': False}
 
 
 def test_enroll_endpoint_enforces_ip_rate_limit(server):

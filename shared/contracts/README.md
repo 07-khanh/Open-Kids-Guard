@@ -89,14 +89,19 @@ weekend quota. Repeated DST times use the same local slot; skipped slots never
 occur. Timezone changes are prospective and cannot create an extra reset.
 
 Permanent exemptions precede all web/app restrictions: explicitly provisioned
-school portals, `111.vn` and subdomains, and OS emergency functionality. They have
-no disable flag. Native Windows lock preserves OS emergency functions, but prevents
-ordinary same-device browser access to `111.vn` or school websites while locked.
-Safety-domain exemptions remain enforced whenever browsing is available. A separate
-unrestricted emergency device is an operational fallback, not proof of compliance
-if SPEC NT6 is interpreted as requiring same-device website access during lock; mark
-that conflict honestly rather than building a custom lock screen or claiming
-unverified emergency browsing capability.
+school portals, `tongdai111.vn` and subdomains, and OS emergency functionality.
+They have no disable flag. (*Factual note:* `SPEC.md` NT6 names Vietnam's
+National Child Protection Hotline `111`, whose website is `tongdai111.vn`.
+Earlier draft contract/doc text mistakenly listed `111.vn`; `111.vn` and its
+observed redirect destination `vietsi.net` are **not** exempted, and `SPEC.md`
+itself is preserved unchanged.) Native Windows lock preserves OS emergency
+functions, but prevents ordinary same-device browser access to `tongdai111.vn`
+or school websites while locked. Safety-domain exemptions remain enforced
+whenever browsing is available. A separate unrestricted emergency device is an
+operational fallback, not proof of compliance if SPEC NT6 is interpreted as
+requiring same-device website access during lock; mark that conflict honestly
+rather than building a custom lock screen or claiming unverified emergency
+browsing capability.
 
 Rule ordering: emergency exemptions; manual lock/schedule/overall quota; then
 device-specific over child-specific over category defaults, with the most-specific

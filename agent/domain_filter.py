@@ -87,7 +87,7 @@ class DomainDecision:
 
 # Explicit installation safety destinations, extended by parent-controlled
 # school/emergency provisioning, never by the child's ordinary allow rules.
-PERMANENT_SAFE = frozenset({"111.vn", "tongdai111.vn", "moet.gov.vn", "bocongan.gov.vn"})
+PERMANENT_SAFE = frozenset({"tongdai111.vn", "moet.gov.vn", "bocongan.gov.vn"})
 
 
 class DomainFilter:

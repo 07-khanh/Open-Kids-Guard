@@ -47,6 +47,7 @@ export class PolicyEditor {
         p.daily_quotas = {weekday_seconds: Math.round(this.form.elements.weekday.value * 60), weekend_seconds: Math.round(this.form.elements.weekend.value * 60)};
         p.weekly_schedule = this.slots.map(input => input.checked ? '1' : '0').join('');
         p.nt6_allowlist.school_portals = this.form.elements.schools.value.split(/\s+/).filter(Boolean);
+        p.nt6_allowlist.hotline_domain = 'tongdai111.vn';
         p.app_rules = this.groups.app().map(rule => ({...rule, sha256: rule.sha256.toLowerCase()}));
         p.domain_rules = this.groups.domain(); p.category_rules = this.groups.category();
         return p;
