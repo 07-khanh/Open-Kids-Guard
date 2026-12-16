@@ -163,7 +163,11 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
             process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
                 working_directory=companion_working_directory(), python_executable=interpreter)
             mark('init_windows_adapters')
-            check = lambda: active_session() == (session_id, sid)
+            def check():
+                try:
+                    return active_session() == (session_id, sid)
+                except RuntimeError:
+                    return False
             processes = WindowsProcesses(session_id)
             settings = SettingsTransaction(WindowsDNSDriver(config['interface_indexes']), SQLiteJournal(cache))
         mark('init_companion_bridge')

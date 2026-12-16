@@ -267,3 +267,59 @@ def test_bundle_check_and_windows_acceptance_harness_invariants():
     # Keep all packaging/*.ps1 scripts pure ASCII so Windows PowerShell 5.1 never misparses UTF-8 without BOM.
     for ps_path in sorted((ROOT / 'packaging').glob('*.ps1')):
         ps_path.read_text(encoding='utf-8').encode('ascii')
+
+
+def test_windows_prelogin_error_1008_and_no_console_window_flags(monkeypatch):
+    import subprocess as sp
+    import sys
+    import types
+    from agent import dns_settings, service_platform
+
+    # 1. WTSQueryUserToken winerror=1008 (pre-login no user token) maps to RuntimeError so service waits cleanly.
+    class FakePyWinError(Exception):
+        def __init__(self, winerror, fn, msg):
+            super().__init__(winerror, fn, msg)
+            self.winerror = winerror
+
+    fake_pywintypes = types.SimpleNamespace(error=FakePyWinError)
+    fake_win32ts = types.SimpleNamespace(
+        WTSGetActiveConsoleSessionId=lambda: 1,
+        WTSQueryUserToken=lambda sid: (_ for _ in ()).throw(FakePyWinError(1008, 'WTSQueryUserToken', 'no token')),
+    )
+    for name, mod in (
+        ('pywintypes', fake_pywintypes),
+        ('win32api', types.SimpleNamespace()),
+        ('win32con', types.SimpleNamespace(CREATE_UNICODE_ENVIRONMENT=0x400, CREATE_NO_WINDOW=0x08000000)),
+        ('win32security', types.SimpleNamespace()),
+        ('win32ts', fake_win32ts),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+    with pytest.raises(RuntimeError, match='no interactive session'):
+        service_platform.active_session()
+
+    # 2. launch_companion passes CREATE_NO_WINDOW so frozen console=True binary does not spawn a stray CMD window.
+    captured_flags = []
+    fake_thread = types.SimpleNamespace(Close=lambda: None)
+    fake_token = types.SimpleNamespace(Close=lambda: None)
+    monkeypatch.setitem(sys.modules, 'win32ts', types.SimpleNamespace(WTSQueryUserToken=lambda sid: fake_token))
+    monkeypatch.setitem(sys.modules, 'win32profile', types.SimpleNamespace(CreateEnvironmentBlock=lambda tok, inherit: {}))
+    monkeypatch.setitem(sys.modules, 'win32process', types.SimpleNamespace(
+        STARTUPINFO=lambda: types.SimpleNamespace(lpDesktop=None),
+        CreateProcessAsUser=lambda tok, app, cmd, pa, ta, inh, flags, env, cwd, si: (
+            captured_flags.append(flags) or ('proc', fake_thread, 1, 2)
+        ),
+    ))
+    assert service_platform.launch_companion(1, Path('handoff.json'), working_directory=Path('.')) == 'proc'
+    assert captured_flags == [0x400 | 0x08000000]
+
+    # 3. WindowsDNSDriver passes CREATE_NO_WINDOW when calling subprocess.run on Windows.
+    recorded = []
+    monkeypatch.setattr(dns_settings.os, 'name', 'nt')
+    monkeypatch.setattr(sp, 'CREATE_NO_WINDOW', 0x08000000, raising=False)
+    def fake_subproc_run(args, **kwargs):
+        recorded.append(kwargs)
+        return types.SimpleNamespace(stdout='ok')
+    monkeypatch.setattr(sp, 'run', fake_subproc_run)
+    driver = dns_settings.WindowsDNSDriver([12], run=sp.run)
+    assert driver.command(['ipconfig.exe', '/flushdns']) == 'ok'
+    assert recorded[0].get('creationflags') == 0x08000000

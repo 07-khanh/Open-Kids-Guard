@@ -38,6 +38,7 @@ def data_directory():
 
 
 def active_session():
+    import pywintypes
     import win32api
     import win32con
     import win32security
@@ -45,7 +46,12 @@ def active_session():
     session_id = win32ts.WTSGetActiveConsoleSessionId()
     if session_id == 0xFFFFFFFF:
         raise RuntimeError('no interactive session; enforcement disabled')
-    token = win32ts.WTSQueryUserToken(session_id)
+    try:
+        token = win32ts.WTSQueryUserToken(session_id)
+    except pywintypes.error as exc:
+        if getattr(exc, 'winerror', None) in (1008, 2):
+            raise RuntimeError('no interactive session; enforcement disabled') from exc
+        raise
     try:
         sid = win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token, win32security.TokenUser)[0])
         return session_id, sid
@@ -105,8 +111,11 @@ def launch_companion(session_id, handoff, *, working_directory, python_executabl
         arguments = ([sys.executable, '--companion'] if getattr(sys, 'frozen', False) else
                      [python_executable or sys.executable, '-m', 'agent.child_tray'])
         command = subprocess.list2cmdline([*arguments, '--handoff', str(handoff)])
+        # Suppress the extra console window for frozen console=True binaries while
+        # keeping the mandatory Win32 notification-area icon and Tk dialogs visible.
+        creation_flags = win32con.CREATE_UNICODE_ENVIRONMENT | getattr(win32con, 'CREATE_NO_WINDOW', 0x08000000)
         process, thread, _, _ = win32process.CreateProcessAsUser(token, None, command, None, None, False,
-            win32con.CREATE_UNICODE_ENVIRONMENT, environment, str(working_directory), startup)
+            creation_flags, environment, str(working_directory), startup)
         thread.Close()
         return process
     finally:

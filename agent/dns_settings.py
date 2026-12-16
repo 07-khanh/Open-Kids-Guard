@@ -69,8 +69,12 @@ class WindowsDNSDriver:
         self.indexes, self.run = tuple(interface_indexes), run
 
     def command(self, args):
+        kwargs = {'check': True, 'capture_output': True, 'text': True, 'timeout': 15}
+        no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        if self.run is subprocess.run and no_window:
+            kwargs['creationflags'] = no_window
         try:
-            return self.run(args, check=True, capture_output=True, text=True, timeout=15).stdout
+            return self.run(args, **kwargs).stdout
         except subprocess.CalledProcessError as exc:
             raise SubprocessCommandError(
                 exc.returncode, exc.cmd, output=exc.output, stderr=exc.stderr
