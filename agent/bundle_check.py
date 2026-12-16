@@ -38,6 +38,7 @@ CORE_MODULES = (
     'agent.service_runtime',
     'agent.child_tray',
     'agent.notice_manager',
+    'agent.setup_wizard',
     'agent.enroll',
     'agent.trust',
     'agent.local_recovery',
@@ -267,7 +268,7 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
         else:
             ipv6_listening = None
             udp_connreset_disabled = None
-        from agent.sync_engine import SyncEngine
+        from agent.sync_engine import COMMAND_TIME_SKEW_TOLERANCE, SyncEngine
         from agent.secure_transport import SecureTransport
         import inspect
         dns_params = inspect.signature(DNSProxy.__init__).parameters
@@ -278,6 +279,11 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
             and hasattr(SyncEngine, 'request_with_headers')
             and hasattr(SecureTransport, 'request_with_headers')
         )
+        dns_in_place_reload = (
+            'diagnostic_log' in dns_params
+            and hasattr(DNSProxy, 'replace_filter')
+        )
+        command_skew_guard = COMMAND_TIME_SKEW_TOLERANCE.total_seconds() == 5.0
         return {
             'httpcore_async_library': httpcore_lib,
             'anyio_backend': anyio_backend,
@@ -287,6 +293,8 @@ def _check_async_dns_and_ipc(*, bind_ephemeral: bool = True) -> dict:
             'dns_ipv6_listening': ipv6_listening,
             'dns_udp_connreset_disabled': udp_connreset_disabled,
             'extension_notice_dedup': extension_notice_dedup,
+            'dns_in_place_reload': dns_in_place_reload,
+            'command_skew_guard': command_skew_guard,
         }
 
     return asyncio.run(exercise())

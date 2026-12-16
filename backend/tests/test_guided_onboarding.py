@@ -236,3 +236,31 @@ def test_bundle_entry_spec_and_guided_installer_script_invariants():
     # Never silently force-kill svchost / EventLog.
     assert 'Stop-Process' not in installer
     assert 'taskkill' not in installer
+
+
+def test_bundle_check_and_windows_acceptance_harness_invariants():
+    from agent import bundle_check
+
+    report = bundle_check.run_checks(check_tk=False, bind_ephemeral=False)
+    assert 'agent.setup_wizard' in bundle_check.CORE_MODULES
+    assert report['async_dns_ipc']['dns_in_place_reload'] is True
+    assert report['async_dns_ipc']['command_skew_guard'] is True
+    assert report['async_dns_ipc']['extension_notice_dedup'] is True
+
+    harness = (ROOT / 'packaging' / 'run-windows-acceptance.ps1').read_text(encoding='utf-8')
+    for required in (
+        'AMD64',
+        'ParseFile',
+        'dns_udp_connreset_disabled',
+        'ProtectedData]::Unprotect',
+        'blocked_50',
+        'forcesafesearch',
+        'strict',
+        'tongdai111.vn',
+        'backend.scripts.retention',
+        'summary.md',
+    ):
+        assert required in harness, f'Missing invariant in run-windows-acceptance.ps1: {required}'
+    # Harness must never reset a live DB or force-kill OS services.
+    assert '--confirm-reset' not in harness
+    assert 'Stop-Process' not in harness

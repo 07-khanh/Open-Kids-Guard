@@ -15,6 +15,18 @@ one synthetic child, a separate sibling profile, and a non-administrator child
 account on each device. Keep a consenting administrator and emergency phone or
 separate unrestricted emergency device available. No public relay or telemetry.
 
+> **Automated Windows evidence collector:** After building/installing on Windows
+> 10/11 x64, run the non-destructive harness
+> [packaging/run-windows-acceptance.ps1](../packaging/run-windows-acceptance.ps1)
+> (`powershell -ExecutionPolicy Bypass -File packaging/run-windows-acceptance.ps1 -Stage All`,
+> or per-stage `Preflight`, `Service`, `DNS`, `Retention`, `Tests`) to capture
+> OS/browser/SHA-256 inventory, PowerShell AST checks, `self-check`
+> (`dns_udp_connreset_disabled`, `dns_in_place_reload`, `command_skew_guard`),
+> SCM/ACL/`LocalSystem` DPAPI isolation, live 3-corpus DNS + SafeSearch + NT6
+> checks with diagnostics diff, isolated disposable-DB 90-day retention, and
+> native Windows pytest/Node logs into `%TEMP%\ogk-acceptance-evidence-<timestamp>\summary.md`.
+> This harness never resets or alters any live database.
+
 ## Build and installation (decision 5; milestones 6/7/14)
 
 1. On a clean Windows x64 host install CPython 3.13 (including Tk), create
