@@ -378,3 +378,52 @@ test('child dashboard extension connect probes bridge liveness, reconnects re-in
     assert.equal(e4.statuses.at(-1).state, 'error');
     assert.match(e4.statuses.at(-1).text, /rejected/i);
 });
+test('guided onboarding checklist, command error formatting, and schedule presets work cleanly', async () => {
+    const elements = dom();
+    const {computeOnboardingSteps, renderOnboardingGuide, formatCommandState} = await moduleAt('parent-app/onboarding-guide.js');
+    const {PolicyEditor, schedulePresetBit} = await moduleAt('parent-app/policy-editor.js');
+
+    assert.equal(formatCommandState({status: 'applied', error_code: null}), 'applied');
+    assert.equal(formatCommandState({status: 'failed', error_code: 'untrusted_command_time'}), 'failed (untrusted_command_time)');
+
+    const holder = new Element('section');
+    const step1 = renderOnboardingGuide(holder, {childrenCount: 0, devices: [], selectedDevice: null, policyPublished: false});
+    assert.equal(step1.complete, false);
+    assert.equal(step1.nextIndex, 0);
+    assert.match(holder.textContent, /Guided household setup/);
+
+    const step3 = computeOnboardingSteps({childrenCount: 1, devices: [{id: 'd1', last_seen: null}], selectedDevice: {id: 'd1', last_seen: null}, policyPublished: false});
+    assert.equal(step3.nextIndex, 2);
+
+    const complete = renderOnboardingGuide(holder, {childrenCount: 1, devices: [{id: 'd1', last_seen: 1700000100}], selectedDevice: {id: 'd1', last_seen: 1700000100}, policyPublished: true});
+    assert.equal(complete.complete, true);
+    assert.match(holder.textContent, /Household setup complete/);
+
+    // Verify schedule presets (Mon 07:00 = index 14 allowed; Mon 06:30 = index 13 blocked; Sat 07:30 = 5*48+15 blocked in school preset).
+    assert.equal(schedulePresetBit('school', 13), false);
+    assert.equal(schedulePresetBit('school', 14), true);
+    assert.equal(schedulePresetBit('school', 5 * 48 + 15), false);
+    assert.equal(schedulePresetBit('school', 5 * 48 + 16), true);
+
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'old', parent_id: 'parent', child_id: 'child', device_id: 'device', policy_version: 1,
+            key_id: 'sign-v1', timezone: 'Asia/Ho_Chi_Minh', daily_quotas: {weekday_seconds: 1800, weekend_seconds: 3600},
+            weekly_schedule: '0'.repeat(336), app_rules: [], domain_rules: [],
+            category_rules: categories.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn']}, safesearch: [],
+        },
+    });
+    assert.equal(editor.dirty, false);
+    editor.applySchedulePreset('daytime');
+    assert.equal(editor.dirty, true);
+    assert.equal(elements.get('#policy-dirty').hidden, false);
+    assert.equal(editor.slots[13].checked, false);
+    assert.equal(editor.slots[14].checked, true);
+    assert.equal(editor.slots[41].checked, true);
+    assert.equal(editor.slots[42].checked, false);
+});

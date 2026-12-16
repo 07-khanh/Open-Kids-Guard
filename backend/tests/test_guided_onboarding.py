@@ -1,0 +1,238 @@
+"""Automated verification for Phase 2 guided setup, trust verification, and safe installer invariants."""
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from agent import setup_wizard
+from backend.scripts import setup_server
+from shared.contracts.policy import Policy, sign_policy
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_setup_server_provisions_distinct_keys_public_only_trust_and_preserves_existing_db(tmp_path):
+    state_dir = tmp_path / 'ogk-server'
+    pw = 'HouseholdSecret#2026'
+    info1 = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.1.50'],
+        port=8008,
+        password_provider=lambda: pw,
+    )
+    assert info1['created_new'] is True
+    assert info1['lan_ip'] == '192.168.1.50'
+    assert len(info1['certificate_sha256']) == 64
+    assert info1['certificate_fingerprint'].count(':') == 31
+    assert info1['signing_key_ids'] == ['sign-v1']
+
+    secrets_path = state_dir / 'secrets.json'
+    secrets_cfg = json.loads(secrets_path.read_text(encoding='utf-8'))
+    assert secrets_cfg['MMT_DATA_KEY'] != secrets_cfg['MMT_SIGNING_KEY']
+    if os.name != 'nt':
+        assert (secrets_path.stat().st_mode & 0o777) == 0o600
+
+    # public-trust/ must contain ONLY public material, never private keys or passwords.
+    public_dir = Path(info1['public_trust_dir'])
+    public_files = sorted(p.name for p in public_dir.iterdir())
+    assert public_files == ['VERIFICATION.txt', 'cert.pem', 'trust.json']
+    combined_public = '\n'.join(p.read_text(encoding='utf-8') for p in public_dir.iterdir())
+    assert secrets_cfg['MMT_DATA_KEY'] not in combined_public
+    assert secrets_cfg['MMT_SIGNING_KEY'] not in combined_public
+    assert pw not in combined_public
+    assert 'PRIVATE KEY' not in combined_public
+    assert info1['certificate_fingerprint'] in (public_dir / 'VERIFICATION.txt').read_text(encoding='utf-8')
+
+    # Second run reuses existing keys, cert, and database without ever prompting/resetting.
+    def fail_if_prompted():
+        raise AssertionError('Should not re-seed or prompt on existing installation')
+
+    info2 = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.1.50'],
+        port=8008,
+        password_provider=fail_if_prompted,
+    )
+    assert info2['created_new'] is False
+    assert info2['certificate_sha256'] == info1['certificate_sha256']
+    assert json.loads(secrets_path.read_text(encoding='utf-8')) == secrets_cfg
+
+    # Refuses to generate new keys if an existing database has lost secrets.json.
+    secrets_path.unlink()
+    with pytest.raises(FileExistsError, match='refusing to generate replacement keys'):
+        setup_server.ensure_household_server(state_dir=state_dir, password_provider=fail_if_prompted)
+
+
+def test_setup_wizard_verifies_cert_pin_match_and_blocks_enrollment_without_explicit_confirmation(tmp_path):
+    state_dir = tmp_path / 'server'
+    info = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.50.10'],
+        port=8008,
+        password_provider=lambda: 'StrongParentPass2026',
+    )
+    public_dir = Path(info['public_trust_dir'])
+    ca_path, trust_path = setup_wizard.resolve_trust_folder(public_dir)
+    summary = setup_wizard.inspect_trust_material(ca_path, trust_path)
+    assert summary.certificate_sha256 == info['certificate_sha256']
+    assert summary.certificate_fingerprint == info['certificate_fingerprint']
+    assert setup_wizard.suggested_server_url(summary) == 'https://192.168.50.10:8008/api/v1'
+
+    # Tampered trust.json with wrong SPKI pin is rejected before enrollment.
+    bad_trust = tmp_path / 'bad-trust.json'
+    raw = json.loads(trust_path.read_text(encoding='utf-8'))
+    raw['tls_pins'] = ['sha256/' + 'A' * 43 + '=']
+    bad_trust.write_text(json.dumps(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match='does not match any tls_pins'):
+        setup_wizard.inspect_trust_material(ca_path, bad_trust)
+
+    # Enrollment fails closed without explicit admin consent or out-of-band fingerprint confirmation.
+    transport_called = []
+
+    def fail_transport(*args, **kwargs):
+        transport_called.append(True)
+        raise AssertionError('Transport must not be contacted before parent confirmation')
+
+    agent_dir = tmp_path / 'agent-data'
+    with pytest.raises(PermissionError, match='Administrator consent'):
+        setup_wizard.run_guided_enrollment(
+            server_url='https://192.168.50.10:8008/api/v1',
+            ca_file=ca_path,
+            trust_bundle=trust_path,
+            code='ABCD1234',
+            dns_upstream='192.168.50.1',
+            interface_indexes=[12],
+            data_dir=agent_dir,
+            consent_confirmed=False,
+            fingerprint_confirmed=True,
+            transport_factory=fail_transport,
+        )
+    with pytest.raises(PermissionError, match='verify the server certificate'):
+        setup_wizard.run_guided_enrollment(
+            server_url='https://192.168.50.10:8008/api/v1',
+            ca_file=ca_path,
+            trust_bundle=trust_path,
+            code='ABCD1234',
+            dns_upstream='192.168.50.1',
+            interface_indexes=[12],
+            data_dir=agent_dir,
+            consent_confirmed=True,
+            fingerprint_confirmed=False,
+            transport_factory=fail_transport,
+        )
+    assert transport_called == []
+
+    # With explicit consent + fingerprint confirmation, enrollment stages service.json & bootstrap.json
+    # without creating LocalSystem DPAPI cache.key or agent.sqlite3.
+    import base64
+    secrets_cfg = json.loads((state_dir / 'secrets.json').read_text(encoding='utf-8'))
+    signing_priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(secrets_cfg['MMT_SIGNING_KEY']))
+    parent_id, child_id, device_id = uuid4(), uuid4(), uuid4()
+    now = datetime.now(timezone.utc)
+    from agent.domain_filter import defaults_6_11
+    policy = Policy(
+        policy_id=uuid4(),
+        parent_id=parent_id,
+        child_id=child_id,
+        device_id=device_id,
+        policy_version=1,
+        key_id='sign-v1',
+        issued_at=now,
+        expires_at=now + timedelta(days=7),
+        timezone='Asia/Ho_Chi_Minh',
+        daily_quotas={'weekday_seconds': 5400, 'weekend_seconds': 7200},
+        weekly_schedule='1' * 336,
+        category_rules=defaults_6_11(),
+        nt6_allowlist={'school_portals': ['moet.gov.vn']},
+        safesearch=[
+            {'provider': 'google', 'query_domains': ['google.com', 'www.google.com'], 'cname': 'forcesafesearch.google.com'},
+            {'provider': 'bing', 'query_domains': ['bing.com', 'www.bing.com'], 'cname': 'strict.bing.com'},
+        ],
+    )
+    envelope = sign_policy(policy, signing_priv).model_dump(mode='json')
+
+    class FakeTransport:
+        async def request(self, method, path, token=None, json=None):
+            if (method, path) == ('POST', 'enroll'):
+                return {
+                    'device_id': str(device_id),
+                    'child_id': str(child_id),
+                    'access_token': 'a' * 40,
+                    'refresh_token': 'r' * 40,
+                }
+            if (method, path) == ('GET', 'policy'):
+                return envelope
+            if (method, path) == ('GET', 'agent/status'):
+                return {'device_id': str(device_id), 'child_id': str(child_id), 'server_time': now.isoformat()}
+            raise AssertionError(f'Unexpected {method} {path}')
+
+        async def close(self):
+            return None
+
+    result = setup_wizard.run_guided_enrollment(
+        server_url='https://192.168.50.10:8008/api/v1',
+        ca_file=ca_path,
+        trust_bundle=trust_path,
+        code='ABCD1234',
+        dns_upstream='192.168.50.1',
+        interface_indexes=[12],
+        data_dir=agent_dir,
+        consent_confirmed=True,
+        fingerprint_confirmed=True,
+        entered_prefix=summary.certificate_sha256[:12],
+        transport_factory=lambda *a, **kw: FakeTransport(),
+    )
+    assert result['device_id'] == str(device_id)
+    assert result['policy_version'] == 1
+    assert (agent_dir / 'service.json').is_file()
+    assert (agent_dir / 'bootstrap.json').is_file()
+    assert not (agent_dir / 'cache.key').exists()
+    assert not (agent_dir / 'agent.sqlite3').exists()
+
+
+def test_verify_and_cleanup_bootstrap_removes_bootstrap_only_after_localsystem_creates_cache(tmp_path):
+    boot = tmp_path / 'bootstrap.json'
+    boot.write_text('{}', encoding='utf-8')
+    # Before cache.key + agent.sqlite3 exist, bootstrap.json must remain intact.
+    assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.05, poll_interval=0.01) is False
+    assert boot.is_file()
+
+    (tmp_path / 'cache.key').write_bytes(b'dpapi-wrapped')
+    assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.05, poll_interval=0.01) is False
+    assert boot.is_file()
+
+    (tmp_path / 'agent.sqlite3').write_bytes(b'sqlite-db')
+    assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.2, poll_interval=0.01) is True
+    assert not boot.exists()
+
+
+def test_bundle_entry_spec_and_guided_installer_script_invariants():
+    entry_src = (ROOT / 'agent' / 'bundle_entry.py').read_text(encoding='utf-8')
+    assert "'setup'" in entry_src and 'agent.setup_wizard' in entry_src
+
+    spec_src = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
+    assert "'agent.setup_wizard'" in spec_src
+
+    installer = (ROOT / 'packaging' / 'install-windows.ps1').read_text(encoding='utf-8')
+    for required in (
+        'Test-IsAdministrator',
+        'Invoke-BundleSelfCheck',
+        'SERVICE_STOPPED',
+        "Get-Process -Name 'OGK-Agent'",
+        'FileShare]::None',
+        'servicemanager.pyd',
+        'UseVersionedRelease',
+        'PrepareRebootOnLock',
+        'Set-InstallDirectoryAcls',
+        'Set-SafeScmRecovery',
+        'failureflag $Name 0',
+        'ProgramData',
+    ):
+        assert required in installer, f'Missing invariant in install-windows.ps1: {required}'
+    # Never silently force-kill svchost / EventLog.
+    assert 'Stop-Process' not in installer
+    assert 'taskkill' not in installer

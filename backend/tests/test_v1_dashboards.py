@@ -280,7 +280,9 @@ def test_command_states_show_receipts_and_expiry_through_dashboard_api(server):
         document['issued_at'] = (core.stamp()-timedelta(minutes=10)).isoformat()
         document['expires_at'] = (core.stamp()-timedelta(minutes=5)).isoformat()
         row.document = json.dumps(document)
-    assert [row['status'] for row in client.get(path).json()] == ['applied','failed','expired']
+    rows = client.get(path).json()
+    assert [row['status'] for row in rows] == ['applied','failed','expired']
+    assert [row['error_code'] for row in rows] == [None, 'desktop_unavailable', None]
 
 
 @pytest.mark.parametrize('day,hours', [('2026-11-01',25),('2026-03-08',23)])

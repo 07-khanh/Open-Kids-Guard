@@ -2,8 +2,42 @@ import {node, table} from '/assets/v1-api.js';
 const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
 const actions = ['allow', 'ask', 'block'];
 function select(values, selected) { const input = node('select'); values.forEach(value => { const option = node('option', value, {value}); option.selected = value === selected; input.append(option); }); return input; }
+export function schedulePresetBit(preset, index) {
+    if (preset === 'all') return true;
+    if (preset === 'none') return false;
+    const day = Math.floor(index / 48); // 0=Mon .. 6=Sun
+    const halfHour = index % 48; // 0=00:00 .. 47=23:30
+    if (preset === 'daytime') return halfHour >= 14 && halfHour < 42; // 07:00 - 21:00
+    if (preset === 'school') {
+        return day < 5 ? (halfHour >= 14 && halfHour < 42) : (halfHour >= 16 && halfHour < 43);
+    }
+    throw Error(`Unknown schedule preset: ${preset}`);
+}
+
 export class PolicyEditor {
-    constructor(form) { this.form = form; this.groups = {}; }
+    constructor(form) {
+        this.form = form;
+        this.groups = {};
+        this.dirty = false;
+        if (form && typeof form.addEventListener === 'function') {
+            form.addEventListener('input', () => this.setDirty(true));
+            form.addEventListener('change', () => this.setDirty(true));
+        }
+    }
+    setDirty(flag) {
+        this.dirty = Boolean(flag);
+        const indicator = document.querySelector('#policy-dirty');
+        if (!indicator) return;
+        indicator.hidden = !this.dirty;
+        indicator.textContent = this.dirty
+            ? 'Bạn có thay đổi chính sách chưa lưu (tự động làm mới trạng thái thiết bị sẽ KHÔNG làm mất các chỉnh sửa này).'
+            : '';
+    }
+    applySchedulePreset(preset) {
+        if (!this.slots) return;
+        this.slots.forEach((input, index) => { input.checked = schedulePresetBit(preset, index); });
+        this.setDirty(true);
+    }
     rules(id, values, kind) {
         const holder = document.querySelector(id), rows = [];
         const columns = kind === 'app' ? ['process_name', 'sha256', 'action', 'daily_limit_seconds'] : kind === 'domain' ? ['domain', 'category', 'action', 'daily_limit_seconds'] : ['category', 'action', 'daily_limit_seconds'];
@@ -37,6 +71,7 @@ export class PolicyEditor {
         this.slots = [...p.weekly_schedule].map((bit, index) => { const input = node('input', undefined, {type: 'checkbox', 'aria-label': `${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][Math.floor(index/48)]} ${String(Math.floor(index%48/2)).padStart(2,'0')}:${index%2 ? '30' : '00'}`}); input.checked = bit === '1'; return input; });
         document.querySelector('#schedule').replaceChildren(table(['Day', ...Array.from({length:48}, (_,i) => `${Math.floor(i/2)}:${i%2?'30':'00'}`)], ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((day,i) => [day, ...this.slots.slice(i*48,(i+1)*48)])));
         this.rules('#app-rules', p.app_rules || [], 'app'); this.rules('#domain-rules', p.domain_rules || [], 'domain'); this.rules('#category-rules', p.category_rules, 'category');
+        this.setDirty(false);
     }
     value() {
         if (!this.current) throw Error('Select a device first.');

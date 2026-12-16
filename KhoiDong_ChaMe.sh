@@ -50,10 +50,13 @@ if ! "$VENV_PYTHON" -c "import fastapi, uvicorn, sqlalchemy, pydantic, websocket
     echo ""
 fi
 
+if [ -z "${MMT_TLS_CERT:-}" ] && [ -z "${MMT_TLS_KEY:-}" ]; then
+    echo "[*] Chưa đặt MMT_TLS_CERT/MMT_TLS_KEY thủ công — khởi chạy trình thiết lập và chạy HTTPS hướng dẫn..."
+    export PYTHONPATH="$BASE_DIR:${PYTHONPATH:-}"
+    exec "$VENV_PYTHON" -m backend.scripts.setup_server --port "$PORT" --launch
+fi
 if [ -z "${MMT_TLS_CERT:-}" ] || [ -z "${MMT_TLS_KEY:-}" ]; then
-    echo "[LỖI] Thiếu biến môi trường MMT_TLS_CERT và MMT_TLS_KEY (bắt buộc HTTPS/TLS 1.2+)."
-    echo "Xem docs/auth-and-trust.md để tạo chứng chỉ cục bộ bằng:"
-    echo "  .venv/bin/python -m backend.scripts.lab_tls --out lab-tls --host localhost --host 127.0.0.1 --host <LAN-IP> --include-signing-keys"
+    echo "[LỖI] Cần đặt đủ cả MMT_TLS_CERT và MMT_TLS_KEY (bắt buộc HTTPS/TLS 1.2+)."
     exit 1
 fi
 

@@ -51,16 +51,15 @@ if %errorlevel% neq 0 (
     echo.
 )
 
-:: 4b. Kiểm tra cấu hình TLS 1.2+ bắt buộc
+:: 4b. Chế độ khởi động hướng dẫn (tự động thiết lập khóa/DB/TLS ngoài repo nếu chưa đặt biến môi trường)
 if not defined MMT_TLS_CERT (
-    echo [LỖI] Thiếu biến môi trường MMT_TLS_CERT và MMT_TLS_KEY ^(bắt buộc HTTPS/TLS 1.2+^).
-    echo Xem docs\auth-and-trust.md để tạo chứng chỉ cục bộ bằng:
-    echo   .venv\Scripts\python.exe -m backend.scripts.lab_tls --out lab-tls --host localhost --host 127.0.0.1 --host ^<LAN-IP^> --include-signing-keys
-    pause
-    exit /b 1
+    echo [*] Chưa đặt MMT_TLS_CERT/MMT_TLS_KEY thủ công — khởi chạy trình thiết lập và chạy HTTPS hướng dẫn...
+    set "PYTHONPATH=%~dp0"
+    ".venv\Scripts\python.exe" -m backend.scripts.setup_server --port 8008 --launch
+    exit /b !errorlevel!
 )
 if not defined MMT_TLS_KEY (
-    echo [LỖI] Thiếu biến môi trường MMT_TLS_KEY ^(bắt buộc HTTPS/TLS 1.2+^).
+    echo [LỖI] Đã đặt MMT_TLS_CERT nhưng thiếu MMT_TLS_KEY ^(bắt buộc cặp chứng chỉ/khóa HTTPS/TLS 1.2+^).
     pause
     exit /b 1
 )

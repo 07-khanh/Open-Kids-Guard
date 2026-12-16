@@ -276,27 +276,39 @@ separate unrestricted emergency device available. No public relay or telemetry.
   Test failed install/start/upgrade and recover through source launcher/local
   administrator tools without weakening TLS, ACLs or visible operation.
 
-## User-friendly installation, onboarding and dashboard usability (**pending** pre-release deliverable)
+## User-friendly installation, onboarding and dashboard usability (code & automated tests complete; live Windows 10/11 x64 verification **pending**)
 
-Status: **pending** (recorded 2026-12-01; required before final Windows 10/11
-x64 release sign-off).
+Status: **code & automated tests complete (2026-12-16); live Windows 10/11 x64
+verification pending** (required before final Windows 10/11 x64 release sign-off).
+Implemented tooling: `backend/scripts/setup_server.py` (auto-invoked by
+`KhoiDong_ChaMe.bat`/`.sh`), `packaging/install-windows.ps1`, `OGK-Agent.exe setup`
+(`agent/setup_wizard.py`), `parent-app/onboarding-guide.js`, and responsive
+dashboard updates (`v1-reports.js`, `v1.css`, `policy-editor.js`).
 
-- [ ] Guided Windows installation and enrollment flow removes routine need for
-  Terminal/PowerShell commands, manual JSON editing, manual file copying, or
-  manual `icacls`/permission commands during normal household setup.
+- [ ] Guided Windows installation (`packaging/install-windows.ps1`) and enrollment
+  wizard (`OGK-Agent.exe setup`) plus guided server launcher (`KhoiDong_ChaMe.bat`)
+  remove routine need for manual Terminal/PowerShell commands, manual JSON editing,
+  manual file copying, or manual `icacls`/permission commands during normal
+  household setup.
 - [ ] Guided flow preserves explicit administrator consent/elevation,
-  parent-verified server trust (fingerprint/pin confirmation before credentials;
-  no silent TOFU or discovery-installed trust), `LocalSystem` DPAPI binding and
-  protected ACLs, and mandatory visible child operation.
-- [ ] Guided installer/updater stops `OGKAgentService`, waits for `Stopped`
-  and zero remaining `OGK-Agent` processes before modifying binaries, detects
-  external locks on `servicemanager.pyd` / `_internal\*` (such as Event Log
-  `EventMessageFile` readers), avoids partial overwrites (using versioned
-  install paths or Windows Restart Manager / reboot-scheduled swap), and
-  explicitly requests an administrator restart when an OS process holds a lock.
-- [ ] Parent and child dashboard usability checks pass (including live device
-  contact and command-state refresh without discarding unsaved policy edits,
-  guided pairing/initial policy setup, and clear status/error messages).
+  parent-verified server trust (out-of-band SHA-256 fingerprint/SPKI pin
+  confirmation before credentials; no silent TOFU or discovery-installed trust),
+  `LocalSystem` DPAPI binding (`cache.key` created by `SYSTEM` before
+  `bootstrap.json` cleanup) and protected ACLs, and mandatory visible child
+  operation.
+- [ ] Guided installer/updater (`packaging/install-windows.ps1`) stops
+  `OGKAgentService`, waits for `SERVICE_STOPPED` and zero remaining `OGK-Agent`
+  processes before modifying binaries, detects external locks on
+  `servicemanager.pyd` / `_internal\*` (such as Event Log `EventMessageFile`
+  readers), avoids partial overwrites (`-UseVersionedRelease` immutable release
+  swap or `-PrepareRebootOnLock` reboot-scheduled swap), explicitly requests an
+  administrator restart when an OS process holds a lock without killing Event Log,
+  and sets safe SCM recovery (`failureflag 0`).
+- [ ] Parent and child dashboard usability checks pass on desktop and mobile
+  browsers (live device contact and command-state/`error_code` refresh without
+  discarding unsaved policy edits, live 4-step guided onboarding checklist,
+  unsaved-edit indicator, schedule presets, child summary cards, and clear
+  status/error messages).
 
 ## Separate compatibility observations (Windows ARM64 in UTM — does not satisfy x64 acceptance)
 

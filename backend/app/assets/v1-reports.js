@@ -1,6 +1,50 @@
 import {node, table, pages} from './v1-api.js';
+
 const minutes = seconds => (seconds / 60).toFixed(1);
+const friendlyDuration = seconds => {
+    const total = Math.max(0, Math.round(seconds || 0));
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    return hrs > 0 ? `${hrs}g ${mins}p (${minutes(total)} min)` : `${minutes(total)} min`;
+};
 const when = value => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString() : 'Not recorded';
+
+function svgIcon(kind) {
+    if (typeof document.createElementNS !== 'function') return null;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '28');
+    svg.setAttribute('height', '28');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'summary-icon');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    if (kind === 'clock') {
+        path.setAttribute('d', 'M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z');
+    } else if (kind === 'shield') {
+        path.setAttribute('d', 'M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z');
+    } else {
+        path.setAttribute('d', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z');
+    }
+    svg.appendChild(path);
+    return svg;
+}
+
+function summaryCard(kind, title, value, detail) {
+    const card = node('article', undefined, {class: 'summary-card'});
+    const icon = svgIcon(kind);
+    if (icon) card.append(icon);
+    const body = node('div');
+    body.append(node('h3', title), node('p', value, {class: 'summary-value'}), node('p', detail, {class: 'muted'}));
+    card.append(body);
+    return card;
+}
+
 export async function loadTransparency(api, childId, container, days = 7) {
     // The same owned endpoints and renderer serve parent and child.
     const path = `children/${encodeURIComponent(childId)}`;
@@ -8,8 +52,23 @@ export async function loadTransparency(api, childId, container, days = 7) {
         api.call(`${path}/reports?days=${days}`), pages(api, `${path}/audit`), pages(api, `${path}/requests`)
     ]);
     container.replaceChildren();
-    container.append(node('h2', 'Today and this week'), node('p', `Household time: ${report.timezone}. ${report.blocked_attempts} blocked attempts in this period.`),
-        node('p', 'Overall time includes active use across devices. App and website time describes that use; it is not added to overall time. Missing uploads can make recent data incomplete.'));
+    const latestDay = report.daily && report.daily.length ? report.daily[report.daily.length - 1] : null;
+    const todaySeconds = latestDay ? latestDay.overall_seconds : 0;
+    const pendingCount = requests.filter(row => row.status === 'pending').length;
+
+    const cards = node('div', undefined, {class: 'summary-cards'});
+    cards.append(
+        summaryCard('clock', 'Hôm nay · Today', friendlyDuration(todaySeconds), latestDay ? `Ngày ${latestDay.day} (${report.timezone})` : `Múi giờ ${report.timezone}`),
+        summaryCard('shield', 'Lần bị chặn · Blocked attempts', String(report.blocked_attempts), 'Gửi yêu cầu nếu thấy trang bị chặn nhầm.'),
+        summaryCard('chat', 'Yêu cầu · Requests', `${requests.length} (${pendingCount} đang chờ)`, 'Phụ huynh và em xem chung lịch sử phản hồi.')
+    );
+
+    container.append(
+        node('h2', 'Today and this week — Hôm nay và tuần này'),
+        cards,
+        node('p', `Household time: ${report.timezone}. ${report.blocked_attempts} blocked attempts in this period.`),
+        node('p', 'Overall time includes active use across devices. App and website time describes that use; it is not added to overall time. Missing uploads can make recent data incomplete.')
+    );
     const charts = node('div', undefined, {class: 'charts'});
     for (const [key, label] of [['daily', 'Daily minutes'], ['weekly', 'Weekly minutes']]) {
         const section = node('section'); section.append(node('h3', label));

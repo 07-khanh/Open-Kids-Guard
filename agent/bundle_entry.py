@@ -7,6 +7,9 @@ def main():
         sys.argv.remove('--companion')
         from agent.child_tray import main as companion
         companion()
+    elif len(sys.argv) > 1 and sys.argv[1] in {'setup', '--setup'}:
+        from agent.setup_wizard import main as setup_wizard
+        raise SystemExit(setup_wizard(sys.argv[2:]))
     elif len(sys.argv) > 1 and sys.argv[1] in {'enroll', '--enroll'}:
         from agent.enroll import main as enroll
         raise SystemExit(enroll(sys.argv[2:]))

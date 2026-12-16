@@ -359,7 +359,16 @@ def command_states(device_id: UUID, account=Depends(auth.parent), db=Depends(aut
     from ..services import commands
     device = service.device_query(db, account, device_id)
     commands.pending(db, device)
-    return [{'command': json.loads(row.document), 'status': row.status} for row in db.query(
+    def _row_view(row):
+        error_code = None
+        if row.acknowledgement:
+            try:
+                error_code = json.loads(row.acknowledgement).get('error_code')
+            except ValueError:
+                error_code = None
+        return {'command': json.loads(row.document), 'status': row.status, 'error_code': error_code}
+
+    return [_row_view(row) for row in db.query(
         m.PendingCommand).filter_by(device_id=device.id).order_by(m.PendingCommand.sequence)]
 
 

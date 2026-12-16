@@ -44,9 +44,11 @@ node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs
 
 On macOS/Linux, substitute `python3.13` and `.venv/bin/python`. See [docs/windows-development.md](./docs/windows-development.md) for clean-install verification and pip-tools lock updates.
 
-### 2. Provision keys, clean database, and local HTTPS TLS
+### 2. Guided household server setup and HTTPS launch
 
-Generate distinct 32-byte base64 keys outside source control, seed a clean disposable lab database, generate local lab certificates + public `trust.json`, and launch the mandatory HTTPS server:
+For routine household setup (no manual key/TLS environment variables), run `KhoiDong_ChaMe.bat` on Windows or `./KhoiDong_ChaMe.sh` on macOS/Linux (or `python -m backend.scripts.setup_server --launch`). On first run it creates distinct keys outside the repo, prompts for a ≥10-character parent password, generates a local HTTPS TLS 1.2+ certificate, and exports a public-only `public-trust/` folder (`cert.pem`, `trust.json`, `VERIFICATION.txt`) with the SHA-256 fingerprint for out-of-band verification on child devices. Subsequent runs reuse the existing database and keys without resetting anything.
+
+For manual/custom lab provisioning, generate distinct 32-byte base64 keys outside source control, seed a clean disposable lab database, generate local lab certificates + public `trust.json`, and launch the mandatory HTTPS server:
 
 ```powershell
 $env:MMT_DB_PATH = Join-Path (Get-Location) '.venv\local-data\lab.db'
@@ -67,7 +69,15 @@ On Windows 10/11 x64:
 powershell -ExecutionPolicy Bypass -File packaging/build-windows.ps1
 ```
 
-Install `dist\OGK-Agent` to `C:\Program Files\OGK-Agent` with `SYSTEM`/`Administrators` full control and `Users` read/execute only. Generate a 10-minute pairing code in `https://<LAN-IP>:8008/parent/`, then in an elevated terminal on the child device:
+For guided installation and enrollment (applies NTFS ACLs, verifies bundle `self-check`, and opens the parent-verified GUI wizard `OGK-Agent.exe setup`), run in an elevated PowerShell after copying `public-trust\` from the household server:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/install-windows.ps1 -TrustDir C:\OGK\public-trust
+# Lock-safe upgrade preserving %ProgramData%\OGK-Agent (supports -UseVersionedRelease or -PrepareRebootOnLock):
+powershell -ExecutionPolicy Bypass -File packaging/install-windows.ps1 -Mode Update
+```
+
+For manual CLI enrollment, install `dist\OGK-Agent` to `C:\Program Files\OGK-Agent` with `SYSTEM`/`Administrators` full control and `Users` read/execute only. Generate a 10-minute pairing code in `https://<LAN-IP>:8008/parent/`, then in an elevated terminal on the child device:
 
 ```powershell
 # 1. Enroll over pinned TLS and stage protected service.json + bootstrap.json:
