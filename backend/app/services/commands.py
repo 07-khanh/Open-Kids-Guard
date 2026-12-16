@@ -65,6 +65,30 @@ def create(db, account, device, action, ip, expires_at=None):
     return command
 
 
+def _revoke_grant(db, command_id):
+    db.query(m.QuotaGrant).filter_by(command_id=str(command_id)).delete(synchronize_session=False)
+
+
+def expire_overdue_grants(db, child_id, period_id):
+    """Expire any overdue pending add_15m commands for a child/period across devices."""
+    now = core.stamp()
+    rows = (
+        db.query(m.PendingCommand)
+        .join(m.QuotaGrant, m.QuotaGrant.command_id == m.PendingCommand.id)
+        .filter(
+            m.QuotaGrant.child_id == child_id,
+            m.QuotaGrant.period_id == period_id,
+            m.PendingCommand.status == 'pending',
+        )
+        .all()
+    )
+    for row in rows:
+        command = adapter.validate_json(row.document)
+        if command.expires_at <= now:
+            row.status = 'expired'
+            _revoke_grant(db, row.id)
+
+
 def pending(db, device):
     result = []
     for row in db.query(m.PendingCommand).filter_by(device_id=device.id, status='pending').order_by(
@@ -72,6 +96,7 @@ def pending(db, device):
         command = adapter.validate_json(row.document)
         if command.expires_at <= core.stamp():
             row.status = 'expired'
+            _revoke_grant(db, row.id)
         else:
             result.append(command)
     return tuple(result)
@@ -86,3 +111,14 @@ def acknowledge(db, device, acknowledgement):
     if row.acknowledgement and row.acknowledgement != ack.model_dump_json():
         raise HTTPException(409, 'Conflicting command acknowledgement')
     row.status, row.acknowledgement = ack.status, ack.model_dump_json()
+    if ack.status in {'failed', 'expired'}:
+        _revoke_grant(db, row.id)
+    elif ack.status == 'applied':
+        command = adapter.validate_json(row.document)
+        if command.action == 'add_15m' and db.get(m.QuotaGrant, row.id) is None:
+            db.add(m.QuotaGrant(
+                command_id=row.id,
+                child_id=device.child_id,
+                period_id=str(command.period_id),
+                seconds=command.added_seconds,
+            ))

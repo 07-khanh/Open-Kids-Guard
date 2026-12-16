@@ -5,7 +5,7 @@ Shared server snapshots are baselines, never copied into the local usage counter
 """
 import asyncio
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID, uuid5, NAMESPACE_URL
 from zoneinfo import ZoneInfo
 
@@ -15,6 +15,11 @@ from websockets.exceptions import WebSocketException
 
 from shared.contracts.commands import Command, CommandAcknowledgement, HeartbeatRequest, HeartbeatResponse
 from shared.contracts.policy import SignedPolicyEnvelope, verify_policy, policy_signing_bytes
+
+
+# Bounded tolerance for benign LAN HTTP/WSS RTT lag between server_time anchoring
+# on heartbeat and immediate WSS command delivery (matches TrustedClock.reconcile).
+COMMAND_TIME_SKEW_TOLERANCE = timedelta(seconds=5)
 
 
 class CommandProcessor:
@@ -41,7 +46,7 @@ class CommandProcessor:
             notify = True
             if instant >= command.expires_at:
                 status = 'expired'
-            elif self.clock.uncertain or instant < command.issued_at:
+            elif self.clock.uncertain or instant < command.issued_at - COMMAND_TIME_SKEW_TOLERANCE:
                 status, error = 'failed', 'untrusted_command_time'
             elif command.action == 'lock_now' and not self.visible():
                 status, error = 'failed', 'tray_unavailable'
@@ -119,16 +124,23 @@ class SyncEngine:
             expected_parent_id=UUID(self.identity['parent_id']),
             expected_child_id=UUID(self.identity['child_id']),
             expected_device_id=UUID(self.identity['device_id']), minimum_version=minimum)
+        unchanged = False
         if previous and policy.policy_version == minimum:
             old = SignedPolicyEnvelope.model_validate(previous).policy
             if policy_signing_bytes(old) != policy_signing_bytes(policy):
                 raise ValueError('conflicting policy version')
-        self.cache.put('policy', envelope.model_dump(mode='json'))
+            unchanged = (
+                self.policy is not None
+                and policy_signing_bytes(self.policy) == policy_signing_bytes(policy)
+            )
+        if not unchanged:
+            self.cache.put('policy', envelope.model_dump(mode='json'))
         self.policy = policy
         from agent.time_enforcer import TimePolicy
         self.counter.policy = TimePolicy(policy.daily_quotas.weekday_seconds,
             policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
-        self.on_policy(policy)
+        if not unchanged:
+            self.on_policy(policy)
 
     async def _transport_call(self, method, path, *, token, payload, with_headers=False):
         if with_headers and hasattr(self.transport, 'request_with_headers'):

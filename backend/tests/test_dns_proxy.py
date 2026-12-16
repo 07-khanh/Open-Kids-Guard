@@ -1466,3 +1466,44 @@ def test_dns_proxy_suppresses_duplicate_companion_notice_when_extension_handles_
         assert len(proxy.tray.notices) == 1
 
     asyncio.run(check())
+
+
+def test_dns_proxy_replace_filter_updates_rules_clears_cache_and_logs_redacted_diagnostics(tmp_path):
+    from agent.startup_diagnostics import LOG_FILENAME, record_runtime_event
+
+    async def check():
+        events_logged = []
+
+        def log_cb(event, **fields):
+            events_logged.append((event, fields))
+            record_runtime_event(tmp_path, event, **fields)
+
+        target = "allowed-then-blocked.example"
+        p1 = policy(policy_version=1, domain_rules=[])
+        p2 = policy(
+            policy_version=2,
+            domain_rules=[{"domain": target, "category": "unclassified", "action": "block", "include_subdomains": True}],
+        )
+        proxy = make_proxy(
+            domain_filter=DomainFilter(p1, school_portals=["school.example"], used_seconds=lambda *_: 0),
+            diagnostic_log=log_cb,
+        )
+        # First query succeeds and populates the positive TTL cache.
+        r1 = await proxy.resolve(query(target, "A"))
+        assert r1.rcode() == dns.rcode.NOERROR
+        assert len(proxy.cache) == 1
+
+        # Replacing filter in-place clears cache and enforces v2 immediately without rebinding sockets.
+        proxy.replace_filter(DomainFilter(p2, school_portals=["school.example"], used_seconds=lambda *_: 0))
+        assert len(proxy.cache) == 0
+        r2 = await proxy.resolve(query(target, "A"))
+        assert r2.rcode() == dns.rcode.REFUSED
+
+        assert any(ev == "dns_filter_reloaded" and fields.get("policy_version") == 2 for ev, fields in events_logged)
+        log_text = (tmp_path / LOG_FILENAME).read_text(encoding="utf-8")
+        assert "event=dns_filter_reloaded" in log_text
+        assert "policy_version=2" in log_text
+        # Never leak queried domain names into startup-diagnostics.log.
+        assert target not in log_text
+
+    asyncio.run(check())

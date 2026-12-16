@@ -281,6 +281,29 @@ class ProtectedDiagnosticLogHandler(logging.Handler):
             pass
 
 
+def record_runtime_event(data_dir: Path | None, event: str, **fields) -> None:
+    """Append a bounded, secret-redacted runtime diagnostic line without stdio/DPAPI.
+
+    Callers must pass only fixed structural codes/counters (never queried domain
+    names, URLs, credentials, or child free-text).
+    """
+    if data_dir is None:
+        return
+    try:
+        target_dir = Path(data_dir)
+        _ensure_protected_dir(target_dir)
+        ts = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        parts = [f'event={event}']
+        for key, value in fields.items():
+            if value is not None:
+                parts.append(f'{key}={value}')
+        line = sanitize_diagnostic_text(f'{ts} INFO agent.dns_runtime: ' + ' '.join(parts))
+        _append_bounded(target_dir / LOG_FILENAME, line + '\n')
+    except Exception:
+        # Never raise into networking/enforcement loops or touch sys.stderr.
+        pass
+
+
 def configure_ipc_logging(data_dir: Path | None = None, *, level: int = logging.WARNING) -> logging.Handler:
     """Route Uvicorn service warnings/errors safely without console streams.
 

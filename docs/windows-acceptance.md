@@ -344,16 +344,69 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
     `child_entertainment 10/10 NXDOMAIN`, `social_media 8/8 REFUSED`,
     `games 7/7 REFUSED`, `doh 5/5 REFUSED`, `simulated_blocked_10 10/10
     REFUSED`). No `LIVE FAILURE DIAGNOSTIC` block was triggered.
-  - **Remaining C2 uncertainties and pending checks:** Run #1's timeout and
-    `ConnectionResetError` burst was **not reproduced** in Run #2; its root
-    cause is **unconfirmed and not claimed fixed**. Three candidate causes
-    remain **unconfirmed hypotheses** only: (1) a momentary companion
-    visibility dip causing `DNSProxy.run()` to close and rebind port 53,
-    (2) a transient heartbeat reconnect triggering `policy_changed` and
-    restarting `DNSProxy`, or (3) UDP-only `_recover_udp_listener()` rebinding
-    after a late upstream reply / `WSAECONNRESET`. Verification of
-    `dns_udp_connreset_disabled` via `OGK-Agent.exe self-check --no-tk`
-    remains **pending** until actual output is recorded.
+  - **Remaining C2 uncertainties and hardening (updated 2026-12-16):** Run #1's
+    timeout and `ConnectionResetError` burst was **not reproduced** in Run #2;
+    candidate cause (2) was confirmed in code (`SyncEngine.accept_policy()`
+    unconditionally triggered `on_policy()` / `policy_changed` on unchanged
+    policy redelivery after transient disconnects, tearing down and rebinding
+    `DNSProxy` and Windows DNS settings). Fixed in code (`agent/sync_engine.py`,
+    `agent/service_runtime.py`, `agent/dns_proxy.py`, `agent/startup_diagnostics.py`):
+    unchanged policy redeliveries no longer fire `on_policy()`, genuine policy
+    updates now swap `DNSProxy.filter` in-place via `replace_filter()` without
+    closing port 53 or flapping Windows DNS settings, and redacted runtime DNS
+    lifecycle transitions (`dns_proxy_started`, `dns_filter_reloaded`,
+    `dns_visibility_suspended`/`resumed`, `dns_udp_recovery_scheduled`/`completed`,
+    `dns_proxy_stopped`) are logged to `startup-diagnostics.log` with zero
+    queried domain names or secrets. Candidate causes (1) and (3) remain
+    instrumented rather than claimed eliminated until verified live on Windows,
+    and `dns_udp_connreset_disabled` via `OGK-Agent.exe self-check --no-tk`
+    remains **pending** until actual Windows output is recorded.
+- **C3 checkpoint 1 — renamed-executable SHA-256 blocking (2026-12-03, elevated interactive account):**
+  - Baseline: standalone WinForms test executable copied/renamed to `game.exe`
+    stayed running without the test block rule (`BASELINE OK`).
+  - Enforcement: after enrolling its SHA-256 under the different process name
+    `enrolled_original.exe` and syncing policy, launching `game.exe` displayed
+    the companion block notice and terminated the application; `Get-Process game`
+    returned nothing.
+  - Event evidence: connected extension notices confirmed `type="blocked_app"`,
+    `subject="game.exe"`, `duration_sec=0`.
+  - **Remaining unverified:** standard-user (non-administrator) acceptance,
+    native Windows 10/11 x64 acceptance, and hash-cache invalidation on binary
+    replacement/update remain **pending**.
+- **Resolved in code; live Windows re-verification pending — failed `add_15m` commands & `v1_quota_grants` accounting (observed 2026-12-03, fixed 2026-12-16):**
+  - Six `add_15m` commands were issued within ~22 seconds for device
+    `1e1264e2-1b51-4e72-91ed-8c35ba2f6a5a`: sequences `8, 10, 11, 13` recorded
+    `status="applied"`, while sequences `9` and `12` recorded `status="failed"`
+    with `ack_error_code="untrusted_command_time"` (for seq `9`:
+    `issued_at=2026-12-03T03:06:12.134977Z`, `ack_ts=2026-12-03T03:06:12.106484Z`;
+    for seq `12`: `issued_at=2026-12-03T03:06:26.300436Z`,
+    `ack_ts=2026-12-03T03:06:26.258645Z`; historical sequence `3` on `2026-12-02`
+    showed the same pattern).
+  - Read-only verification against `v1_quota_grants` confirmed that both failed
+    commands (`seq 9` and `seq 12`) still have `+900s` rows (`+1800s` total)
+    included in server `limit_seconds` (`8100s` total in `v1_quota_grants` for
+    `2026-12-03` vs. `6300s` across the 7 `applied` commands).
+  - **Root cause & fix (2026-12-16):**
+    1. `TrustedClock.reconcile()` anchors `server_time` after HTTP heartbeat
+       RTT, leaving `clock.now()` ~25–50 ms behind server UTC; fast WSS
+       delivery then failed `instant < command.issued_at` with zero skew
+       tolerance. `CommandProcessor.apply()` (`agent/sync_engine.py`) now allows
+       a bounded 5-second skew tolerance matching `TrustedClock.reconcile()`,
+       while still rejecting uncertain post-reboot clocks, expired commands,
+       and >5-second future timestamps.
+    2. `commands.create()` inserted `v1_quota_grants` at issuance without
+       removing or excluding grants whose `PendingCommand` ended in `failed` or
+       `expired`. `backend/app/services/commands.py` and
+       `backend/app/services/core.py` now revoke `QuotaGrant` rows on terminal
+       `failed`/`expired` transitions, expire overdue child grants before
+       summing `limit_seconds`, restore grants idempotently if a late `applied`
+       ack arrives after server expiry, and defensively exclude any historical
+       `failed`/`expired` `PendingCommand` rows via `outerjoin` without
+       requiring a DB reset.
+    3. Verified on CPython 3.13.7/macOS (2026-12-16): full pytest **382 passed,
+       1 skipped** (375 sandboxed + 7 loopback/TLS), Node **22 passed, 1 skipped**,
+       `pip check` passed. Live Windows rapid `add_15m` re-verification remains
+       **pending**.
 - These compatibility notes are recorded separately; **all** native Windows
   10/11 x64 checklist items above and the guided installation/onboarding
   deliverable remain **pending**.

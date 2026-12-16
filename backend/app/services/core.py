@@ -171,7 +171,7 @@ def upload_security(db, device, batch):
 
 def heartbeat(db, device, payload):
     from shared.contracts.commands import HeartbeatResponse, QuotaSnapshot
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
     record = latest_policy(db, device.id)
     if record is None:
         raise HTTPException(409, 'Publish a policy before heartbeats')
@@ -184,6 +184,8 @@ def heartbeat(db, device, payload):
     from . import commands
     for acknowledgement in payload.acknowledgements:
         commands.acknowledge(db, device, acknowledgement)
+    pending_commands = commands.pending(db, device)
+    commands.expire_overdue_grants(db, device.child_id, period)
     # Cumulative per-device observation, separate from attributed F3 intervals.
     # Event upload never increments this counter a second time.
     usage = db.get(m.HeartbeatUsage, (device.id, period))
@@ -197,12 +199,22 @@ def heartbeat(db, device, payload):
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
         m.Device.child_id == device.child_id, m.HeartbeatUsage.period_id == period).scalar()
     limit = policy.daily_quotas.weekend_seconds if day.weekday() >= 5 else policy.daily_quotas.weekday_seconds
-    limit += db.query(func.coalesce(func.sum(m.QuotaGrant.seconds), 0)).filter_by(
-        child_id=device.child_id, period_id=period).scalar()
+    # Exclude grants whose command failed or expired (including historical rows
+    # written before failed/expired grant cleanup was introduced).
+    limit += (
+        db.query(func.coalesce(func.sum(m.QuotaGrant.seconds), 0))
+        .outerjoin(m.PendingCommand, m.PendingCommand.id == m.QuotaGrant.command_id)
+        .filter(
+            m.QuotaGrant.child_id == device.child_id,
+            m.QuotaGrant.period_id == period,
+            or_(m.PendingCommand.id.is_(None), m.PendingCommand.status.notin_(('failed', 'expired'))),
+        )
+        .scalar()
+    )
     return HeartbeatResponse(device_id=device.id, child_id=device.child_id, server_time=stamp(),
         latest_policy_version=record.version, quota=QuotaSnapshot(period_id=period, day=day,
         limit_seconds=limit, used_seconds=used, remaining_seconds=max(0, limit-used)),
-        commands=commands.pending(db, device))
+        commands=pending_commands)
 
 
 def agent_status(db, device):

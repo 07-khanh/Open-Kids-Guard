@@ -1096,3 +1096,213 @@ def test_existing_installation_upgrades_from_legacy_hotline_policy_without_reset
     # Rollback to legacy v1 is rejected after v2 is persisted.
     with pytest.raises(PolicyVerificationError):
         service.engine.accept_policy(v1_envelope.model_dump(mode='json'))
+
+
+def test_command_processor_allows_benign_rtt_skew_but_rejects_far_future_and_uncertain_clock(cache):
+    async def exercise():
+        engine, _, effects, _ = setup_engine(cache)
+        engine.commands.visible = lambda: True
+
+        # Benign LAN heartbeat RTT lag (42 ms and 4 s behind server issued_at) applies cleanly.
+        for seq, skew in ((1, timedelta(milliseconds=42)), (2, timedelta(seconds=4))):
+            cmd = command(engine, 'add_15m', seq)
+            cmd['issued_at'] = (NOW + skew).isoformat()
+            cmd['expires_at'] = (NOW + skew + timedelta(minutes=5)).isoformat()
+            ack = await engine.commands.apply(cmd)
+            assert ack.status == 'applied' and ack.error_code is None
+
+        # Beyond bounded tolerance (> 5 s in future) is still rejected.
+        far_future = command(engine, 'add_15m', 3)
+        far_future['issued_at'] = (NOW + timedelta(seconds=6)).isoformat()
+        far_future['expires_at'] = (NOW + timedelta(minutes=5)).isoformat()
+        ack_future = await engine.commands.apply(far_future)
+        assert ack_future.status == 'failed' and ack_future.error_code == 'untrusted_command_time'
+
+        # Uncertain post-reboot clock always fails regardless of skew tolerance.
+        engine.clock.uncertain = True
+        uncertain_cmd = command(engine, 'add_15m', 4)
+        ack_uncertain = await engine.commands.apply(uncertain_cmd)
+        assert ack_uncertain.status == 'failed' and ack_uncertain.error_code == 'untrusted_command_time'
+
+        # Only the two genuinely applied commands recorded grants; callbacks receive exact status.
+        assert len(cache.get('command_state')['grants']) == 2
+        assert effects == [
+            ('add_15m', 'applied'),
+            ('add_15m', 'applied'),
+            ('add_15m', 'failed'),
+            ('add_15m', 'failed'),
+        ]
+
+    asyncio.run(exercise())
+
+
+def test_failed_and_expired_add_15m_grants_excluded_from_server_limit_including_historical_rows(server, cache):
+    from app import core_models as m
+
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    base_limit = engine.policy.daily_quotas.weekend_seconds if NOW.weekday() >= 5 else engine.policy.daily_quotas.weekday_seconds
+
+    async def exercise():
+        await engine.cycle()
+        assert cache.get('quota')['limit_seconds'] == base_limit
+
+        # 1. Applied add_15m counts once (+900s).
+        applied_cmd = client.post(
+            f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers, json={'action': 'add_15m'}
+        ).json()
+        ack1 = await engine.deliver(applied_cmd)
+        assert ack1.status == 'applied'
+        assert cache.get('quota')['limit_seconds'] == base_limit + 900
+
+        # 2. Failed add_15m (e.g. untrusted_command_time / quota_period_mismatch) removes its QuotaGrant
+        #    and does NOT inflate limit_seconds.
+        failed_cmd = client.post(
+            f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers, json={'action': 'add_15m'}
+        ).json()
+        failed_ack = {
+            'command_id': failed_cmd['command_id'],
+            'device_id': tokens['device_id'],
+            'sequence': failed_cmd['sequence'],
+            'ts': datetime.now(timezone.utc).isoformat(),
+            'status': 'failed',
+            'error_code': 'untrusted_command_time',
+        }
+        assert client.post('/api/v1/commands/ack', headers=bearer(tokens), json=failed_ack).status_code == 204
+        hb = await engine.quota_heartbeat()
+        assert hb.quota.limit_seconds == base_limit + 900
+        with sessions() as db:
+            assert db.get(m.QuotaGrant, failed_cmd['command_id']) is None
+
+        # 3. Historical pre-fix DB state: even if a lingering QuotaGrant row exists for a failed
+        #    PendingCommand, server heartbeat excludes it automatically.
+        with sessions() as db:
+            db.add(m.QuotaGrant(
+                command_id=failed_cmd['command_id'],
+                child_id=ids['child'],
+                period_id=failed_cmd['period_id'],
+                seconds=900,
+            ))
+            db.commit()
+        hb_legacy = await engine.quota_heartbeat()
+        assert hb_legacy.quota.limit_seconds == base_limit + 900
+
+        # 4. Expired undelivered add_15m is marked expired and excluded before computing limit_seconds.
+        expired_cmd = client.post(
+            f"/api/v1/devices/{tokens['device_id']}/commands", headers=headers, json={'action': 'add_15m'}
+        ).json()
+        past = datetime.now(timezone.utc) - timedelta(minutes=10)
+        with sessions() as db:
+            row = db.get(m.PendingCommand, expired_cmd['command_id'])
+            doc = json.loads(row.document)
+            doc['issued_at'] = (past - timedelta(minutes=5)).isoformat()
+            doc['expires_at'] = past.isoformat()
+            row.document = json.dumps(doc)
+            db.commit()
+        hb_after_exp = await engine.quota_heartbeat()
+        assert hb_after_exp.quota.limit_seconds == base_limit + 900
+        assert all(c.command_id != UUID(expired_cmd['command_id']) for c in hb_after_exp.commands)
+        with sessions() as db:
+            assert db.get(m.PendingCommand, expired_cmd['command_id']).status == 'expired'
+            assert db.get(m.QuotaGrant, expired_cmd['command_id']) is None
+
+        # 5. Late 'applied' ack (race where agent applied just before expiry) restores the grant cleanly.
+        late_ack = {
+            'command_id': expired_cmd['command_id'],
+            'device_id': tokens['device_id'],
+            'sequence': expired_cmd['sequence'],
+            'ts': (past - timedelta(seconds=1)).isoformat(),
+            'status': 'applied',
+            'error_code': None,
+        }
+        assert client.post('/api/v1/commands/ack', headers=bearer(tokens), json=late_ack).status_code == 204
+        hb_after_late = await engine.quota_heartbeat()
+        assert hb_after_late.quota.limit_seconds == base_limit + 1800
+
+    asyncio.run(exercise())
+
+
+def test_unchanged_policy_redelivery_does_not_trigger_on_policy_and_updates_reload_dns_in_place(cache):
+    policy_callbacks = []
+    engine, _, _, key = setup_engine(cache)
+    engine.on_policy = policy_callbacks.append
+
+    # Redelivering the exact same policy (e.g. after transient disconnect setting online=False)
+    # verifies signature/binding/conflict without triggering on_policy or tearing down DNSProxy.
+    same_envelope = cache.get('policy')
+    engine.accept_policy(same_envelope)
+    assert policy_callbacks == []
+
+    # Publishing a genuinely newer policy version fires on_policy exactly once.
+    v2_policy = engine.policy.model_copy(update={'policy_id': uuid4(), 'policy_version': 2})
+    v2_envelope = sign_policy(v2_policy, key).model_dump(mode='json')
+    engine.accept_policy(v2_envelope)
+    assert len(policy_callbacks) == 1 and policy_callbacks[0].policy_version == 2
+
+    # Subsequent redelivery of v2 again does not re-trigger on_policy.
+    engine.accept_policy(v2_envelope)
+    assert len(policy_callbacks) == 1
+
+
+def test_agent_service_components_reloads_dns_filter_in_place_without_restarting_dns_proxy(cache, monkeypatch):
+    from agent.dns_proxy import DNSProxy
+    from agent.enforcement_worker import EnforcementWorker
+
+    async def exercise():
+        engine, _, _, key = setup_engine(cache)
+        cache.put('counter', engine.counter.state.dump())
+        service = AgentService(
+            cache=cache,
+            clock=engine.clock,
+            transport=SimpleNamespace(close=lambda: None),
+            identity=engine.identity,
+            keys={'lab': key.public_key()},
+            bridge=engine.bridge,
+            processes=lambda: [],
+            dns_upstream=None,
+            dns_port=0,
+        )
+        dns_runs = []
+        worker_versions = []
+        worker_started = asyncio.Event()
+        v2_loaded = asyncio.Event()
+
+        async def fake_dns_run(self):
+            dns_runs.append(id(self))
+            await asyncio.Event().wait()
+
+        async def fake_worker_run(self):
+            worker_versions.append(self.policy.policy_version)
+            worker_started.set()
+            if self.policy.policy_version == 2:
+                v2_loaded.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(DNSProxy, 'run', fake_dns_run)
+        monkeypatch.setattr(EnforcementWorker, 'run', fake_worker_run)
+
+        task = asyncio.create_task(service.components())
+        try:
+            await asyncio.wait_for(worker_started.wait(), 2)
+            first_dns = service.dns
+            assert first_dns is not None
+            assert first_dns.filter.policy.policy_version == 1
+            assert len(dns_runs) == 1
+
+            # Trigger genuine v2 policy update: EnforcementWorker restarts, DNSProxy stays bound and reloads filter in-place.
+            v2_policy = service.engine.policy.model_copy(update={'policy_id': uuid4(), 'policy_version': 2})
+            service.engine.accept_policy(sign_policy(v2_policy, key).model_dump(mode='json'))
+            await asyncio.wait_for(v2_loaded.wait(), 2)
+
+            assert service.dns is first_dns
+            assert len(dns_runs) == 1
+            assert service.dns.filter.policy.policy_version == 2
+            assert worker_versions == [1, 2]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())

@@ -126,7 +126,7 @@ class DNSProxy:
                  fault_sink, settings=None, port=53, timeout=5, cache_size=2048,
                  monotonic=time.monotonic, max_inflight=100, restrictions_active=lambda: True,
                  visibility_recovery_seconds=0, notice_cooldown_seconds=5.0,
-                 extension_notice_active=lambda: False):
+                 extension_notice_active=lambda: False, diagnostic_log=None):
         self.filter, self.upstream = domain_filter, upstream
         self.activity_sink, self.tray = activity_sink, tray
         self.trusted_now, self.fault_sink = trusted_now, fault_sink
@@ -151,8 +151,26 @@ class DNSProxy:
         self.visibility_recovery_seconds = visibility_recovery_seconds
         self.notice_cooldown_seconds = notice_cooldown_seconds
         self.extension_notice_active = extension_notice_active
+        self.diagnostic_log = diagnostic_log
         self._recent_notices = {}
         self._notice_inflight = {}
+
+    def _log_event(self, event, **fields):
+        if self.diagnostic_log is None:
+            return
+        try:
+            self.diagnostic_log(event, **fields)
+        except Exception:
+            pass
+
+    def replace_filter(self, domain_filter):
+        """Atomically swap the verified DomainFilter on the same event loop without rebinding."""
+        self.filter = domain_filter
+        self.cache.clear()
+        self._recent_notices.clear()
+        self._expiry_notified = False
+        version = getattr(getattr(domain_filter, "policy", None), "policy_version", None)
+        self._log_event("dns_filter_reloaded", policy_version=version)
 
     def expire_cache(self):
         now = self.monotonic()
@@ -438,6 +456,7 @@ class DNSProxy:
             return
         recent.append(now)
         self._udp_recovering.add(family)
+        self._log_event("dns_udp_recovery_scheduled", family=family, recoveries_in_60s=len(recent))
         self.spawn(self._recover_udp_listener(family, protocol), operation=f"udp_{family}_recovery")
 
     async def _recover_udp_listener(self, family, old_protocol):
@@ -469,6 +488,11 @@ class DNSProxy:
             else:
                 self.udp_v6 = transport
             self._udp_protocols[family] = protocol
+            self._log_event(
+                "dns_udp_recovery_completed",
+                family=family,
+                udp_connreset_disabled=self.udp_connreset_disabled,
+            )
         except Exception as exc:
             self._record_failure(f"udp_{family}_recovery_failed", exc)
             raise
@@ -544,6 +568,12 @@ class DNSProxy:
                     raise ValueError("system DNS configuration requires port 53")
                 ipv6_ready = self.ipv6_listening
                 await settings_call(lambda: self.settings.apply(ipv6_enabled=ipv6_ready))
+            self._log_event(
+                "dns_proxy_started",
+                port=self.port,
+                ipv6_listening=self.ipv6_listening,
+                udp_connreset_disabled=self.udp_connreset_disabled,
+            )
         except BaseException:
             await self.close()
             raise
@@ -588,13 +618,19 @@ class DNSProxy:
                 except TimeoutError:
                     if not await asyncio.to_thread(self.tray.visible):
                         if self.visibility_recovery_seconds:
+                            suspended_at = self.monotonic()
+                            self._log_event("dns_visibility_suspended", recovery_seconds=self.visibility_recovery_seconds)
                             await self.close()
-                            deadline = self.monotonic() + self.visibility_recovery_seconds
+                            deadline = suspended_at + self.visibility_recovery_seconds
                             while not await asyncio.to_thread(self.tray.visible):
                                 if self.monotonic() >= deadline:
                                     raise RuntimeError('companion recovery deadline exceeded')
                                 await asyncio.sleep(0.25)
                             await self.start()
+                            self._log_event(
+                                "dns_visibility_resumed",
+                                elapsed_ms=int((self.monotonic() - suspended_at) * 1000),
+                            )
                         else:
                             self._record_failure("run_visibility_lost", detail="tray.visible()=False")
                     self.expire_cache()
@@ -607,6 +643,11 @@ class DNSProxy:
             self._record_failure("run_exception", exc)
             raise
         finally:
+            self._log_event(
+                "dns_proxy_stopped",
+                failed=self.failed.is_set(),
+                failure_info=self.failure_info,
+            )
             try:
                 await self.close()
             except Exception:

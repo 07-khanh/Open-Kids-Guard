@@ -11,7 +11,7 @@ from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
 from agent.local_cache import SQLiteCounterStore, QueuePressure
 from agent.browser_timing import BrowserTiming
 from agent.loopback import create_ipc
-from agent.startup_diagnostics import configure_ipc_logging
+from agent.startup_diagnostics import configure_ipc_logging, record_runtime_event
 from agent.sync_engine import SyncEngine
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from shared.contracts.ipc import RemainingTime
@@ -149,39 +149,68 @@ class AgentService:
     async def activity(self, event):
         self.collect('activity', event.model_dump(mode='json'))
 
+    def _build_domain_filter(self, policy):
+        return DomainFilter(
+            policy,
+            school_portals=policy.nt6_allowlist.school_portals,
+            used_seconds=lambda category, domain: self.browser_timing.used(self.counter.state.period, category, domain),
+        )
+
+    def _log_dns_event(self, event, **fields):
+        record_runtime_event(self.log_dir, event, **fields)
+
     async def components(self):
-        """Restart enforcers on verified policy change; stop old hash scans first."""
-        while not self.stopping:
-            self.policy_changed.clear()
-            policy = self.engine.policy
-            self.counter.policy = TimePolicy(policy.daily_quotas.weekday_seconds,
-                policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
-            self.worker = EnforcementWorker(policy=policy, counter=self.counter, store=self.store,
-                session=self.bridge, processes=self.processes,
-                activity_sink=lambda value: self.collect('activity', value.model_dump(mode='json')),
-                security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
-                tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app,
-                clock_uncertain=lambda: self.clock.uncertain)
-            self.worker.browser_timing = self.browser_timing
-            self.worker.app_timing = self.app_timing
-            self.worker.domain_activity_sink = lambda event, category: self.collect('activity', {
-                'event': event.model_dump(mode='json'), 'attribution_category': category.value})
-            self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')
-            domain_filter = DomainFilter(policy, school_portals=policy.nt6_allowlist.school_portals,
-                used_seconds=lambda category, domain: self.browser_timing.used(self.counter.state.period, category, domain))
-            self.dns = DNSProxy(domain_filter, upstream=self.dns_upstream,
-                activity_sink=self.activity, tray=self.bridge, trusted_now=self.clock.now,
-                fault_sink=self.fault, settings=self.settings, port=self.dns_port,
-                restrictions_active=self.active, visibility_recovery_seconds=self.recovery_seconds,
-                extension_notice_active=self.engine.check_extension_handles_notice)
-            # TaskGroup propagates any collection, DNS or visibility failure;
-            # finally waits for listener closure and resolver restoration.
-            async with asyncio.TaskGroup() as group:
-                enforcement = group.create_task(self.worker.run())
-                dns_task = group.create_task(self.dns.run())
-                await self.policy_changed.wait()
-                enforcement.cancel()
-                dns_task.cancel()
+        """Keep DNSProxy bound across policy updates; restart EnforcementWorker cleanly."""
+        self.dns = DNSProxy(
+            self._build_domain_filter(self.engine.policy),
+            upstream=self.dns_upstream,
+            activity_sink=self.activity,
+            tray=self.bridge,
+            trusted_now=self.clock.now,
+            fault_sink=self.fault,
+            settings=self.settings,
+            port=self.dns_port,
+            restrictions_active=self.active,
+            visibility_recovery_seconds=self.recovery_seconds,
+            extension_notice_active=self.engine.check_extension_handles_notice,
+            diagnostic_log=self._log_dns_event,
+        )
+
+        async def worker_loop():
+            while not self.stopping:
+                self.policy_changed.clear()
+                policy = self.engine.policy
+                self.counter.policy = TimePolicy(
+                    policy.daily_quotas.weekday_seconds,
+                    policy.daily_quotas.weekend_seconds,
+                    policy.weekly_schedule,
+                    policy.timezone,
+                )
+                if self.dns.filter.policy is not policy:
+                    self.dns.replace_filter(self._build_domain_filter(policy))
+                self.worker = EnforcementWorker(
+                    policy=policy, counter=self.counter, store=self.store,
+                    session=self.bridge, processes=self.processes,
+                    activity_sink=lambda value: self.collect('activity', value.model_dump(mode='json')),
+                    security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
+                    tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app,
+                    clock_uncertain=lambda: self.clock.uncertain,
+                )
+                self.worker.browser_timing = self.browser_timing
+                self.worker.app_timing = self.app_timing
+                self.worker.domain_activity_sink = lambda event, category: self.collect('activity', {
+                    'event': event.model_dump(mode='json'), 'attribution_category': category.value})
+                self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')
+                async with asyncio.TaskGroup() as worker_group:
+                    enforcement = worker_group.create_task(self.worker.run())
+                    await self.policy_changed.wait()
+                    enforcement.cancel()
+
+        # TaskGroup propagates any collection, DNS or visibility failure;
+        # DNSProxy's finally waits for listener closure and resolver restoration.
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self.dns.run())
+            group.create_task(worker_loop())
 
     async def supervise(self):
         missing_since = None
