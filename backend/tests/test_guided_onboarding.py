@@ -264,3 +264,6 @@ def test_bundle_check_and_windows_acceptance_harness_invariants():
     # Harness must never reset a live DB or force-kill OS services.
     assert '--confirm-reset' not in harness
     assert 'Stop-Process' not in harness
+    # Keep all packaging/*.ps1 scripts pure ASCII so Windows PowerShell 5.1 never misparses UTF-8 without BOM.
+    for ps_path in sorted((ROOT / 'packaging').glob('*.ps1')):
+        ps_path.read_text(encoding='utf-8').encode('ascii')

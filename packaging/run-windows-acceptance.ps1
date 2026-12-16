@@ -374,7 +374,7 @@ $SummaryLines.Add("## Remaining Interactive / Two-Device Checks (Record Manually
 $SummaryLines.Add("- [ ] Phase C1: Edge/Chrome disk cache, memory cache, BFCache, open tabs, omnibox dedup vs InPrivate fallback, stale-session CSRF feedback, extension re-enable reattach, school_portals block override.")
 $SummaryLines.Add("- [ ] Phase C3 (standard non-admin child user): renamed executable SHA-256 block, binary replacement cache invalidation, unreadable binary fault, emergency/system process safety.")
 $SummaryLines.Add("- [ ] Phase M7 visibility: Explorer crash/restart recovery, companion kill/freeze/hidden-icon -> 15s stop (SCM does not defeat stop), logoff/fast-user-switching stop.")
-$SummaryLines.Add("- [ ] Phase M8–M10 stopwatch measurements: policy <=60s, rapid add_15m/lock/unlock <=5s (confirm 0 untrusted_command_time failures), 3-min quota (180s lock), schedule <=5s, 1-hour accuracy (<=+/-30s), -3h clock tamper, sleep/reboot/DST/7-day fail-open/100-MiB queue.")
+$SummaryLines.Add("- [ ] Phase M8-M10 stopwatch measurements: policy <=60s, rapid add_15m/lock/unlock <=5s (confirm 0 untrusted_command_time failures), 3-min quota (180s lock), schedule <=5s, 1-hour accuracy (<=+/-30s), -3h clock tamper, sleep/reboot/DST/7-day fail-open/100-MiB queue.")
 $SummaryLines.Add("- [ ] Two-device manual demo: shared online device-seconds, offline overspend + reconnect reconciliation, online+offline child deletion/pending wipe/receipt, clean uninstall DNS restoration.")
 
 $SummaryPath = Join-Path $OutputDir 'summary.md'
