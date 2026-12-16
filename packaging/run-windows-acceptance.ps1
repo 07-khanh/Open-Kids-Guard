@@ -85,9 +85,69 @@ function Get-BrowserVersion {
     return 'not-found'
 }
 
+function Invoke-PythonStdin {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [Parameter(Mandatory = $true)][string]$Code
+    )
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = ($Code | & $Exe - 2>&1) | ForEach-Object { $_.ToString() }
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($out -join [Environment]::NewLine) }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Invoke-NativeCaptured {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [string[]]$Arguments = @()
+    )
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = (& $Exe @Arguments 2>&1) | ForEach-Object { $_.ToString() }
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($out -join [Environment]::NewLine) }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 Write-Host "========================================================================"
 Write-Host "  OGK-Agent Windows 10/11 x64 Acceptance Evidence Harness"
 Write-Host "  Output directory: $OutputDir"
+function Invoke-PythonStdin {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [Parameter(Mandatory = $true)][string]$Code
+    )
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = ($Code | & $Exe - 2>&1) | ForEach-Object { $_.ToString() }
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($out -join [Environment]::NewLine) }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Invoke-NativeCaptured {
+    param(
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [string[]]$Arguments = @()
+    )
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = (& $Exe @Arguments 2>&1) | ForEach-Object { $_.ToString() }
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($out -join [Environment]::NewLine) }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 Write-Host "========================================================================"
 
 # ---------------------------------------------------------------------------
@@ -103,11 +163,11 @@ if (Should-Run 'Preflight') {
         Write-Warning 'Host is NOT native x64 (AMD64). Results are compatibility observations only and do NOT close native Windows 10/11 x64 acceptance.'
     }
 
-    $pyVer = (& $Python -c "import sys, struct; print(f'{sys.version.split()[0]} ptr={struct.calcsize(\"P\")*8}-bit')" 2>&1) -join ' '
-    Add-Result 'Python Runtime' $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) $pyVer
+    $pyRes = Invoke-PythonStdin -Exe $Python -Code 'import sys, struct; print(sys.version.split()[0], str(struct.calcsize("P")*8) + "-bit")'
+    Add-Result 'Python Runtime' $(if ($pyRes.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }) $pyRes.Output
 
-    $nodeVer = (& node --version 2>&1) -join ' '
-    Add-Result 'Node.js Runtime' $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) $nodeVer
+    $nodeRes = Invoke-NativeCaptured -Exe 'node' -Arguments @('--version')
+    Add-Result 'Node.js Runtime' $(if ($nodeRes.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }) $nodeRes.Output
 
     $edgeVer = Get-BrowserVersion @(
         'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
@@ -133,9 +193,10 @@ if (Should-Run 'Preflight') {
     if (Test-Path -LiteralPath $exeToCheck -PathType Leaf) {
         $checkArgs = @('self-check')
         if ($SkipTkCheck) { $checkArgs += '--no-tk' }
-        $selfCheckOut = (& $exeToCheck @checkArgs 2>&1) -join [Environment]::NewLine
+        $scRes = Invoke-NativeCaptured -Exe $exeToCheck -Arguments $checkArgs
+        $selfCheckOut = $scRes.Output
         $selfCheckOut | Set-Content -LiteralPath (Join-Path $OutputDir 'self-check.json') -Encoding UTF8
-        if ($LASTEXITCODE -eq 0) {
+        if ($scRes.ExitCode -eq 0) {
             try {
                 $parsed = $selfCheckOut | ConvertFrom-Json
                 $async = $parsed.async_dns_ipc
@@ -149,7 +210,7 @@ if (Should-Run 'Preflight') {
                 Add-Result 'Bundle self-check' 'PASS' 'Exit 0 (see self-check.json)'
             }
         } else {
-            Add-Result 'Bundle self-check' 'FAIL' "Exit $LASTEXITCODE (see self-check.json)"
+            Add-Result 'Bundle self-check' 'FAIL' "Exit $($scRes.ExitCode) (see self-check.json)"
         }
         $exeHash = (Get-FileHash -LiteralPath $exeToCheck -Algorithm SHA256).Hash
         Add-Result 'Bundle EXE SHA-256' 'INFO' "$exeToCheck -> $exeHash"
@@ -170,20 +231,20 @@ if (Should-Run 'Service') {
     $programData = if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { 'C:\ProgramData' } else { $env:ProgramData }
     $agentData = Join-Path $programData 'OGK-Agent'
 
-    $qc = (& sc.exe qc $ServiceName 2>&1) -join [Environment]::NewLine
-    $qfail = (& sc.exe qfailure $ServiceName 2>&1) -join [Environment]::NewLine
-    $qstat = (& sc.exe query $ServiceName 2>&1) -join [Environment]::NewLine
+    $qc = (Invoke-NativeCaptured -Exe 'sc.exe' -Arguments @('qc', $ServiceName)).Output
+    $qfail = (Invoke-NativeCaptured -Exe 'sc.exe' -Arguments @('qfailure', $ServiceName)).Output
+    $qstat = (Invoke-NativeCaptured -Exe 'sc.exe' -Arguments @('query', $ServiceName)).Output
     ($qc + "`n---`n" + $qfail + "`n---`n" + $qstat) | Set-Content -LiteralPath (Join-Path $OutputDir 'scm-status.txt') -Encoding UTF8
     $isLocalSystem = ($qc -match 'LocalSystem')
     $isRunning = ($qstat -match 'RUNNING')
     Add-Result 'SCM Service Status' $(if ($isLocalSystem -and $isRunning) { 'PASS' } else { 'WARN' }) "LocalSystem=$isLocalSystem; Running=$isRunning (see scm-status.txt)"
 
     if (Test-Path -LiteralPath $InstallRoot -PathType Container) {
-        (& icacls.exe $InstallRoot 2>&1) | Set-Content -LiteralPath (Join-Path $OutputDir 'acl-program-files.txt') -Encoding UTF8
+        (Invoke-NativeCaptured -Exe 'icacls.exe' -Arguments @($InstallRoot)).Output | Set-Content -LiteralPath (Join-Path $OutputDir 'acl-program-files.txt') -Encoding UTF8
         Add-Result 'Program Files ACLs' 'INFO' 'Saved to acl-program-files.txt (verify SYSTEM/Admin F, Users RX)'
     }
     if (Test-Path -LiteralPath $agentData -PathType Container) {
-        (& icacls.exe $agentData 2>&1) | Set-Content -LiteralPath (Join-Path $OutputDir 'acl-program-data.txt') -Encoding UTF8
+        (Invoke-NativeCaptured -Exe 'icacls.exe' -Arguments @($agentData)).Output | Set-Content -LiteralPath (Join-Path $OutputDir 'acl-program-data.txt') -Encoding UTF8
         $hasKey = Test-Path -LiteralPath (Join-Path $agentData 'cache.key') -PathType Leaf
         $hasDb = Test-Path -LiteralPath (Join-Path $agentData 'agent.sqlite3') -PathType Leaf
         $hasCfg = Test-Path -LiteralPath (Join-Path $agentData 'service.json') -PathType Leaf
@@ -256,9 +317,10 @@ report = {
 }
 print(json.dumps(report, indent=2))
 '@
-    $dnsJson = (& $Python -c $dnsPy 2>&1) -join [Environment]::NewLine
+    $dnsRes = Invoke-PythonStdin -Exe $Python -Code $dnsPy
+    $dnsJson = $dnsRes.Output
     $dnsJson | Set-Content -LiteralPath (Join-Path $OutputDir 'dns-corpus-report.json') -Encoding UTF8
-    if ($LASTEXITCODE -eq 0) {
+    if ($dnsRes.ExitCode -eq 0) {
         $d = $dnsJson | ConvertFrom-Json
         $b50 = $d.set1_blocked_50.rcodes.REFUSED
         $e20Ref = if ($d.set2_education_20.rcodes.PSObject.Properties['REFUSED']) { $d.set2_education_20.rcodes.REFUSED } else { 0 }
@@ -272,7 +334,7 @@ print(json.dumps(report, indent=2))
         $nt6Ok = ($d.nt6_tongdai111[0] -ne 'REFUSED' -and -not ($d.nt6_tongdai111[0] -like 'ERR:*'))
         Add-Result 'NT6 Hotline (tongdai111.vn)' $(if ($nt6Ok) { 'PASS' } else { 'FAIL' }) "rcode=$($d.nt6_tongdai111[0])"
     } else {
-        Add-Result 'DNS Corpus Run' 'FAIL' "Python DNS check exited $LASTEXITCODE (see dns-corpus-report.json)"
+        Add-Result 'DNS Corpus Run' 'FAIL' "Python DNS check exited $($dnsRes.ExitCode) (see dns-corpus-report.json)"
     }
 
     if (Test-Path -LiteralPath $diagPath -PathType Leaf) {
@@ -336,26 +398,27 @@ print('SURVIVED:', subjects)
     ver = subprocess.run([sys.executable, '-c', verify_code], env=env, check=True, capture_output=True, text=True)
     print(out.stdout.strip(), '|', ver.stdout.strip())
 '@
-    $retOut = (& $Python -c $retPy 2>&1) -join ' '
-    Add-Result 'Disposable 90-day Retention CLI' $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) $retOut
+    $retRes = Invoke-PythonStdin -Exe $Python -Code $retPy
+    Add-Result 'Disposable 90-day Retention CLI' $(if ($retRes.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }) ($retRes.Output -replace "`r?`n", ' ')
 }
 
 # ---------------------------------------------------------------------------
 # Stage: Tests (Native Windows pytest + Node)
 # ---------------------------------------------------------------------------
 if (Should-Run 'Tests') {
-    $pipOut = (& $Python -m pip check 2>&1) -join ' '
-    Add-Result 'Windows pip check' $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) $pipOut
+    $pipRes = Invoke-NativeCaptured -Exe $Python -Arguments @('-m', 'pip', 'check')
+    Add-Result 'Windows pip check' $(if ($pipRes.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }) ($pipRes.Output -replace "`r?`n", ' ')
 
-    & $Python -m pytest -v 2>&1 | Tee-Object -FilePath (Join-Path $OutputDir 'pytest-windows.log') | Out-Null
-    $pyExit = $LASTEXITCODE
+    $pyRes = Invoke-NativeCaptured -Exe $Python -Arguments @('-m', 'pytest', '-v')
+    $pyRes.Output | Set-Content -LiteralPath (Join-Path $OutputDir 'pytest-windows.log') -Encoding UTF8
     $pyTail = (Get-Content -LiteralPath (Join-Path $OutputDir 'pytest-windows.log') -Tail 3) -join ' | '
-    Add-Result 'Windows pytest -v' $(if ($pyExit -eq 0) { 'PASS' } else { 'FAIL' }) $pyTail
+    Add-Result 'Windows pytest -v' $(if ($pyRes.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }) $pyTail
 
-    & node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs 2>&1 | Tee-Object -FilePath (Join-Path $OutputDir 'node-tests-windows.log') | Out-Null
-    $nodeExit = $LASTEXITCODE
+    $nodeFiles = @(Get-ChildItem -Path 'frontend-tests\*.test.cjs', 'browser-extension\tests\*.test.cjs' | ForEach-Object { $_.FullName })
+    $nodeRes = Invoke-NativeCaptured -Exe 'node' -Arguments (@('--test') + $nodeFiles)
+    $nodeRes.Output | Set-Content -LiteralPath (Join-Path $OutputDir 'node-tests-windows.log') -Encoding UTF8
     $nodeTail = (Get-Content -LiteralPath (Join-Path $OutputDir 'node-tests-windows.log') -Tail 6) -join ' | '
-    Add-Result 'Windows Node tests' $(if ($nodeExit -eq 0) { 'PASS' } else { 'FAIL' }) $nodeTail
+    Add-Result 'Windows Node tests' $(if ($nodeRes.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }) $nodeTail
 }
 
 # ---------------------------------------------------------------------------
