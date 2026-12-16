@@ -322,10 +322,10 @@ print(json.dumps(report, indent=2))
     $dnsJson | Set-Content -LiteralPath (Join-Path $OutputDir 'dns-corpus-report.json') -Encoding UTF8
     if ($dnsRes.ExitCode -eq 0) {
         $d = $dnsJson | ConvertFrom-Json
-        $b50 = $d.set1_blocked_50.rcodes.REFUSED
-        $e20Ref = if ($d.set2_education_20.rcodes.PSObject.Properties['REFUSED']) { $d.set2_education_20.rcodes.REFUSED } else { 0 }
-        $e20Err = $d.set2_education_20.errors.Count
-        $b50Err = $d.set1_blocked_50.errors.Count
+        $b50 = if ($d.set1_blocked_50.rcodes.PSObject.Properties['REFUSED']) { [int]$d.set1_blocked_50.rcodes.REFUSED } else { 0 }
+        $e20Ref = if ($d.set2_education_20.rcodes.PSObject.Properties['REFUSED']) { [int]$d.set2_education_20.rcodes.REFUSED } else { 0 }
+        $e20Err = @($d.set2_education_20.errors).Count
+        $b50Err = @($d.set1_blocked_50.errors).Count
         Add-Result 'DNS Set1 blocked_50 (>=48/50)' $(if ($b50 -ge 48 -and $b50Err -eq 0) { 'PASS' } else { 'FAIL' }) "REFUSED=$b50/50; errors=$b50Err"
         Add-Result 'DNS Set2 education_20 (0 FP)' $(if ($e20Ref -eq 0 -and $e20Err -eq 0) { 'PASS' } else { 'FAIL' }) "REFUSED=$e20Ref/20; errors=$e20Err"
         $gOk = ($d.safesearch_google[1] -join ' ') -match 'forcesafesearch\.google\.com'

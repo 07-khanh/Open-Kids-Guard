@@ -301,7 +301,7 @@ if ($null -ne $existingService) {
 Stop-AgentServiceAndProcesses -Name $ServiceName
 
 $targetDir = $rootFull
-$lockedFiles = Find-LockedFiles -Directory $rootFull
+$lockedFiles = @(Find-LockedFiles -Directory $rootFull)
 
 if ($lockedFiles.Count -gt 0) {
     Write-Host ''
@@ -358,7 +358,7 @@ if ($null -ne $existingService) {
         if (Test-Path -LiteralPath $releasesRoot -PathType Container) {
             foreach ($old in @(Get-ChildItem -LiteralPath $releasesRoot -Directory)) {
                 if ($old.FullName -eq $targetDir) { continue }
-                if ((Find-LockedFiles -Directory $old.FullName).Count -eq 0) {
+                if (@(Find-LockedFiles -Directory $old.FullName).Count -eq 0) {
                     Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
                 }
             }
