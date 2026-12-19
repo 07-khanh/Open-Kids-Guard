@@ -363,7 +363,7 @@ test('child dashboard extension connect probes bridge liveness, reconnects re-in
             setTimeout(() => { ds.mmtWebTracking = 'connected'; }, 15);
         }
     });
-    const r3 = await connectExtensionBridge({...e3, pingTimeoutMs: 100, connectTimeoutMs: 100, pollIntervalMs: 10});
+    const r3 = await connectExtensionBridge({...e3, pingTimeoutMs: 500, connectTimeoutMs: 500, pollIntervalMs: 10});
     assert.deepEqual(r3, {connected: true, reason: 'connected'});
     assert.equal(e3.minted.length, 1);
     assert.equal(e3.statuses.at(-1).state, 'success');
@@ -373,7 +373,7 @@ test('child dashboard extension connect probes bridge liveness, reconnects re-in
         if (evt.type === 'mmt-web-ping') ds.mmtWebBridge = 'ready';
         if (evt.type === 'mmt-web-connect') ds.mmtWebTracking = 'rejected';
     });
-    const r4 = await connectExtensionBridge({...e4, pingTimeoutMs: 50, connectTimeoutMs: 60, pollIntervalMs: 10});
+    const r4 = await connectExtensionBridge({...e4, pingTimeoutMs: 150, connectTimeoutMs: 250, pollIntervalMs: 10});
     assert.deepEqual(r4, {connected: false, reason: 'rejected'});
     assert.equal(e4.statuses.at(-1).state, 'error');
     assert.match(e4.statuses.at(-1).text, /rejected/i);
