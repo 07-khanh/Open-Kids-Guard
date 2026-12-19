@@ -43,9 +43,10 @@ def create_ipc_server_config(ipc_app, *, host='127.0.0.1', port=8765, log_dir=No
 class AgentService:
     def __init__(self, *, cache, clock, transport, identity, keys, bridge,
                  processes, dns_upstream, settings=None, dns_port=53, session_check=lambda: True,
-                 recovery_seconds=15, startup_tracker=None, log_dir=None):
+                 recovery_seconds=15, startup_tracker=None, log_dir=None, pre_lock_delay=3.0):
         self.startup_tracker = startup_tracker
         self.log_dir = log_dir if log_dir is not None else getattr(cache, 'directory', None)
+        self.pre_lock_delay = max(0.0, float(pre_lock_delay))
         self.cache, self.clock, self.transport = cache, clock, transport
         self.bridge, self.processes, self.settings = bridge, processes, settings
         self.dns_upstream, self.dns_port, self.session_check = dns_upstream, dns_port, session_check
@@ -120,8 +121,16 @@ class AgentService:
     async def manual_lock(self):
         async with self.desktop_operation:
             if self.active() and self.bridge.visible() and self.bridge.observe().unlocked:
-                await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe', 'Phụ huynh yêu cầu nghỉ ngay'))
-                await asyncio.to_thread(self.bridge.lock)
+                await asyncio.to_thread(self.bridge.notice, AppDecision('mmt-agent.exe', 'Phụ huynh yêu cầu nghỉ ngay. Máy sẽ khóa sau vài giây.'))
+                if self.pre_lock_delay > 0:
+                    await asyncio.sleep(self.pre_lock_delay)
+                if (
+                    self.active()
+                    and self.bridge.visible()
+                    and self.bridge.observe().unlocked
+                    and self.cache.get('command_state', {}).get('manual_lock', True)
+                ):
+                    await asyncio.to_thread(self.bridge.lock)
 
     async def fault(self, code):
         self.security('dns_unavailable', code)
@@ -194,7 +203,7 @@ class AgentService:
                     activity_sink=lambda value: self.collect('activity', value.model_dump(mode='json')),
                     security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
                     tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app,
-                    clock_uncertain=lambda: self.clock.uncertain,
+                    clock_uncertain=lambda: self.clock.uncertain, pre_lock_delay=self.pre_lock_delay,
                 )
                 self.worker.browser_timing = self.browser_timing
                 self.worker.app_timing = self.app_timing

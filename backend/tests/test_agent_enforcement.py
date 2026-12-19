@@ -664,3 +664,72 @@ def test_app_enforcer_explains_before_termination_and_aborts_if_notice_fails(tmp
             notice=lambda _: (_ for _ in ()).throw(RuntimeError("companion lost")),
         )
     assert not proc2.terminated
+
+
+def test_worker_pauses_between_lock_explanation_and_native_lock_and_aborts_on_stop(tmp_path):
+    import threading
+    import time
+
+    # 1. Schedule boundary lock: explanation arrives BEFORE lock, separated by pre_lock_delay.
+    start = MONDAY + timedelta(minutes=29, seconds=59)
+    bitmap = list("1" * 336)
+    bitmap[19] = "0"  # Monday 09:30 local time blocked
+    engine = counter(quota=3600, bitmap="".join(bitmap), start=start)
+    policy = SimpleNamespace(
+        daily_quotas=SimpleNamespace(weekday_seconds=3600, weekend_seconds=7200),
+        weekly_schedule="".join(bitmap), timezone="Asia/Ho_Chi_Minh",
+        expires_at=MONDAY + timedelta(days=7), device_id=uuid4(), child_id=uuid4(),
+        policy_id=uuid4(), app_rules=(),
+    )
+    events, notices, locks, timestamps = [], [], [], {}
+
+    def record_notice(decision):
+        notices.append(decision)
+        if "khóa" in decision.reason:
+            timestamps["notice"] = time.monotonic()
+
+    def record_lock():
+        timestamps["lock"] = time.monotonic()
+        locks.append(True)
+
+    tray = SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=record_notice)
+    store = CounterStore(tmp_path / "sched_counter", SimpleNamespace(protect=lambda value: value))
+    instance = EnforcementWorker(
+        policy=policy, counter=engine, store=store,
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=record_lock),
+        processes=lambda: [], activity_sink=events.append, security_sink=lambda _: None,
+        tray=tray, pre_lock_delay=0.08,
+    )
+    instance.step(monotonic=1, wall_time=start + timedelta(seconds=1), scan_apps=False)
+    assert locks == [True]
+    assert any("Đã đến giờ nghỉ theo lịch" in n.reason and "khóa sau vài giây" in n.reason for n in notices)
+    assert timestamps["lock"] - timestamps["notice"] >= 0.06
+    assert any(e.type == "locked" for e in events)
+
+    # 2. If worker stops during the pre-lock delay, wait wakes immediately and does NOT lock.
+    locks.clear()
+    events.clear()
+    engine2 = counter(quota=3600, bitmap="".join(bitmap), start=start)
+    store2 = CounterStore(tmp_path / "sched_counter2", SimpleNamespace(protect=lambda value: value))
+    instance2 = EnforcementWorker(
+        policy=policy, counter=engine2, store=store2,
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: locks.append(True)),
+        processes=lambda: [], activity_sink=events.append, security_sink=lambda _: None,
+        tray=SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=lambda _: None),
+        pre_lock_delay=3.0,
+    )
+
+    def cancel_soon():
+        time.sleep(0.05)
+        instance2._stopped = True
+        instance2._stop_event.set()
+
+    canceller = threading.Thread(target=cancel_soon)
+    canceller.start()
+    started = time.monotonic()
+    instance2.step(monotonic=1, wall_time=start + timedelta(seconds=1), scan_apps=False)
+    elapsed = time.monotonic() - started
+    canceller.join(timeout=1.0)
+    assert elapsed < 1.0
+    assert locks == []
+    assert not any(e.type == "locked" for e in events)

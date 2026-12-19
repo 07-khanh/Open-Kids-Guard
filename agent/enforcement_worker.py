@@ -6,6 +6,7 @@ tray sinks; credentials never enter this module. Run blocking adapters off the
 network event loop. Sampling deadline is one second; any gap >5s is not usage.
 """
 import asyncio
+import threading
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -22,7 +23,7 @@ class VisibilityUnavailable(RuntimeError):
 class EnforcementWorker:
     def __init__(self, *, policy, counter, store, session, processes, activity_sink,
                  security_sink, tray, emergency_hashes=frozenset(), restrictions_active=lambda: True,
-                 foreground=lambda: None, clock_uncertain=lambda: False):
+                 foreground=lambda: None, clock_uncertain=lambda: False, pre_lock_delay=0.0):
         """policy must already be verified against provisioned keys/device binding.
 
         tray exposes visible(), recover(), and notice(AppDecision); notice must
@@ -44,9 +45,11 @@ class EnforcementWorker:
         )
         self._expired_notice = False
         self._stopped = False
+        self._stop_event = threading.Event()
         self.restrictions_active = restrictions_active
         self.foreground = foreground
         self.clock_uncertain = clock_uncertain
+        self.pre_lock_delay = max(0.0, float(pre_lock_delay))
         self._foreground = None
         self._fraction = 0
         self.browser_timing = None
@@ -116,11 +119,23 @@ class EnforcementWorker:
             self.tray.notice(AppDecision("mmt-agent.exe", "Còn 1 phút trước khung giờ nghỉ. Hãy lưu bài."))
             self.event("quota_warning")
         if result.lock_reason and observation.unlocked:
-            # Explain before native locking; a later OS unlock cannot bypass an
-            # exhausted quota/schedule. No additional sixty seconds are granted.
-            self.tray.notice(AppDecision("mmt-agent.exe", "Đã đến giờ nghỉ theo lịch" if result.lock_reason == "schedule" else "Đã hết thời gian hôm nay"))
-            self.session.lock()
-            self.event("locked")
+            # Explain before native locking; pause briefly (<=3s, within the 5s
+            # schedule/urgent lock deadline) so the child can read the non-modal
+            # explanation before LockWorkStation blanks the desktop.
+            reason = (
+                "Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây."
+                if result.lock_reason == "schedule"
+                else "Đã hết thời gian hôm nay. Máy sẽ khóa sau vài giây."
+            )
+            self.tray.notice(AppDecision("mmt-agent.exe", reason))
+            if self.pre_lock_delay > 0:
+                if self._stop_event.wait(self.pre_lock_delay):
+                    return result
+                if not self.session.observe().unlocked:
+                    return result
+            if not self._stopped and self.tray.visible() and self.restrictions_active():
+                self.session.lock()
+                self.event("locked")
         if scan_apps:
             self.scan_apps()
         return result
@@ -149,6 +164,7 @@ class EnforcementWorker:
             # termination after each hash so cancellation never leaves enforcement
             # running silently in a surviving executor thread.
             self._stopped = True
+            self._stop_event.set()
 
     async def _app_loop(self):
         while True:

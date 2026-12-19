@@ -1314,3 +1314,46 @@ def test_agent_service_components_reloads_dns_filter_in_place_without_restarting
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+def test_manual_lock_pauses_for_explanation_and_aborts_if_unlocked_during_delay(cache):
+    async def exercise():
+        engine, _, _, key = setup_engine(cache)
+        cache.put('counter', engine.counter.state.dump())
+        events = []
+
+        bridge = engine.bridge
+        bridge.visible = lambda: True
+        bridge.observe = lambda: SessionObservation(True, 0)
+        bridge.notice = lambda decision: events.append(('notice', time.monotonic(), decision.reason))
+        bridge.lock = lambda: events.append(('lock', time.monotonic(), None))
+
+        service = AgentService(
+            cache=cache,
+            clock=engine.clock,
+            transport=SimpleNamespace(close=lambda: None),
+            identity=engine.identity,
+            keys={'lab': key.public_key()},
+            bridge=bridge,
+            processes=lambda: [],
+            dns_upstream=None,
+            dns_port=0,
+            pre_lock_delay=0.08,
+        )
+        # 1. Normal manual lock shows explanation, waits pre_lock_delay, then locks.
+        cache.put('command_state', {'manual_lock': True})
+        await service.manual_lock()
+        assert [e[0] for e in events] == ['notice', 'lock']
+        assert 'Phụ huynh yêu cầu nghỉ ngay' in events[0][2]
+        assert events[1][1] - events[0][1] >= 0.06
+
+        # 2. If unlock arrives during pre_lock_delay, lock is aborted.
+        events.clear()
+        cache.put('command_state', {'manual_lock': True})
+        task = asyncio.create_task(service.manual_lock())
+        await asyncio.sleep(0.02)
+        cache.put('command_state', {'manual_lock': False})
+        await task
+        assert [e[0] for e in events] == ['notice']
+
+    asyncio.run(exercise())

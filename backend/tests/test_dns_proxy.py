@@ -1262,6 +1262,8 @@ def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording()
             self.exists = True
             self.viewable = True
             self.updated_count = 0
+            self.full_update_calls = 0
+            self.deiconify_calls = 0
             self.focus_calls = 0
             self.lift_calls = 0
             self.protocols = {}
@@ -1275,6 +1277,10 @@ def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording()
             self.protocols[name] = callback
         def update_idletasks(self):
             self.updated_count += 1
+        def update(self):
+            self.full_update_calls += 1
+        def deiconify(self):
+            self.deiconify_calls += 1
         def winfo_exists(self):
             return self.exists
         def winfo_viewable(self):
@@ -1366,10 +1372,17 @@ def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording()
     mgr.dismiss()
 
     # 8. System notices (mmt-agent.exe) are never suppressed by dismissal cooldown,
-    # and recent_history stays bounded under a burst of 120 distinct domains.
+    #    raise and paint immediately (lift + update, and deiconify when reusing an open window),
+    #    and recent_history stays bounded under a burst of 120 distinct domains.
     sys_msg = {"message_id": str(uuid4()), "kind": "explanation", "name": "mmt-agent.exe",
                "reason": "Còn 1 phút", "author": "OGK-Agent"}
     assert mgr.handle(sys_msg, icon_visible=True).disposition == "displayed"
+    sys_win = created_windows[-1]
+    assert sys_win.lift_calls == 1 and sys_win.full_update_calls == 1
+    sys_lock_msg = {"message_id": str(uuid4()), "kind": "explanation", "name": "mmt-agent.exe",
+                    "reason": "Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây.", "author": "OGK-Agent"}
+    assert mgr.handle(sys_lock_msg, icon_visible=True).disposition == "updated"
+    assert sys_win.deiconify_calls == 1 and sys_win.lift_calls == 2 and sys_win.full_update_calls == 2
     mgr.dismiss()
     assert mgr.handle(sys_msg, icon_visible=True).disposition == "displayed"
     for i in range(120):

@@ -206,6 +206,13 @@ class BlockNoticeManager:
                 self.active_body = body
                 self.active_count = 1
             self._render_vars()
+            if not block:
+                if hasattr(self.window, 'deiconify'):
+                    self.window.deiconify()
+                if hasattr(self.window, 'lift'):
+                    self.window.lift()
+                if hasattr(self.window, 'update'):
+                    self.window.update()
             self.window.update_idletasks()
             viewable = bool(self.window.winfo_viewable())
             if not viewable:
@@ -221,6 +228,11 @@ class BlockNoticeManager:
         self.active_body = body
         self.active_count = 1
         self._render_vars()
+        if not block:
+            if hasattr(self.window, 'lift'):
+                self.window.lift()
+            if hasattr(self.window, 'update'):
+                self.window.update()
         self.window.update_idletasks()
         viewable = bool(self.window.winfo_viewable())
         if not viewable:
