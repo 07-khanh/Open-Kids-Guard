@@ -1,5 +1,5 @@
 import {API, node, table} from '/assets/v1-api.js';
-import {loadTransparency} from '/assets/v1-reports.js';
+import {loadTransparency, transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {refreshDeviceStatus} from './device-status.js';
@@ -10,6 +10,7 @@ const deviceStatus = document.querySelector('#device-status');
 const onboardingGuide = document.querySelector('#onboarding-guide');
 const status = document.querySelector('#status');
 let generation = 0, deviceGeneration = 0, polling = false, latestDevices = [], latestSelectedDevice = null;
+let lastTransparencySig = '', lastPendingRequestKey = '', lastHeartbeatKey = '', lastTransparencyPollAt = 0;
 const updateGuide = () => renderOnboardingGuide(onboardingGuide, {
     childrenCount: child.childNodes.length,
     devices: latestDevices,
@@ -48,18 +49,32 @@ async function commands() {
 async function deletions() {
     await loadWipes(api, document.querySelector('#deletions'));
 }
-async function refresh({includeDevices = true} = {}) {
-    await Promise.all(includeDevices ? [deletions(), syncDevices()] : [deletions()]);
+function hasActiveRequestDraft(controls) {
+    if (!controls) return false;
+    if (document.activeElement && controls.contains(document.activeElement)) return true;
+    return [...controls.querySelectorAll('input, textarea')].some(el => Boolean(el.value && el.value.trim()));
+}
+async function refreshTransparency({background = false} = {}) {
     if (!child.value) return;
     const selected = child.value, seq = ++generation;
-    // Render into a detached element so stale asynchronous responses cannot
-    // overwrite the currently selected child's view.
     const holder = node('div');
     const result = await loadTransparency(api, selected, holder, Number(document.querySelector('#range').value));
     if (seq !== generation || selected !== child.value) return;
-    document.querySelector('#transparency').replaceChildren(...holder.childNodes);
-    const controls = document.querySelector('#request-controls'); controls.replaceChildren();
-    for (const request of result.requests.filter(row => row.status === 'pending')) {
+    lastTransparencyPollAt = Date.now();
+    const sig = transparencySignature(result);
+    if (!background || sig !== lastTransparencySig) {
+        lastTransparencySig = sig;
+        document.querySelector('#transparency').replaceChildren(...holder.childNodes);
+    }
+    const pending = result.requests.filter(row => row.status === 'pending');
+    const pendingKey = pending.map(row => row.request_id).join(',');
+    const controls = document.querySelector('#request-controls');
+    if (background && (pendingKey === lastPendingRequestKey || hasActiveRequestDraft(controls))) {
+        return;
+    }
+    lastPendingRequestKey = pendingKey;
+    controls.replaceChildren();
+    for (const request of pending) {
         const form = node('form'), description = node('p', request.reason);
         const action = node('select', undefined, {'aria-label': 'Request decision'});
         for (const [value, label] of [['reply','Reply only'], ['deny','Deny'], ['add_15m','Approve 15 minutes'], ['unlock','Approve manual unlock'], ['allow_domain','Approve this explicit domain'], ['allow_app','Approve this enrolled executable']]) action.append(node('option', label, {value}));
@@ -84,13 +99,18 @@ async function refresh({includeDevices = true} = {}) {
         controls.append(form);
     }
     if (!controls.childNodes.length) controls.append(node('p', 'No pending requests.'));
+}
+async function refresh({includeDevices = true} = {}) {
+    await Promise.all(includeDevices ? [deletions(), syncDevices()] : [deletions()]);
+    if (!child.value) return;
+    await refreshTransparency({background: false});
     await commands();
 }
 async function loadPolicy() { editor.current = null; if (device.value) { const id = device.value, result = await api.call(devicePath() + '/policy'); if (id === device.value) editor.load(result); } updateGuide(); }
 async function loadChild() {
     generation++; deviceGeneration++;
     document.querySelector('#transparency').replaceChildren(); document.querySelector('#request-controls').replaceChildren();
-    editor.current = null; editor.setDirty(false); latestDevices = []; latestSelectedDevice = null; device.replaceChildren(); device.value = ''; deviceStatus.textContent = '';
+    editor.current = null; editor.setDirty(false); latestDevices = []; latestSelectedDevice = null; lastTransparencySig = ''; lastPendingRequestKey = ''; lastHeartbeatKey = ''; device.replaceChildren(); device.value = ''; deviceStatus.textContent = '';
     document.querySelector('#commands').replaceChildren();
     document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => { button.disabled = !child.value; });
     updateGuide();
@@ -159,11 +179,19 @@ document.querySelector('#revoke-device').onclick = () => run(async () => {
     message('Device revoked. Credentials and child PIN invalidated.');
     await loadChild();
 });
-// Poll device contact and delivery state without discarding unsaved policy edits.
+// Poll device contact, delivery state, and usage reports without discarding unsaved policy or request drafts.
 async function pollStatus() {
     if (!api.csrf || document.hidden || polling) return;
     polling = true;
-    try { await Promise.all([syncDevices(), commands(), deletions()]); }
+    try {
+        await Promise.all([syncDevices(), commands(), deletions()]);
+        const heartbeatKey = latestDevices.map(row => `${row.id}:${row.last_seen || 0}`).join(',');
+        const heartbeatChanged = heartbeatKey !== lastHeartbeatKey;
+        lastHeartbeatKey = heartbeatKey;
+        if (child.value && (heartbeatChanged || Date.now() - lastTransparencyPollAt >= 15000)) {
+            await refreshTransparency({background: true});
+        }
+    }
     finally { polling = false; }
 }
 setInterval(() => { run(pollStatus); }, 3000);

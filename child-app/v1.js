@@ -1,5 +1,5 @@
 import {API, node} from '/assets/v1-api.js';
-import {loadTransparency} from '/assets/v1-reports.js';
+import {loadTransparency, transparencySignature} from '/assets/v1-reports.js';
 import {submitChildRequest} from './request-submit.js';
 import {connectExtensionBridge} from './extension-connect.js';
 const api = new API(), statusText = document.querySelector('#status');
@@ -8,7 +8,7 @@ const reasonInput = requestForm.elements.reason;
 const requestSubmit = requestForm.querySelector('button[type="submit"], button:not([type="button"])');
 const requestFeedback = document.querySelector('#request-feedback');
 const reauthButton = document.querySelector('#reauth');
-let child, generation = 0;
+let child, generation = 0, polling = false, lastTransparencySig = '';
 const setStatus = (text, state = 'info') => {
     statusText.textContent = text;
     statusText.setAttribute('data-state', state);
@@ -37,11 +37,16 @@ function applyPendingAppeal() {
 
 captureAppealQuery();
 
-async function refresh() {
+async function refresh({background = false} = {}) {
     if (!child) return;
     const seq = ++generation, holder = node('div');
-    await loadTransparency(api, child.id, holder, Number(document.querySelector('#range').value));
-    if (seq === generation && child) document.querySelector('#reports').replaceChildren(...holder.childNodes);
+    const result = await loadTransparency(api, child.id, holder, Number(document.querySelector('#range').value));
+    if (seq !== generation || !child) return;
+    const sig = transparencySignature(result);
+    if (!background || sig !== lastTransparencySig) {
+        lastTransparencySig = sig;
+        document.querySelector('#reports').replaceChildren(...holder.childNodes);
+    }
 }
 
 const loginForm = document.querySelector('#login');
@@ -87,7 +92,7 @@ reauthButton?.addEventListener('click', () => {
 });
 
 document.querySelector('#logout').onclick = () => run(async () => {
-    await api.logout(); child = null; generation++;
+    await api.logout(); child = null; generation++; lastTransparencySig = '';
     document.querySelector('#reports').replaceChildren(); requestForm.reset();
     if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
     if (reauthButton) reauthButton.hidden = true;
@@ -110,5 +115,15 @@ requestForm.onsubmit = event => {
     });
 };
 
-document.querySelector('#refresh').onclick = () => run(refresh);
-document.querySelector('#range').onchange = () => run(refresh);
+document.querySelector('#refresh').onclick = () => run(() => refresh({background: false}));
+document.querySelector('#range').onchange = () => run(() => refresh({background: false}));
+
+// Periodically refresh reports while visible without discarding any unsaved request draft.
+async function pollReports() {
+    if (!child || !api.csrf || document.hidden || polling) return;
+    polling = true;
+    try { await refresh({background: true}); }
+    finally { polling = false; }
+}
+setInterval(() => { run(pollReports); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) run(pollReports); });

@@ -426,4 +426,16 @@ test('guided onboarding checklist, command error formatting, and schedule preset
     assert.equal(editor.slots[14].checked, true);
     assert.equal(editor.slots[41].checked, true);
     assert.equal(editor.slots[42].checked, false);
+
+    const {transparencySignature} = await moduleAt('backend/app/assets/v1-reports.js');
+    const baseData = {
+        report: {timezone: 'Asia/Ho_Chi_Minh', blocked_attempts: 2, daily: [{day: '2026-12-19', overall_seconds: 120, app_seconds: 60, domain_seconds: 60, blocked_apps: 1, blocked_domains: 1}]},
+        audit: [{id: 'a1'}],
+        requests: [{request_id: 'r1', status: 'pending', decided_at: null}],
+    };
+    const sig1 = transparencySignature(baseData);
+    assert.equal(sig1, transparencySignature(structuredClone(baseData)));
+    const updated = structuredClone(baseData);
+    updated.report.daily[0].overall_seconds = 180;
+    assert.notEqual(sig1, transparencySignature(updated));
 });

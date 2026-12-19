@@ -45,6 +45,13 @@ function summaryCard(kind, title, value, detail) {
     return card;
 }
 
+export function transparencySignature({report, audit, requests}) {
+    const daily = (report?.daily || []).map(row => `${row.day}:${row.overall_seconds}:${row.app_seconds}:${row.domain_seconds}:${row.blocked_apps}:${row.blocked_domains}`).join(',');
+    const reqs = (requests || []).map(row => `${row.request_id}:${row.status}:${row.decided_at || ''}`).join(',');
+    const audits = (audit || []).length;
+    return `${report?.timezone || ''}|${report?.blocked_attempts || 0}|${daily}|${reqs}|${audits}`;
+}
+
 export async function loadTransparency(api, childId, container, days = 7) {
     // The same owned endpoints and renderer serve parent and child.
     const path = `children/${encodeURIComponent(childId)}`;
