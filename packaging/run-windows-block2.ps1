@@ -266,12 +266,15 @@ print(json.dumps(summary))
         Add-Result 'Standard Child Account Group Check' $(if (-not $isAdmin) { 'PASS' } else { 'FAIL' }) "Account=$ChildAccount; InAdministrators=$isAdmin"
 
         $cred = New-Object System.Management.Automation.PSCredential($ChildAccount, (ConvertTo-SecureString $childPw -AsPlainText -Force))
+        $publicProbeOut = Join-Path $env:PUBLIC "ogk-acl-probe-$Timestamp.txt"
         $aclProbeOut = Join-Path $OutputDir 'child-acl-probe.txt'
         # Probe reading ProgramData\OGK-Agent and writing Program Files\OGK-Agent as standard non-admin user.
+        # Write probe output under C:\Users\Public (writable by child-test), then move into $OutputDir.
         $probeCmd = "powershell.exe -NoProfile -NonInteractive -Command `"try { Get-ChildItem '$agentData' -ErrorAction Stop | Out-Null; Write-Output 'PD_ALLOWED' } catch { Write-Output 'PD_DENIED' }; try { [IO.File]::WriteAllText('$InstallRoot\tamper-probe.tmp','x'); Write-Output 'PF_WRITE_ALLOWED' } catch { Write-Output 'PF_WRITE_DENIED' }`""
-        $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList "/c $probeCmd > `"$aclProbeOut`" 2>&1" -Credential $cred -WorkingDirectory $env:PUBLIC -WindowStyle Hidden -Wait -PassThru
+        $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList "/c $probeCmd > `"$publicProbeOut`" 2>&1" -Credential $cred -WorkingDirectory $env:PUBLIC -WindowStyle Hidden -Wait -PassThru
         Start-Sleep -Milliseconds 300
-        if (Test-Path -LiteralPath $aclProbeOut -PathType Leaf) {
+        if (Test-Path -LiteralPath $publicProbeOut -PathType Leaf) {
+            Move-Item -LiteralPath $publicProbeOut -Destination $aclProbeOut -Force
             $probeText = (Get-Content -LiteralPath $aclProbeOut -Raw)
             $pdDenied = ($probeText -match 'PD_DENIED')
             $pfDenied = ($probeText -match 'PF_WRITE_DENIED')

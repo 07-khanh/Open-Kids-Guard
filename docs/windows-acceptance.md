@@ -429,11 +429,61 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
        requiring a DB reset.
     3. Verified on CPython 3.13.7/macOS (2026-12-16): full pytest **382 passed,
        1 skipped** (375 sandboxed + 7 loopback/TLS), Node **22 passed, 1 skipped**,
-       `pip check` passed. Live Windows rapid `add_15m` re-verification remains
-       **pending**.
+       `pip check` passed. Live Windows rapid `add_15m` re-verification **passed**
+       on Windows 11 ARM64 (2026-12-19, below); native Windows 10/11 x64
+       re-verification remains **pending**.
+- **Comprehensive ARM64 compatibility & regression run (2026-12-16 – 2026-12-19, Windows 11 Home Build 26300 `Arch=ARM64`, Python 3.13.17 64-bit, Node v26.14.0, Edge `159.0.4402.55`, Chrome not installed):**
+  - **Preflight & Bundle self-check (`OGK-Agent.exe` SHA-256 `9F7D042FCC57F47434B1FCCB2291FED18BBEC120A5B1241843516AB90455F2A5`):**
+    PowerShell AST **0 parse errors** across `install-windows.ps1`,
+    `update-windows.ps1`, `build-windows.ps1`, `run-windows-acceptance.ps1`.
+    `self-check` **passed** with `dns_udp_connreset_disabled=True`,
+    `dns_ipv6_listening=True`, `dns_in_place_reload=True`,
+    `command_skew_guard=True`.
+  - **Guided server & lock-safe updater:** `backend.scripts.setup_server --launch`
+    provisioned clean HTTPS/keys/public-trust on macOS; `install-windows.ps1 -Mode Update`
+    stopped `OGKAgentService`, confirmed 0 remaining `OGK-Agent` processes and 0
+    locked files, preserved `C:\ProgramData\OGK-Agent`, verified installed
+    `self-check`, and started `OGKAgentService` (`LocalSystem`, Session 0 + Session 1
+    companion running cleanly with `CREATE_NO_WINDOW` fix `1f7b49f`).
+  - **DNS, SafeSearch, NT6 & Retention (`run-windows-acceptance.ps1`):**
+    `Set1 blocked_50`: **50/50 REFUSED (0 errors)**; `Set2 education_20`:
+    **0/20 REFUSED (0 errors)**; Google & Bing SafeSearch **PASS**;
+    `tongdai111.vn` **`NOERROR` PASS**; `startup-diagnostics.log` delta during
+    corpus run: **0 new restart/error lines**; Disposable 90-day Retention CLI
+    **PASS** (`v1_activity: 1` purged, `keep.example` survived).
+  - **Windows automated test suites:** `pip check` clean; Node tests **24/24
+    passed (0 skipped, including real headless browser test)**; pytest **386/389
+    passed** on Saturday 2026-12-19 (the 3 failures were weekday-hardcoded
+    assertions vs. correct 7,200s weekend quota, fixed in `e2c5b85`).
+  - **Phase C1 Edge extension & NT5/NT6 checks:** All 6 checks **passed**
+    (disk cache, open tabs, BFCache, omnibox dedup vs. InPrivate fallback,
+    unblock + `tongdai111.vn`/school portal exempt vs. `111.vn`/`vietsi.net`
+    blocked, stale-session/CSRF inline error feedback, disable/re-enable bridge
+    reattach, full browser restart `OFF` notice, and parent/child summary-card
+    report parity).
+  - **Automated Block 2 evidence (`run-windows-block2.ps1`, `ogk-block2-evidence-20261219-141056`):**
+    - Rapid 6× `add_15m`: **PASS — 6/6 `applied`**, `0` `untrusted_command_time`
+      failures, latency **`min=646 ms, max=3,038 ms`** (≤5s).
+    - Policy publish → in-place DNS reload: **PASS — `v34` synced in `51.7 s`**
+      (≤60s) via `dns_filter_reloaded` without dropping port 53.
+    - C3 renamed executable SHA-256 (`game.exe` enrolled under
+      `enrolled_original.exe`): baseline **PASS**, termination within 10s
+      **PASS**, binary-replacement hash-cache invalidation (`v2` stayed running
+      5s with new SHA-256) **PASS**.
+    - M7 visibility & recovery: Explorer restart recovery **PASS** (`Service=Running`,
+      `OGKProcesses=2`), companion kill → service stop **PASS (`7.6 s`, ≤15s)**,
+      SCM recovery did **not** restart after 10s **PASS**, DNS restored off
+      `127.0.0.1` (`8=192.168.64.1`) **PASS**.
+    - M10 `-3h` clock rollback: **PASS** (`used_before=2711s`, `used_after=2711s`,
+      clock restored).
+    - Orderly stop DNS & Secure DNS rollback: **PASS** (`8=192.168.64.1`,
+      `EdgeDoH=(absent/restored)`, `ChromeDoH=(absent/restored)`).
+    - Standard non-admin account `child-test` created (`InAdministrators=False`);
+      non-admin ACL probe output path moved to `C:\Users\Public` for clean
+      re-verification.
 - These compatibility notes are recorded separately; **all** native Windows
-  10/11 x64 checklist items above and the guided installation/onboarding
-  deliverable remain **pending**.
+  10/11 x64 (`AMD64`) checklist items above, physical lock-screen/1-hour/reboot
+  checks, two-device demo, and Chrome browser checks remain **pending**.
 
 ## Manual two-device demo and sign-off
 
