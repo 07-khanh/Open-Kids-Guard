@@ -179,7 +179,7 @@ if (Should-Run 'Preflight') {
     )
     Add-Result 'Declared Browsers' 'INFO' "Edge=$edgeVer; Chrome=$chromeVer"
 
-    foreach ($psFile in @('packaging\install-windows.ps1', 'packaging\update-windows.ps1', 'packaging\build-windows.ps1', 'packaging\run-windows-acceptance.ps1')) {
+    foreach ($psFile in @('packaging\install-windows.ps1', 'packaging\update-windows.ps1', 'packaging\build-windows.ps1', 'packaging\run-windows-acceptance.ps1', 'packaging\run-windows-block2.ps1')) {
         $fullPs = Join-Path $RepoRoot $psFile
         try {
             Test-PowerShellAst -ScriptPath $fullPs

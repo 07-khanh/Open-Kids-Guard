@@ -268,6 +268,24 @@ def test_bundle_check_and_windows_acceptance_harness_invariants():
     for ps_path in sorted((ROOT / 'packaging').glob('*.ps1')):
         ps_path.read_text(encoding='utf-8').encode('ascii')
 
+    block2 = (ROOT / 'packaging' / 'run-windows-block2.ps1').read_text(encoding='utf-8')
+    for required in (
+        'RapidAdd15m',
+        'Acls',
+        'AppBlock',
+        'Visibility',
+        'ClockTamper',
+        'DnsRollback',
+        'enrolled_original.exe',
+        'dns_filter_reloaded',
+        'Read-Host',
+        'AsSecureString',
+        'ZeroFreeBSTR',
+        'summary.md',
+    ):
+        assert required in block2, f'Missing invariant in run-windows-block2.ps1: {required}'
+    assert '--confirm-reset' not in block2
+
 
 def test_windows_prelogin_error_1008_and_no_console_window_flags(monkeypatch):
     import subprocess as sp
