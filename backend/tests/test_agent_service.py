@@ -285,8 +285,11 @@ def test_offline_batch_retry_reconnect_quota_and_transparency(server, cache):
         assert cache.rows('activity')[0][0] == delivery_id
         await engine.upload()
         assert not cache.rows('activity')
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo(policy.timezone)).date()
+        base = policy.daily_quotas.weekend_seconds if today.weekday() >= 5 else policy.daily_quotas.weekday_seconds
         await engine.cycle()
-        assert engine.remaining() == 5355
+        assert engine.remaining() == base - 45
         await engine.cycle()
         with sessions() as db:
             assert db.query(m.Activity).count() == 1
@@ -524,27 +527,30 @@ def test_two_device_offline_usage_reconciles_once_and_grant_is_shared(server, ca
     async def exercise():
         first = enrolled_engine(cache, client, ids, first_tokens, first_policy)
         second = enrolled_engine(other, client, ids, second_tokens, second_policy)
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo(first.policy.timezone)).date()
+        base = first.policy.daily_quotas.weekend_seconds if today.weekday() >= 5 else first.policy.daily_quotas.weekday_seconds
         first.counter.state.used_seconds = 60
         second.counter.state.used_seconds = 100
         await first.cycle()
         await second.cycle()
         await first.cycle()
-        assert first.remaining() == second.remaining() == 5240
+        assert first.remaining() == second.remaining() == base - 160
         first.online = second.online = False
         first.counter.state.used_seconds += 10
         second.counter.state.used_seconds += 20
-        assert first.remaining() == 5230 and second.remaining() == 5220
+        assert first.remaining() == base - 170 and second.remaining() == base - 180
         await first.cycle()
         await second.cycle()
         await first.cycle()
-        assert first.remaining() == second.remaining() == 5210
+        assert first.remaining() == second.remaining() == base - 190
         issued = client.post(f"/api/v1/devices/{first_tokens['device_id']}/commands", headers=headers,
                              json={'action': 'add_15m'}).json()
         await first.deliver(issued)
         await first.deliver(issued)
         await first.cycle()
         await second.cycle()
-        assert first.remaining() == second.remaining() == 6110
+        assert first.remaining() == second.remaining() == base - 190 + 900
         from app import core_models as m
         with sessions() as db:
             assert db.query(m.QuotaGrant).count() == 1
@@ -1144,7 +1150,9 @@ def test_failed_and_expired_add_15m_grants_excluded_from_server_limit_including_
     tokens, _ = enroll(client, ids, headers)
     envelope = publish(client, ids, tokens, headers)
     engine = enrolled_engine(cache, client, ids, tokens, envelope)
-    base_limit = engine.policy.daily_quotas.weekend_seconds if NOW.weekday() >= 5 else engine.policy.daily_quotas.weekday_seconds
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo(engine.policy.timezone)).date()
+    base_limit = engine.policy.daily_quotas.weekend_seconds if today.weekday() >= 5 else engine.policy.daily_quotas.weekday_seconds
 
     async def exercise():
         await engine.cycle()
