@@ -71,7 +71,8 @@ class AgentService:
                                     observation=SessionObservation(False, 300))
         self._mark('init_sync_engine')
         self.engine = SyncEngine(cache=cache, clock=clock, transport=transport, identity=identity,
-            keys=keys, counter=self.counter, bridge=bridge, on_policy=self.on_policy, on_command=self.on_command)
+            keys=keys, counter=self.counter, bridge=bridge, on_policy=self.on_policy, on_command=self.on_command,
+            diagnostic_log=self._log_dns_event)
         self._mark('accept_cached_policy')
         self.engine.accept_policy(saved, cached=True)
         self.counter.remaining_override = self.engine.remaining

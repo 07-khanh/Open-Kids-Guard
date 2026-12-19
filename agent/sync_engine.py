@@ -92,10 +92,12 @@ class CommandProcessor:
 
 class SyncEngine:
     def __init__(self, *, cache, clock, transport, identity, keys, counter, bridge,
-                 on_policy, on_command):
+                 on_policy, on_command, diagnostic_log=None, retry_seconds=10.0):
         self.cache, self.clock, self.transport = cache, clock, transport
         self.identity, self.keys, self.counter, self.bridge = identity, keys, counter, bridge
         self.on_policy = on_policy
+        self._diagnostic_log = diagnostic_log
+        self.retry_seconds = max(0.05, float(retry_seconds))
         self.policy = None
         self.online = False
         self.wiped = False
@@ -351,7 +353,7 @@ class SyncEngine:
                 self.counter.state.reset_state = reset
             from agent.time_enforcer import SessionObservation
             from agent.local_cache import SQLiteCounterStore
-            self.counter.tick(monotonic=self.counter._mono, wall_time=instant,
+            self.counter.tick(monotonic=None, wall_time=instant,
                               observation=SessionObservation(False, 300))
             SQLiteCounterStore(self.cache).save(self.counter.state)
         if self.policy is None:
@@ -446,14 +448,23 @@ class SyncEngine:
     async def heartbeat_loop(self):
         while True:
             started = time.monotonic()
+            failed = False
             try:
                 await self.cycle(include_uploads=False)
-            except (httpx.HTTPError, OSError, ValueError):
+            except (httpx.HTTPError, OSError, ValueError) as exc:
                 self.online = False
+                failed = True
+                if self._diagnostic_log is not None:
+                    self._diagnostic_log(
+                        'heartbeat_failed',
+                        error_type=type(exc).__name__,
+                        detail=str(exc)[:180],
+                    )
             if self.wiped:
                 return
+            interval = self.retry_seconds if failed else 60
             try:
-                await asyncio.wait_for(self.wakeup.wait(), timeout=max(0, 60 - (time.monotonic() - started)))
+                await asyncio.wait_for(self.wakeup.wait(), timeout=max(0, interval - (time.monotonic() - started)))
             except TimeoutError:
                 pass
             self.wakeup.clear()

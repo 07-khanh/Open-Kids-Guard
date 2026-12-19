@@ -4,6 +4,7 @@ An anchor must originate from trusted provisioning/server time. Persist every ti
 before applying effects. A new process cannot reuse an old monotonic reading: it
 retains usage and freezes day rollover until trusted reconciliation.
 """
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -84,6 +85,7 @@ class TimeEnforcer:
         state.trusted_time = state.trusted_time.astimezone(timezone.utc)
         self.policy, self.state = policy, state
         self._mono, self._observation = monotonic, observation
+        self._lock = threading.RLock()
         self._wall = None
         self._rollback = False
         self._reboot_reported = state.rollover_trusted
@@ -103,12 +105,19 @@ class TimeEnforcer:
 
     def reconcile_time(self, trusted_time):
         """Only authenticated server/local-parent recovery may call this method."""
-        if trusted_time.tzinfo is None or trusted_time < self.state.trusted_time:
-            raise ValueError("trusted time cannot move backwards")
-        self.state.trusted_time = trusted_time.astimezone(timezone.utc)
-        self.state.rollover_trusted = True
+        with self._lock:
+            if trusted_time.tzinfo is None or trusted_time < self.state.trusted_time:
+                raise ValueError("trusted time cannot move backwards")
+            self.state.trusted_time = trusted_time.astimezone(timezone.utc)
+            self.state.rollover_trusted = True
 
     def tick(self, *, monotonic, wall_time, observation):
+        with self._lock:
+            if monotonic is None:
+                monotonic = self._mono
+            return self._tick_locked(monotonic=monotonic, wall_time=wall_time, observation=observation)
+
+    def _tick_locked(self, *, monotonic, wall_time, observation):
         if wall_time.tzinfo is None:
             raise ValueError("wall time must be aware")
         elapsed = monotonic - self._mono
@@ -182,5 +191,6 @@ class TimeEnforcer:
             self.state.schedule_warned = boundary_id
         self.state.trusted_time = end
         self._mono, self._observation = monotonic, observation
+        self._lock = threading.RLock()
         return TickResult(remaining, warnings, schedule_warning,
                           "schedule" if not allowed else "quota" if remaining == 0 else None, fault)

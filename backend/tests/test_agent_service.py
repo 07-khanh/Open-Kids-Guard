@@ -1357,3 +1357,43 @@ def test_manual_lock_pauses_for_explanation_and_aborts_if_unlocked_during_delay(
         assert [e[0] for e in events] == ['notice']
 
     asyncio.run(exercise())
+
+
+def test_heartbeat_loop_logs_failure_and_retries_quickly_and_counter_tick_none_is_safe(cache):
+    async def exercise():
+        engine, _, _, _ = setup_engine(cache)
+        diag = []
+        engine._diagnostic_log = lambda event, **fields: diag.append((event, fields))
+        engine.retry_seconds = 0.05
+
+        # Counter tick with monotonic=None stays safe after monotonic advances.
+        now = engine.clock.now()
+        engine.counter.tick(monotonic=engine.counter._mono + 5.0, wall_time=now + timedelta(seconds=5),
+                            observation=SessionObservation(True, 0))
+        res = engine.counter.tick(monotonic=None, wall_time=now + timedelta(seconds=5),
+                                  observation=SessionObservation(False, 300))
+        assert res.clock_fault is None
+
+        attempts = []
+        done = asyncio.Event()
+
+        async def flaky_cycle(*, include_uploads=True):
+            attempts.append(time.monotonic())
+            if len(attempts) == 1:
+                raise httpx.ConnectError('transient lan glitch')
+            done.set()
+
+        engine.cycle = flaky_cycle
+        task = asyncio.create_task(engine.heartbeat_loop())
+        try:
+            await asyncio.wait_for(done.wait(), timeout=1.0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        assert len(attempts) >= 2
+        assert attempts[1] - attempts[0] < 0.5
+        assert diag and diag[0][0] == 'heartbeat_failed'
+        assert diag[0][1]['error_type'] == 'ConnectError'
+
+    asyncio.run(exercise())
