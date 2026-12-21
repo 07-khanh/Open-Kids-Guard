@@ -326,9 +326,18 @@ class DNSProxy:
                 if question.rdtype != dns.rdatatype.CNAME:
                     safe_query = dns.message.make_query(target, question.rdtype)
                     safe = await self.forward(safe_query)
-                    if safe.rcode() != dns.rcode.NOERROR or not any(rr.rdtype == question.rdtype for rr in safe.answer):
+                    if safe.rcode() != dns.rcode.NOERROR:
                         raise ValueError("SafeSearch mapping unavailable")
-                    response.answer.extend(copy.deepcopy(safe.answer))
+                    if any(rr.rdtype == question.rdtype for rr in safe.answer):
+                        response.answer.extend(copy.deepcopy(safe.answer))
+                    elif question.rdtype == dns.rdatatype.AAAA:
+                        # Valid IPv4-only SafeSearch target (NOERROR with 0 AAAA
+                        # RRs / NODATA, e.g. strict.bing.com): preserve CNAME and
+                        # authority SOA without raising a false SERVFAIL or fault.
+                        if safe.authority:
+                            response.authority.extend(copy.deepcopy(safe.authority))
+                    else:
+                        raise ValueError("SafeSearch mapping unavailable")
                 return response
             result = await self.forward(query)
             if active and not decision.exempt:

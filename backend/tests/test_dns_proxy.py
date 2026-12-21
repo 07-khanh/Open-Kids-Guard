@@ -98,6 +98,21 @@ def test_table_and_appendix_counts():
         "education": 20, "child_entertainment": 10, "social_media": 8, "games": 7,
         "doh": 5, "simulated_blocked_10": 10, "blocked_50": 50}
     assert len(set(CORPUS["blocked_50"])) == 50
+    # Real safe public registrable domains back education/entertainment/social/games,
+    # while age_inappropriate/simulated_blocked_10 stay strictly .example placeholders.
+    for group, expected in (
+        ("education", "education"),
+        ("child_entertainment", "entertainment"),
+        ("social_media", "social"),
+        ("games", "games"),
+    ):
+        for name in CORPUS[group]:
+            assert not name.endswith(".example"), (group, name)
+            assert table.registrable(name) == name, (group, name)
+            assert table.categories.get(name).value == expected, (group, name)
+    assert all(name.endswith(".example") for name in CORPUS["simulated_blocked_10"])
+    assert sum(not name.endswith(".example") for name in CORPUS["blocked_50"]) == 40
+    assert sum(name.endswith(".example") for name in CORPUS["blocked_50"]) == 10
 
 
 def test_registrable_psl_wildcard_exception_private_and_idna():
@@ -1550,3 +1565,75 @@ def test_dns_proxy_replace_filter_updates_rules_clears_cache_and_logs_redacted_d
         assert target not in log_text
 
     asyncio.run(check())
+
+
+def test_safesearch_aaaa_nodata_returns_noerror_cname_without_fault_while_a_missing_fails_closed():
+    """P2-4: IPv4-only SafeSearch targets returning NOERROR NODATA for AAAA must not SERVFAIL/fault."""
+    async def check():
+        mode = ["nodata"]
+
+        async def upstream(q):
+            reply = dns.message.make_response(q)
+            question = q.question[0]
+            if mode[0] == "nodata":
+                # Valid IPv4-only upstream: A returns IPv4, AAAA returns NOERROR + SOA (0 AAAA RRs).
+                if question.rdtype == dns.rdatatype.A:
+                    reply.answer.append(dns.rrset.from_text(question.name, 60, "IN", "A", "204.79.197.220"))
+                elif question.rdtype == dns.rdatatype.AAAA:
+                    reply.authority.append(dns.rrset.from_text(
+                        "bing.com.", 60, "IN", "SOA",
+                        "ns1.bing.com. hostmaster.bing.com. 1 3600 600 86400 60",
+                    ))
+            elif mode[0] == "empty_a":
+                # Missing A record on A query must still fail closed.
+                pass
+            elif mode[0] == "servfail_aaaa":
+                reply.set_rcode(dns.rcode.SERVFAIL)
+            return reply
+
+        proxy = make_proxy(upstream=upstream)
+
+        # 1. AAAA NODATA returns NOERROR + CNAME + SOA, zero faults and zero tray popups.
+        res_aaaa = await proxy.resolve(query("www.bing.com", "AAAA"))
+        assert res_aaaa.rcode() == dns.rcode.NOERROR
+        assert len(res_aaaa.answer) == 1
+        assert res_aaaa.answer[0][0].target.to_text() == "strict.bing.com."
+        assert len(res_aaaa.authority) == 1
+        assert proxy.faults == []
+        assert proxy.tray.notices == []
+
+        # 2. A query still resolves CNAME + A cleanly.
+        res_a = await proxy.resolve(query("www.bing.com", "A"))
+        assert res_a.rcode() == dns.rcode.NOERROR
+        assert res_a.answer[0][0].target.to_text() == "strict.bing.com."
+        assert res_a.answer[1][0].address == "204.79.197.220"
+
+        # 3. Missing A record on A query fails closed with SERVFAIL + fault.
+        mode[0] = "empty_a"
+        proxy.cache.clear()
+        res_bad_a = await proxy.resolve(query("www.bing.com", "A"))
+        assert res_bad_a.rcode() == dns.rcode.SERVFAIL
+        assert proxy.faults == ["safesearch_unavailable"]
+
+        # 4. Upstream SERVFAIL on AAAA still fails closed with SERVFAIL + fault.
+        mode[0] = "servfail_aaaa"
+        res_bad_aaaa = await proxy.resolve(query("www.bing.com", "AAAA"))
+        assert res_bad_aaaa.rcode() == dns.rcode.SERVFAIL
+        assert len(proxy.faults) == 2
+
+    asyncio.run(check())
+
+
+def test_windows_acceptance_dns_script_requires_noerror_answers_and_ascii():
+    """P1-5: Acceptance harness must remain pure ASCII and reject NXDOMAIN/SERVFAIL/empty answers."""
+    from pathlib import Path
+    script_path = Path(__file__).resolve().parents[2] / "packaging" / "run-windows-acceptance.ps1"
+    raw = script_path.read_bytes()
+    assert all(b < 128 for b in raw), "run-windows-acceptance.ps1 must stay pure ASCII for PowerShell 5.1"
+    text = raw.decode("ascii")
+    assert "noerror_with_answers" in text
+    assert "$e20NoErr -eq 20" in text
+    assert "$d.nt6_tongdai111[0] -eq 'NOERROR' -and $nt6Ans -ge 1" in text
+    assert "safesearch_bing_aaaa" in text
+    for group in ("education", "child_entertainment", "social_media", "games", "doh", "simulated_blocked_10"):
+        assert f"'{group}'" in text

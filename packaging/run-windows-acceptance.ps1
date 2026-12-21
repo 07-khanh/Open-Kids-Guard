@@ -295,13 +295,34 @@ def ask(name, rdtype='A', server='127.0.0.1'):
 
 def run_set(names):
     counts = {}
+    noerror_with_answers = 0
+    refused = 0
+    non_noerror = []
+    empty_noerror = []
     errors = []
     for host in names:
         rc, ans = ask(host)
         counts[rc] = counts.get(rc, 0) + 1
+        if rc == 'REFUSED':
+            refused += 1
+        if rc == 'NOERROR':
+            if len(ans) >= 1:
+                noerror_with_answers += 1
+            else:
+                empty_noerror.append(host)
+        else:
+            non_noerror.append((host, rc))
         if rc.startswith('ERR:'):
             errors.append((host, rc, ans))
-    return {'total': len(names), 'rcodes': counts, 'errors': errors[:10]}
+    return {
+        'total': len(names),
+        'rcodes': counts,
+        'refused': refused,
+        'noerror_with_answers': noerror_with_answers,
+        'empty_noerror': empty_noerror[:10],
+        'non_noerror': non_noerror[:10],
+        'errors': errors[:10],
+    }
 
 report = {
     'set1_blocked_50': run_set(corpus['blocked_50']),
@@ -311,7 +332,11 @@ report = {
         for group in ('education', 'child_entertainment', 'social_media', 'games', 'doh', 'simulated_blocked_10')
     },
     'safesearch_google': ask('www.google.com', 'CNAME'),
+    'safesearch_google_a': ask('www.google.com', 'A'),
+    'safesearch_google_aaaa': ask('www.google.com', 'AAAA'),
     'safesearch_bing': ask('www.bing.com', 'CNAME'),
+    'safesearch_bing_a': ask('www.bing.com', 'A'),
+    'safesearch_bing_aaaa': ask('www.bing.com', 'AAAA'),
     'nt6_tongdai111': ask('tongdai111.vn', 'A'),
     'non_exempt_111vn': ask('111.vn', 'A'),
 }
@@ -322,17 +347,46 @@ print(json.dumps(report, indent=2))
     $dnsJson | Set-Content -LiteralPath (Join-Path $OutputDir 'dns-corpus-report.json') -Encoding UTF8
     if ($dnsRes.ExitCode -eq 0) {
         $d = $dnsJson | ConvertFrom-Json
-        $b50 = if ($d.set1_blocked_50.rcodes.PSObject.Properties['REFUSED']) { [int]$d.set1_blocked_50.rcodes.REFUSED } else { 0 }
-        $e20Ref = if ($d.set2_education_20.rcodes.PSObject.Properties['REFUSED']) { [int]$d.set2_education_20.rcodes.REFUSED } else { 0 }
-        $e20Err = @($d.set2_education_20.errors).Count
+        $b50 = [int]$d.set1_blocked_50.refused
         $b50Err = @($d.set1_blocked_50.errors).Count
-        Add-Result 'DNS Set1 blocked_50 (>=48/50)' $(if ($b50 -ge 48 -and $b50Err -eq 0) { 'PASS' } else { 'FAIL' }) "REFUSED=$b50/50; errors=$b50Err"
-        Add-Result 'DNS Set2 education_20 (0 FP)' $(if ($e20Ref -eq 0 -and $e20Err -eq 0) { 'PASS' } else { 'FAIL' }) "REFUSED=$e20Ref/20; errors=$e20Err"
-        $gOk = ($d.safesearch_google[1] -join ' ') -match 'forcesafesearch\.google\.com'
-        $bOk = ($d.safesearch_bing[1] -join ' ') -match 'strict\.bing\.com'
-        Add-Result 'SafeSearch DNS (Google & Bing)' $(if ($gOk -and $bOk) { 'PASS' } else { 'FAIL' }) "Google=$gOk; Bing=$bOk"
-        $nt6Ok = ($d.nt6_tongdai111[0] -ne 'REFUSED' -and -not ($d.nt6_tongdai111[0] -like 'ERR:*'))
-        Add-Result 'NT6 Hotline (tongdai111.vn)' $(if ($nt6Ok) { 'PASS' } else { 'FAIL' }) "rcode=$($d.nt6_tongdai111[0])"
+        Add-Result 'DNS Set1 blocked_50 (>=48/50 REFUSED)' $(if ($b50 -ge 48 -and $b50Err -eq 0) { 'PASS' } else { 'FAIL' }) "REFUSED=$b50/50; errors=$b50Err"
+
+        $e20Ref = [int]$d.set2_education_20.refused
+        $e20NoErr = [int]$d.set2_education_20.noerror_with_answers
+        $e20Err = @($d.set2_education_20.errors).Count
+        Add-Result 'DNS Set2 education_20 (0 FP, NOERROR+ans)' $(if ($e20Ref -eq 0 -and $e20NoErr -eq 20 -and $e20Err -eq 0) { 'PASS' } else { 'FAIL' }) "NOERROR_ANS=$e20NoErr/20; REFUSED=$e20Ref/20; errors=$e20Err"
+
+        $appendixSpecs = @(
+            @{ Name = 'education';            Mode = 'allow'; Total = 20 },
+            @{ Name = 'child_entertainment';  Mode = 'allow'; Total = 10 },
+            @{ Name = 'social_media';         Mode = 'block'; Total = 8  },
+            @{ Name = 'games';                Mode = 'block'; Total = 7  },
+            @{ Name = 'doh';                  Mode = 'block'; Total = 5  },
+            @{ Name = 'simulated_blocked_10'; Mode = 'block'; Total = 10 }
+        )
+        foreach ($spec in $appendixSpecs) {
+            $grp = $d.set3_appendix.($spec.Name)
+            $grpErr = @($grp.errors).Count
+            if ($spec.Mode -eq 'allow') {
+                $ok = ([int]$grp.refused -eq 0 -and [int]$grp.noerror_with_answers -eq $spec.Total -and $grpErr -eq 0)
+                Add-Result "DNS Appendix $($spec.Name) (allow)" $(if ($ok) { 'PASS' } else { 'FAIL' }) "NOERROR_ANS=$($grp.noerror_with_answers)/$($spec.Total); REFUSED=$($grp.refused); errors=$grpErr"
+            } else {
+                $ok = ([int]$grp.refused -eq $spec.Total -and $grpErr -eq 0)
+                Add-Result "DNS Appendix $($spec.Name) (block)" $(if ($ok) { 'PASS' } else { 'FAIL' }) "REFUSED=$($grp.refused)/$($spec.Total); errors=$grpErr"
+            }
+        }
+
+        $gCname = ($d.safesearch_google[1] -join ' ') -match 'forcesafesearch\.google\.com'
+        $gA = ($d.safesearch_google_a[0] -eq 'NOERROR' -and @($d.safesearch_google_a[1]).Count -ge 1)
+        $gAAAA = ($d.safesearch_google_aaaa[0] -eq 'NOERROR')
+        $bCname = ($d.safesearch_bing[1] -join ' ') -match 'strict\.bing\.com'
+        $bA = ($d.safesearch_bing_a[0] -eq 'NOERROR' -and @($d.safesearch_bing_a[1]).Count -ge 1)
+        $bAAAA = ($d.safesearch_bing_aaaa[0] -eq 'NOERROR')
+        Add-Result 'SafeSearch DNS (Google & Bing CNAME/A/AAAA)' $(if ($gCname -and $gA -and $gAAAA -and $bCname -and $bA -and $bAAAA) { 'PASS' } else { 'FAIL' }) "Google(CNAME=$gCname,A=$gA,AAAA=$gAAAA); Bing(CNAME=$bCname,A=$bA,AAAA=$bAAAA)"
+
+        $nt6Ans = @($d.nt6_tongdai111[1]).Count
+        $nt6Ok = ($d.nt6_tongdai111[0] -eq 'NOERROR' -and $nt6Ans -ge 1)
+        Add-Result 'NT6 Hotline (tongdai111.vn NOERROR+ans)' $(if ($nt6Ok) { 'PASS' } else { 'FAIL' }) "rcode=$($d.nt6_tongdai111[0]); answers=$nt6Ans"
     } else {
         Add-Result 'DNS Corpus Run' 'FAIL' "Python DNS check exited $($dnsRes.ExitCode) (see dns-corpus-report.json)"
     }

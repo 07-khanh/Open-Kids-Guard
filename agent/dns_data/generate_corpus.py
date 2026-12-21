@@ -19,6 +19,44 @@ SCENARIOS = {
 }
 
 
+# Safe real public apex domains already reviewed in categories.csv for live
+# Windows DNS acceptance (zero false positives on real educational domains,
+# real social/games blocking under age 6-11 defaults). Adult/age-inappropriate
+# entries remain strictly reserved .example placeholders per SPEC F2.
+REAL_CORPUS = {
+    "education": [
+        "khanacademy.org", "wikipedia.org", "wikimedia.org", "wiktionary.org", "wikibooks.org",
+        "gutenberg.org", "archive.org", "openlibrary.org", "nasa.gov", "britannica.com",
+        "dictionary.com", "duolingo.com", "code.org", "desmos.com", "geogebra.org",
+        "mit.edu", "edx.org", "coursera.org", "ted.com", "moet.gov.vn",
+    ],
+    "child_entertainment": [
+        "pbskids.org", "sesamestreet.org", "nickjr.com", "disney.com", "lego.com",
+        "pocoyo.com", "bluey.tv", "scholastic.com", "highlights.com", "crayola.com",
+    ],
+    "social_media": [
+        "facebook.com", "instagram.com", "tiktok.com", "snapchat.com",
+        "discord.com", "reddit.com", "pinterest.com", "x.com",
+    ],
+    "games": [
+        "roblox.com", "minecraft.net", "fortnite.com", "epicgames.com",
+        "steampowered.com", "poki.com", "chess.com",
+    ],
+    "blocked_social_20": [
+        "facebook.com", "instagram.com", "threads.net", "threads.com", "tiktok.com",
+        "snapchat.com", "discord.com", "reddit.com", "pinterest.com", "tumblr.com",
+        "x.com", "twitter.com", "whatsapp.com", "messenger.com", "telegram.org",
+        "t.me", "signal.org", "zalo.me", "viber.com", "line.me",
+    ],
+    "blocked_games_20": [
+        "roblox.com", "minecraft.net", "fortnite.com", "epicgames.com", "steampowered.com",
+        "steamcommunity.com", "gog.com", "itch.io", "poki.com", "crazygames.com",
+        "coolmathgames.com", "chess.com", "lichess.org", "chesskid.com", "nintendo.com",
+        "pokemon.com", "leagueoflegends.com", "playvalorant.com", "riotgames.com", "ea.com",
+    ],
+}
+
+
 def generate():
     groups = {category: [f"{label}-{category.replace('_', '-')}.example" for label in labels]
               for category, labels in SCENARIOS.items()}
@@ -28,6 +66,7 @@ def generate():
     if (ROOT / 'categories.csv').exists():
         with (ROOT / 'categories.csv').open(newline='', encoding='utf-8') as source:
             curated = [row for row in csv.DictReader(source) if not row['domain'].endswith('.example')]
+    curated_map = {row['domain']: row['category'] for row in curated}
     with (ROOT / "categories.csv").open("w", newline="", encoding="utf-8") as target:
         writer = csv.writer(target, lineterminator='\n')
         writer.writerow(["domain", "category", "provenance"])
@@ -36,14 +75,25 @@ def generate():
                 writer.writerow([domain, category, "reserved example; simulated lab classification"])
         for row in curated:
             writer.writerow([row['domain'], row['category'], row['provenance']])
+    for key, expected_cat in (
+        ("education", "education"),
+        ("child_entertainment", "entertainment"),
+        ("social_media", "social"),
+        ("games", "games"),
+        ("blocked_social_20", "social"),
+        ("blocked_games_20", "games"),
+    ):
+        missing = [d for d in REAL_CORPUS[key] if curated_map.get(d) != expected_cat]
+        if missing:
+            raise ValueError(f"REAL_CORPUS[{key}] missing from categories.csv ({expected_cat}): {missing}")
     corpus = {
-        "education": groups["education"][:20],
-        "child_entertainment": groups["entertainment"][:10],
-        "social_media": groups["social"][:8],
-        "games": groups["games"][:7],
+        "education": REAL_CORPUS["education"],
+        "child_entertainment": REAL_CORPUS["child_entertainment"],
+        "social_media": REAL_CORPUS["social_media"],
+        "games": REAL_CORPUS["games"],
         "doh": ["dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com", "dns.quad9.net", "doh.opendns.com"],
         "simulated_blocked_10": groups["age_inappropriate"][:10],
-        "blocked_50": groups["social"][:20] + groups["games"][:20] + groups["age_inappropriate"][:10],
+        "blocked_50": REAL_CORPUS["blocked_social_20"] + REAL_CORPUS["blocked_games_20"] + groups["age_inappropriate"][:10],
     }
     (ROOT / "corpus.json").write_text(json.dumps(corpus, indent=2) + "\n")
     (ROOT / "doh.txt").write_text("# Known endpoints; exact labels and subdomains only. No requests are made.\n" + "\n".join(corpus["doh"]) + "\n")
