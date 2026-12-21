@@ -23,8 +23,8 @@ class VisibilityUnavailable(RuntimeError):
 class EnforcementWorker:
     def __init__(self, *, policy, counter, store, session, processes, activity_sink,
                  security_sink, tray, emergency_hashes=frozenset(), restrictions_active=lambda: True,
-                 foreground=lambda: None, clock_uncertain=lambda: False, pre_lock_delay=0.0,
-                 interval_flush_seconds=60.0):
+                 foreground=lambda: None, foreground_pid=lambda: None, clock_uncertain=lambda: False,
+                 pre_lock_delay=0.0, interval_flush_seconds=60.0):
         """policy must already be verified against provisioned keys/device binding.
 
         tray exposes visible(), recover(), and notice(AppDecision); notice must
@@ -41,18 +41,23 @@ class EnforcementWorker:
         self.activity_sink, self.security_sink = activity_sink, security_sink
         self.apps = AppEnforcer(
             policy.app_rules,
+            group_rules=getattr(policy, "app_group_rules", ()),
             emergency_hashes=emergency_hashes,
             used_seconds=lambda name: self.app_timing.used(self.counter.state.period, name) if self.app_timing else 0,
+            used_hash=lambda digest: self.app_timing.used_hash(self.counter.state.period, digest) if self.app_timing else 0,
+            used_group=lambda group: self.app_timing.used_group(self.counter.state.period, group) if self.app_timing else 0,
         )
         self._expired_notice = False
         self._stopped = False
         self._stop_event = threading.Event()
         self.restrictions_active = restrictions_active
         self.foreground = foreground
+        self.foreground_pid = foreground_pid
         self.clock_uncertain = clock_uncertain
         self.pre_lock_delay = max(0.0, float(pre_lock_delay))
         self.interval_flush_seconds = max(1.0, float(interval_flush_seconds))
         self._foreground = None
+        self._foreground_digest_cache = None
         self._active_seconds = 0.0
         self._pending_fraction = {}
         self.browser_timing = None
@@ -64,6 +69,18 @@ class EnforcementWorker:
             device_id=self.policy.device_id, child_id=self.policy.child_id,
             type=kind, subject=subject, duration_sec=0, policy_id=self.policy.policy_id))
 
+    def _resolve_foreground_digest(self, name):
+        if not name:
+            return None
+        pid = self.foreground_pid()
+        key = (pid, name.casefold())
+        cached = self._foreground_digest_cache
+        if cached is not None and cached[0] == key and cached[1] is not None:
+            return cached[1]
+        digest = self.apps.resolve_digest(name, pid=pid, processes=self.processes)
+        self._foreground_digest_cache = (key, digest)
+        return digest
+
     def _charge_local_budget(self, target, period, delta):
         if not target or delta <= 0:
             return
@@ -71,7 +88,8 @@ class EnforcementWorker:
         if kind == 'domain' and self.browser_timing:
             self.browser_timing.add(self.policy, period, value, delta)
         elif kind == 'app' and self.app_timing:
-            self.app_timing.add(period, value, delta)
+            digest = self._resolve_foreground_digest(value)
+            self.app_timing.add(period, value, delta, digest=digest, rules=self.policy.app_rules)
 
     def _emit_interval(self, target, seconds, *, ts):
         if not target or seconds <= 0:
@@ -167,11 +185,13 @@ class EnforcementWorker:
                     self._active_seconds += delta
                 self.flush(ts=self.counter.state.trusted_time)
                 self._foreground = None
+                self._foreground_digest_cache = None
         else:
             if target != self._foreground:
                 if self._foreground is not None:
                     self.flush(ts=self.counter.state.trusted_time)
                 self._foreground = target
+                self._foreground_digest_cache = None
                 if target[0] == 'app':
                     self.event('app_start', target[1])
             if delta > 0:

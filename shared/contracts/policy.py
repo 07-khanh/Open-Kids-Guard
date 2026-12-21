@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from pydantic import Field, StrictInt, ValidationError, field_validator, model_validator
+from pydantic import Field, StrictInt, ValidationError, field_validator, model_serializer, model_validator
 
 from .base import Code, Contract, Domain, ProcessName, SHA256, Timestamp, Version
 
@@ -30,6 +30,14 @@ class DomainCategory(StrEnum):
     UNCLASSIFIED = "unclassified"
 
 
+class AppGroup(StrEnum):
+    STUDY = "study"
+    GAMES = "games"
+    ENTERTAINMENT = "entertainment"
+    SOCIAL = "social"
+    OTHER = "other"
+
+
 class RuleAction(StrEnum):
     ALLOW = "allow"
     ASK = "ask"
@@ -45,6 +53,19 @@ class AppRule(Contract):
     process_name: ProcessName
     sha256: SHA256
     action: RuleAction
+    daily_limit_seconds: DailySeconds | None = None
+    group: AppGroup | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if data.get("group") is None:
+            data.pop("group", None)
+        return data
+
+
+class AppGroupRule(Contract):
+    group: AppGroup
     daily_limit_seconds: DailySeconds | None = None
 
 
@@ -108,6 +129,7 @@ class _PolicyBody(Contract):
     daily_quotas: DailyQuotas
     weekly_schedule: WeeklyBitmap
     app_rules: tuple[AppRule, ...] = ()
+    app_group_rules: tuple[AppGroupRule, ...] = ()
     domain_rules: tuple[DomainRule, ...] = ()
     category_rules: Annotated[tuple[CategoryRule, ...], Field(min_length=6, max_length=6)]
     safesearch: Annotated[tuple[SafeSearchMapping, ...], Field(min_length=2, max_length=2)]
@@ -135,6 +157,8 @@ class _PolicyBody(Contract):
         app_ids = {(r.process_name.lower(), r.sha256) for r in self.app_rules}
         if len(app_ids) != len(self.app_rules):
             raise ValueError("duplicate executable rules")
+        if len({r.group for r in self.app_group_rules}) != len(self.app_group_rules):
+            raise ValueError("duplicate application group rules")
         return self
 
 
@@ -170,7 +194,15 @@ def policy_signing_bytes(policy: AnyPolicy) -> bytes:
     """MMT v1 canonical JSON: sorted keys, compact separators, ASCII escapes, UTC."""
     model = LegacyPolicy if isinstance(policy, LegacyPolicy) else Policy
     validated = model.model_validate(policy.model_dump(mode="json"))
-    return json.dumps(validated.model_dump(mode="json"), sort_keys=True,
+    data = validated.model_dump(mode="json")
+    # Preserve byte-for-byte Ed25519 compatibility for previously signed v1
+    # policies that do not configure optional desktop application groups.
+    if not data.get("app_group_rules"):
+        data.pop("app_group_rules", None)
+    for rule in data.get("app_rules", ()):
+        if rule.get("group") is None:
+            rule.pop("group", None)
+    return json.dumps(data, sort_keys=True,
                       separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
 
 

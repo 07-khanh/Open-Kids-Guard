@@ -377,3 +377,65 @@ def test_content_inspection_modules_are_not_imported_by_active_python_paths():
     for rule in adult_rules:
         for domain in rule.get("condition", {}).get("requestDomains", []):
             assert domain.endswith(".example"), domain
+
+
+def test_policy_signing_bytes_preserves_legacy_compatibility_and_signs_app_groups(policy_data):
+    import json
+    key = Ed25519PrivateKey.generate()
+    # 1. Policy without optional desktop app groups omits those keys from signed bytes
+    # so previously signed policies keep verifying bit-for-bit without re-enrollment.
+    plain = Policy(**policy_data)
+    plain_bytes = json.loads(policy_signing_bytes(plain).decode("utf-8"))
+    assert "app_group_rules" not in plain_bytes
+    assert all("group" not in rule for rule in plain_bytes["app_rules"])
+
+    # 2. Policy with desktop app groups signs them and rejects tampering.
+    grouped_payload = dict(policy_data)
+    grouped_payload["app_rules"] = [
+        {"process_name": "study.exe", "sha256": "1" * 64, "action": "allow", "group": "study"},
+        {"process_name": "game1.exe", "sha256": "2" * 64, "action": "allow", "group": "games"},
+        {"process_name": "game2.exe", "sha256": "3" * 64, "action": "allow", "group": "games"},
+    ]
+    grouped_payload["app_group_rules"] = [
+        {"group": "study", "daily_limit_seconds": None},
+        {"group": "games", "daily_limit_seconds": 2700},
+    ]
+    grouped = Policy(**grouped_payload)
+    signed_bytes = json.loads(policy_signing_bytes(grouped).decode("utf-8"))
+    assert signed_bytes["app_group_rules"][1] == {"daily_limit_seconds": 2700, "group": "games"}
+    assert signed_bytes["app_rules"][1]["group"] == "games"
+
+    env = sign_policy(grouped, key)
+    verified = verify_policy(
+        env, {"lab-key-1": key.public_key()}, now=NOW,
+        expected_parent_id=grouped.parent_id, expected_child_id=grouped.child_id,
+        expected_device_id=grouped.device_id, minimum_version=1,
+    )
+    assert len(verified.app_group_rules) == 2
+
+    # Tampering with group budget or dropping app_group_rules fails signature check.
+    tampered = env.model_dump(mode="json")
+    tampered["policy"]["app_group_rules"][1]["daily_limit_seconds"] = 7200
+    with pytest.raises(PolicyVerificationError):
+        verify_policy(
+            SignedPolicyEnvelope.model_validate(tampered), {"lab-key-1": key.public_key()}, now=NOW,
+            expected_parent_id=grouped.parent_id, expected_child_id=grouped.child_id,
+            expected_device_id=grouped.device_id, minimum_version=1,
+        )
+    dropped = env.model_dump(mode="json")
+    dropped["policy"]["app_group_rules"] = []
+    with pytest.raises(PolicyVerificationError):
+        verify_policy(
+            SignedPolicyEnvelope.model_validate(dropped), {"lab-key-1": key.public_key()}, now=NOW,
+            expected_parent_id=grouped.parent_id, expected_child_id=grouped.child_id,
+            expected_device_id=grouped.device_id, minimum_version=1,
+        )
+
+    # Duplicate app_group_rules for the same group are rejected.
+    dup = dict(policy_data)
+    dup["app_group_rules"] = [
+        {"group": "games", "daily_limit_seconds": 1800},
+        {"group": "games", "daily_limit_seconds": 2700},
+    ]
+    with pytest.raises(ValidationError):
+        Policy(**dup)

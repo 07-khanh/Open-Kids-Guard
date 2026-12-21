@@ -439,3 +439,40 @@ test('guided onboarding checklist, command error formatting, and schedule preset
     updated.report.daily[0].overall_seconds = 180;
     assert.notEqual(sig1, transparencySignature(updated));
 });
+test('policy editor round-trips optional desktop app groups and group budgets', async () => {
+    const elements = dom();
+    const {PolicyEditor} = await moduleAt('parent-app/policy-editor.js');
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'old', parent_id: 'parent', child_id: 'child', device_id: 'device', policy_version: 2,
+            key_id: 'sign-v1', timezone: 'Asia/Ho_Chi_Minh', daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+            weekly_schedule: '1'.repeat(336),
+            app_rules: [
+                {process_name: 'study.exe', sha256: '1'.repeat(64), action: 'allow', daily_limit_seconds: null, group: 'study'},
+                {process_name: 'game.exe', sha256: '2'.repeat(64), action: 'allow', daily_limit_seconds: null, group: 'games'},
+                {process_name: 'plain.exe', sha256: '3'.repeat(64), action: 'block', daily_limit_seconds: null},
+            ],
+            app_group_rules: [
+                {group: 'study', daily_limit_seconds: null},
+                {group: 'games', daily_limit_seconds: 2700},
+            ],
+            domain_rules: [],
+            category_rules: categories.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [],
+        },
+    });
+    const out = editor.value();
+    assert.equal(out.app_rules[0].group, 'study');
+    assert.equal(out.app_rules[1].group, 'games');
+    assert.equal(out.app_rules[2].group, null);
+    assert.deepEqual(out.app_group_rules, [
+        {group: 'study', daily_limit_seconds: null},
+        {group: 'games', daily_limit_seconds: 2700},
+    ]);
+    assert.ok(elements.get('#app-group-rules').childNodes.length);
+});

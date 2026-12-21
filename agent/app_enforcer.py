@@ -137,18 +137,44 @@ class AppDecision:
 
 
 class AppTiming:
-    """Persisted per-day foreground duration counters by executable basename."""
+    """Persisted per-day foreground duration counters by basename, enrolled SHA-256, and app group."""
     def __init__(self, cache):
         self.cache = cache
 
-    def add(self, day, executable, seconds):
-        if not executable or seconds <= 0:
-            return
+    @staticmethod
+    def _group_key(group):
+        return group.value if hasattr(group, "value") else str(group)
+
+    def _load(self, day):
         value = self.cache.get("app_usage", {})
         if value.get("day") != day:
-            value = {"day": day, "apps": {}}
+            return {"day": day, "apps": {}, "hashes": {}, "groups": {}}
+        value.setdefault("apps", {})
+        value.setdefault("hashes", {})
+        value.setdefault("groups", {})
+        return value
+
+    def add(self, day, executable, seconds, *, digest=None, rules=()):
+        if not executable or seconds <= 0:
+            return
+        value = self._load(day)
         key = executable.casefold()
         value["apps"][key] = value["apps"].get(key, 0) + seconds
+        norm_digest = digest.lower() if digest else None
+        matched_hashes = set()
+        matched_groups = set()
+        if norm_digest:
+            matched_hashes.add(norm_digest)
+        for rule in rules:
+            if (norm_digest and rule.sha256 == norm_digest) or rule.process_name.casefold() == key:
+                matched_hashes.add(rule.sha256)
+                group = getattr(rule, "group", None)
+                if group is not None:
+                    matched_groups.add(self._group_key(group))
+        for sha in matched_hashes:
+            value["hashes"][sha] = value["hashes"].get(sha, 0) + seconds
+        for group_key in matched_groups:
+            value["groups"][group_key] = value["groups"].get(group_key, 0) + seconds
         self.cache.put("app_usage", value)
 
     def used(self, day, executable):
@@ -157,34 +183,113 @@ class AppTiming:
         value = self.cache.get("app_usage", {})
         if value.get("day") != day:
             return 0
-        return value["apps"].get(executable.casefold(), 0)
+        return value.get("apps", {}).get(executable.casefold(), 0)
+
+    def used_hash(self, day, digest):
+        if not digest:
+            return 0
+        value = self.cache.get("app_usage", {})
+        if value.get("day") != day:
+            return 0
+        return value.get("hashes", {}).get(digest.lower(), 0)
+
+    def used_group(self, day, group):
+        if not group:
+            return 0
+        value = self.cache.get("app_usage", {})
+        if value.get("day") != day:
+            return 0
+        return value.get("groups", {}).get(self._group_key(group), 0)
 
 
 class AppEnforcer:
     def __init__(self, rules=(), *, hashes=None, emergency_hashes=frozenset(),
-                 used_seconds=lambda name: 0):
+                 used_seconds=lambda name: 0, group_rules=(),
+                 used_hash=lambda digest: 0, used_group=lambda group: 0):
         self.rules = tuple(rules)
+        self.group_rules = {
+            (r.group.value if hasattr(r.group, "value") else str(r.group)): r
+            for r in group_rules
+        }
         self.hashes = hashes or ExecutableHashes()
         # Trusted installation identities only; policy cannot replace exemptions.
         self.emergency_hashes = frozenset(emergency_hashes)
         self.used_seconds = used_seconds
+        self.used_hash = used_hash
+        self.used_group = used_group
         self.fault = lambda: None
+        self._pid_digests = {}
+        self._name_digests = {}
+
+    def resolve_digest(self, name, *, pid=None, processes=None):
+        """Resolve a foreground executable's SHA-256 without storing paths."""
+        if not name:
+            return None
+        key = name.casefold()
+        if pid is not None:
+            cached = self._pid_digests.get(pid)
+            if cached and cached[0] == key:
+                return cached[1]
+        if processes is not None:
+            fallback = None
+            for process in processes():
+                try:
+                    proc_pid = getattr(process, "pid", None)
+                    proc_name = process.name()
+                    if not proc_name or proc_name.casefold() != key:
+                        continue
+                    filename = process.exe()
+                    if not filename:
+                        continue
+                    digest = self.hashes.digest(filename)
+                    if proc_pid is not None:
+                        self._pid_digests[proc_pid] = (key, digest)
+                    if pid is not None and proc_pid == pid:
+                        return digest
+                    if fallback is None:
+                        fallback = digest
+                except (psutil.Error, OSError):
+                    continue
+            if fallback is not None:
+                return fallback
+        digests = self._name_digests.get(key)
+        if digests and len(digests) == 1:
+            return next(iter(digests))
+        return None
 
     def decision(self, name, digest):
         if digest in self.emergency_hashes:
             return None
+        name_key = name.casefold()
         for rule in self.rules:
-            if rule.action in {"block", "ask"} and (rule.process_name.casefold() == name.casefold() or rule.sha256 == digest):
+            if rule.action in {"block", "ask"} and (rule.process_name.casefold() == name_key or rule.sha256 == digest):
                 return AppDecision(name, "Ứng dụng bị chặn theo quy tắc của phụ huynh")
         # Explicit per-app daily limits match by enrolled hash or process name
-        # so renaming an enrolled executable cannot mint a fresh daily budget.
-        for rule in self.rules:
+        # so renaming an enrolled executable across multiple filenames cannot
+        # mint a fresh daily budget.
+        matched_rules = [
+            rule for rule in self.rules
+            if rule.sha256 == digest or rule.process_name.casefold() == name_key
+        ]
+        for rule in matched_rules:
             if rule.daily_limit_seconds is None:
                 continue
-            if rule.sha256 == digest or rule.process_name.casefold() == name.casefold():
-                names = {name.casefold(), rule.process_name.casefold()}
-                if sum(self.used_seconds(target) for target in names) >= rule.daily_limit_seconds:
-                    return AppDecision(name, "Ứng dụng đã hết thời gian sử dụng hôm nay")
+            names = {name_key, rule.process_name.casefold()}
+            used = max(self.used_hash(rule.sha256), sum(self.used_seconds(target) for target in names))
+            if used >= rule.daily_limit_seconds:
+                return AppDecision(name, "Ứng dụng đã hết thời gian sử dụng hôm nay")
+        # Shared desktop application-group budgets apply across all enrolled
+        # binaries assigned to that group (still bounded by overall daily quota).
+        for rule in matched_rules:
+            group = getattr(rule, "group", None)
+            if group is None:
+                continue
+            group_key = group.value if hasattr(group, "value") else str(group)
+            group_rule = self.group_rules.get(group_key)
+            if group_rule is None or group_rule.daily_limit_seconds is None:
+                continue
+            if self.used_group(group_key) >= group_rule.daily_limit_seconds:
+                return AppDecision(name, f"Nhóm ứng dụng ({group_key}) đã hết thời gian sử dụng hôm nay")
         # Unknown programs remain allowed. A familiar filename is never proof of
         # an allow rule; explicit blocks above always win over allow identities.
         return None
@@ -196,6 +301,8 @@ class AppEnforcer:
         Only terminate the identified psutil Process (PID-reuse guarded), never
         every process sharing its name. No broad name-based termination.
         """
+        seen_pids = {}
+        seen_names = {}
         for process in processes:
             if not permitted():
                 return
@@ -205,6 +312,11 @@ class AppEnforcer:
                 if not filename:
                     raise IdentityFault("executable_identity_unavailable")
                 digest = self.hashes.digest(filename)
+                name_key = name.casefold()
+                proc_pid = getattr(process, "pid", None)
+                if proc_pid is not None:
+                    seen_pids[proc_pid] = (name_key, digest)
+                seen_names.setdefault(name_key, set()).add(digest)
                 decision = self.decision(name, digest)
                 if decision:
                     # Recheck path/identity immediately before explaining and terminating.
@@ -221,3 +333,5 @@ class AppEnforcer:
                 self.fault()
                 notice(AppDecision("mmt-agent.exe", "Không thể xác minh hoặc chặn ứng dụng: lỗi thực thi"))
                 continue
+        self._pid_digests = seen_pids
+        self._name_digests = seen_names

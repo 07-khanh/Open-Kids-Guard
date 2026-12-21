@@ -288,6 +288,7 @@ class ChildTray:
             self._last_visible = visible
             observation = self.desktop.observe() if self.desktop else None
             foreground_app = None
+            fg_pid = None
             if self.desktop and observation.unlocked and observation.idle_seconds < 300:
                 import psutil
                 from agent.monitor import foreground_pid
@@ -296,6 +297,7 @@ class ChildTray:
                 if pid := foreground_pid(max_idle_ms=300000):
                     try:
                         foreground_app = TypeAdapter(ProcessName).validate_python(psutil.Process(pid).name())
+                        fg_pid = int(pid)
                     except (ValueError, psutil.Error):
                         pass
             with self.sample_lock:
@@ -303,6 +305,7 @@ class ChildTray:
                     icon_visible=visible, unlocked=observation.unlocked if observation else False,
                     idle_seconds=observation.idle_seconds if observation else 300)
                 self.sample['foreground_app'] = foreground_app
+                self.sample['foreground_pid'] = fg_pid
                 self.sample_at = time.monotonic()
             if not self._process_incoming(visible):
                 return

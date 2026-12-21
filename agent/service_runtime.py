@@ -216,7 +216,9 @@ class AgentService:
                     session=self.bridge, processes=self.processes,
                     activity_sink=lambda value: self.collect('activity', value.model_dump(mode='json')),
                     security_sink=lambda value: self.collect('security', value.model_dump(mode='json'), value.security_event_id),
-                    tray=self.bridge, restrictions_active=self.active, foreground=lambda: self.bridge.foreground_app,
+                    tray=self.bridge, restrictions_active=self.active,
+                    foreground=lambda: self.bridge.foreground_app,
+                    foreground_pid=lambda: self.bridge.foreground_pid,
                     clock_uncertain=lambda: self.clock.uncertain, pre_lock_delay=self.pre_lock_delay,
                 )
                 self.worker.browser_timing = self.browser_timing

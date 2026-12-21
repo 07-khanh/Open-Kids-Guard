@@ -844,3 +844,146 @@ def test_foreground_coalescing_1_hour_volume_and_rapid_switch_fractional_attribu
     assert len(stops5) == 2
     assert stops5[0].duration_sec == 3 and stops5[0].ts < datetime(2026, 12, 4, 17, 0, tzinfo=timezone.utc)
     assert stops5[1].duration_sec == 2 and stops5[1].ts >= datetime(2026, 12, 4, 17, 0, tzinfo=timezone.utc)
+
+
+def test_multi_rename_app_budget_accumulates_by_enrolled_sha256_via_worker(tmp_path):
+    """P1-3: Running copies a.exe + b.exe of an enrolled binary shares one canonical SHA-256 budget."""
+    from agent.app_enforcer import AppTiming
+    from agent.local_cache import LocalCache
+
+    binary_a = tmp_path / "a.exe"
+    binary_b = tmp_path / "b.exe"
+    binary_a.write_bytes(b"enrolled-game-binary-v1")
+    binary_b.write_bytes(b"enrolled-game-binary-v1")
+    game_hash = hashlib.sha256(b"enrolled-game-binary-v1").hexdigest()
+
+    protection = SimpleNamespace(protect=lambda v: v, unprotect=lambda v: v)
+    cache = LocalCache(tmp_path / "cache", protection)
+    app_timing = AppTiming(cache)
+    rule = SimpleNamespace(process_name="game.exe", sha256=game_hash, action="allow", daily_limit_seconds=600, group=None)
+
+    proc_a = Process(binary_a)
+    proc_a.pid = 101
+    proc_b = Process(binary_b)
+    proc_b.pid = 202
+    active_proc = [proc_a]
+    fg_name = ["a.exe"]
+    fg_pid = [101]
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inst, events, _, notices, _ = worker(run_dir, quota=3600, app_rules=(rule,))
+    inst.app_timing = app_timing
+    inst.processes = lambda: list(active_proc)
+    inst.foreground = lambda: fg_name[0]
+    inst.foreground_pid = lambda: fg_pid[0]
+
+    # Run copy a.exe for 400s (under 600s limit): must stay allowed.
+    for tick in range(1, 101):
+        inst.step(monotonic=tick * 4, wall_time=MONDAY + timedelta(seconds=tick * 4), scan_apps=False)
+    inst.scan_apps()
+    assert not proc_a.terminated
+    assert app_timing.used_hash(inst.counter.state.period, game_hash) == 400
+
+    # Rename/copy to b.exe and run 200s more -> total 600s hits enrolled limit and terminates b.exe.
+    active_proc[0] = proc_b
+    fg_name[0] = "b.exe"
+    fg_pid[0] = 202
+    for tick in range(101, 151):
+        inst.step(monotonic=tick * 4, wall_time=MONDAY + timedelta(seconds=tick * 4), scan_apps=False)
+    assert app_timing.used_hash(inst.counter.state.period, game_hash) == 600
+    inst.scan_apps()
+    assert proc_b.terminated
+    assert any(e.type == "blocked_app" and e.subject == "b.exe" for e in events)
+    assert any("hết thời gian" in n.reason for n in notices)
+    # Neither full paths nor window titles are persisted in local app_usage cache.
+    stored = cache.get("app_usage", {})
+    assert str(tmp_path) not in str(stored)
+    cache.close()
+
+
+def test_shared_desktop_app_group_budgets_enforce_independent_counters(tmp_path):
+    """P2-1: Two enrolled game binaries share one 45-min games group budget while study stays unlimited."""
+    from agent.app_enforcer import AppTiming
+    from agent.local_cache import LocalCache
+
+    study_bin = tmp_path / "study1.exe"
+    game1_bin = tmp_path / "game1.exe"
+    game2_bin = tmp_path / "renamed_game2.exe"
+    study_bin.write_bytes(b"study-binary")
+    game1_bin.write_bytes(b"game-one-binary")
+    game2_bin.write_bytes(b"game-two-binary")
+    study_hash = hashlib.sha256(b"study-binary").hexdigest()
+    game1_hash = hashlib.sha256(b"game-one-binary").hexdigest()
+    game2_hash = hashlib.sha256(b"game-two-binary").hexdigest()
+
+    protection = SimpleNamespace(protect=lambda v: v, unprotect=lambda v: v)
+    cache = LocalCache(tmp_path / "grp-cache", protection)
+    app_timing = AppTiming(cache)
+    rules = (
+        SimpleNamespace(process_name="study1.exe", sha256=study_hash, action="allow", daily_limit_seconds=None, group="study"),
+        SimpleNamespace(process_name="game1.exe", sha256=game1_hash, action="allow", daily_limit_seconds=None, group="games"),
+        SimpleNamespace(process_name="game2.exe", sha256=game2_hash, action="allow", daily_limit_seconds=None, group="games"),
+    )
+    group_rules = (
+        SimpleNamespace(group="study", daily_limit_seconds=None),
+        SimpleNamespace(group="games", daily_limit_seconds=2700),  # 45 minutes shared
+    )
+    proc_study = Process(study_bin)
+    proc_game1 = Process(game1_bin)
+    proc_game2 = Process(game2_bin)
+    proc_study.pid, proc_game1.pid, proc_game2.pid = 10, 20, 30
+
+    eng = counter(quota=10000, weekend=10000)
+    pol = SimpleNamespace(
+        daily_quotas=SimpleNamespace(weekday_seconds=10000, weekend_seconds=10000),
+        weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh",
+        expires_at=MONDAY + timedelta(days=7), device_id=uuid4(), child_id=uuid4(),
+        policy_id=uuid4(), app_rules=rules, app_group_rules=group_rules,
+    )
+    events, notices = [], []
+    running = [proc_study]
+    fg = [("study1.exe", 10)]
+    inst = EnforcementWorker(
+        policy=pol, counter=eng,
+        store=CounterStore(tmp_path / "grp-run", SimpleNamespace(protect=lambda v: v)),
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: None),
+        processes=lambda: list(running),
+        activity_sink=events.append, security_sink=lambda _: None,
+        tray=SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=notices.append),
+        foreground=lambda: fg[0][0], foreground_pid=lambda: fg[0][1],
+    )
+    inst.app_timing = app_timing
+
+    # 1. Study group runs 3000s (unlimited group -> never blocks, games counter stays 0).
+    t = 0
+    for _ in range(750):
+        t += 4
+        inst.step(monotonic=t, wall_time=MONDAY + timedelta(seconds=t), scan_apps=False)
+    inst.scan_apps()
+    assert not proc_study.terminated
+    assert app_timing.used_group(inst.counter.state.period, "study") == 3000
+    assert app_timing.used_group(inst.counter.state.period, "games") == 0
+
+    # 2. game1.exe runs 1500s -> allowed (1500 < 2700).
+    running[:] = [proc_study, proc_game1]
+    fg[0] = ("game1.exe", 20)
+    for _ in range(375):
+        t += 4
+        inst.step(monotonic=t, wall_time=MONDAY + timedelta(seconds=t), scan_apps=False)
+    inst.scan_apps()
+    assert not proc_game1.terminated
+    assert app_timing.used_group(inst.counter.state.period, "games") == 1500
+
+    # 3. Renamed copy of game2.exe runs 1200s -> shared games pool reaches 2700s -> both games blocked, study unaffected!
+    running[:] = [proc_study, proc_game1, proc_game2]
+    fg[0] = ("renamed_game2.exe", 30)
+    for _ in range(300):
+        t += 4
+        inst.step(monotonic=t, wall_time=MONDAY + timedelta(seconds=t), scan_apps=False)
+    assert app_timing.used_group(inst.counter.state.period, "games") == 2700
+    inst.scan_apps()
+    assert proc_game1.terminated and proc_game2.terminated
+    assert not proc_study.terminated
+    assert any("Nhóm ứng dụng (games)" in n.reason for n in notices)
+    cache.close()

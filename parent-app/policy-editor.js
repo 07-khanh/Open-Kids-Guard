@@ -1,7 +1,8 @@
 import {node, table} from '/assets/v1-api.js';
 const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+const appGroups = ['study', 'games', 'entertainment', 'social', 'other'];
 const actions = ['allow', 'ask', 'block'];
-function select(values, selected) { const input = node('select'); values.forEach(value => { const option = node('option', value, {value}); option.selected = value === selected; input.append(option); }); return input; }
+function select(values, selected) { const input = node('select'); values.forEach(value => { const option = node('option', value || '(none)', {value}); option.selected = value === selected; input.append(option); }); input.value = selected ?? ''; return input; }
 export function schedulePresetBit(preset, index) {
     if (preset === 'all') return true;
     if (preset === 'none') return false;
@@ -40,26 +41,49 @@ export class PolicyEditor {
     }
     rules(id, values, kind) {
         const holder = document.querySelector(id), rows = [];
-        const columns = kind === 'app' ? ['process_name', 'sha256', 'action', 'daily_limit_seconds'] : kind === 'domain' ? ['domain', 'category', 'action', 'daily_limit_seconds'] : ['category', 'action', 'daily_limit_seconds'];
+        const columns = kind === 'app'
+            ? ['process_name', 'sha256', 'group', 'action', 'daily_limit_seconds']
+            : kind === 'app_group'
+                ? ['group', 'daily_limit_seconds']
+                : kind === 'domain'
+                    ? ['domain', 'category', 'action', 'daily_limit_seconds']
+                    : ['category', 'action', 'daily_limit_seconds'];
         const redraw = () => {
             const grid = table([...columns.map(key => key === 'daily_limit_seconds' ? 'Daily minutes (blank = unlimited)' : key), ''], rows.map(row => [...columns.map(key => row[key]), row.remove]));
             grid.className = 'rule-table'; holder.replaceChildren(grid);
-            if (kind !== 'category') { const add = node('button', 'Add rule', {type: 'button'}); add.onclick = () => { append({action: 'block', category: 'unclassified'}); redraw(); }; holder.append(add); }
+            if (kind !== 'category') {
+                const add = node('button', kind === 'app_group' ? 'Add group budget' : 'Add rule', {type: 'button'});
+                add.onclick = () => {
+                    append(kind === 'app_group' ? {group: 'games', daily_limit_seconds: 2700} : {action: 'block', category: 'unclassified', group: ''});
+                    redraw();
+                };
+                holder.append(add);
+            }
         };
         const append = value => {
             const row = {};
             columns.forEach(key => {
-                row[key] = key === 'action' ? select(actions, value[key]) : key === 'category' ? select(categories, value[key]) : node('input', undefined, {type: key === 'daily_limit_seconds' ? 'number' : 'text'});
+                if (key === 'action') row[key] = select(actions, value[key]);
+                else if (key === 'category') row[key] = select(categories, value[key]);
+                else if (key === 'group') row[key] = select(kind === 'app' ? ['', ...appGroups] : appGroups, value[key] || (kind === 'app' ? '' : 'games'));
+                else row[key] = node('input', undefined, {type: key === 'daily_limit_seconds' ? 'number' : 'text'});
                 row[key].setAttribute('aria-label', `${kind} ${key}`);
                 if (key === 'daily_limit_seconds') { Object.assign(row[key], {min: '0', max: '1440', step: 'any', value: value[key] == null ? '' : value[key] / 60}); }
-                else if (!['action', 'category'].includes(key)) { row[key].required = true; row[key].value = value[key] || ''; if (key === 'sha256') row[key].pattern = '[a-fA-F0-9]{64}'; }
+                else if (!['action', 'category', 'group'].includes(key)) { row[key].required = true; row[key].value = value[key] || ''; if (key === 'sha256') row[key].pattern = '[a-fA-F0-9]{64}'; }
                 if (key === 'category' && kind === 'category') row[key].disabled = true;
             });
             row.remove = kind === 'category' ? node('span', '') : node('button', 'Remove', {type: 'button'});
             row.remove.onclick = () => { rows.splice(rows.indexOf(row), 1); redraw(); }; rows.push(row);
         };
         values.forEach(append); redraw();
-        this.groups[kind] = () => rows.map(row => Object.fromEntries(columns.map(key => [key, key === 'daily_limit_seconds' ? (row[key].value === '' ? null : Math.round(Number(row[key].value) * 60)) : row[key].value])));
+        this.groups[kind] = () => rows.map(row => Object.fromEntries(columns.map(key => [
+            key,
+            key === 'daily_limit_seconds'
+                ? (row[key].value === '' ? null : Math.round(Number(row[key].value) * 60))
+                : key === 'group' && kind === 'app'
+                    ? (row[key].value || null)
+                    : row[key].value,
+        ])));
     }
     load(result) {
         this.current = result;
@@ -70,7 +94,7 @@ export class PolicyEditor {
         document.querySelector('#policy-state').textContent = result.published ? `Published version ${p.policy_version}. Saving publishes version ${p.policy_version + 1}.` : 'No published policy. Review these age 6–11 defaults before publishing version 1.';
         this.slots = [...p.weekly_schedule].map((bit, index) => { const input = node('input', undefined, {type: 'checkbox', 'aria-label': `${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][Math.floor(index/48)]} ${String(Math.floor(index%48/2)).padStart(2,'0')}:${index%2 ? '30' : '00'}`}); input.checked = bit === '1'; return input; });
         document.querySelector('#schedule').replaceChildren(table(['Day', ...Array.from({length:48}, (_,i) => `${Math.floor(i/2)}:${i%2?'30':'00'}`)], ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((day,i) => [day, ...this.slots.slice(i*48,(i+1)*48)])));
-        this.rules('#app-rules', p.app_rules || [], 'app'); this.rules('#domain-rules', p.domain_rules || [], 'domain'); this.rules('#category-rules', p.category_rules, 'category');
+        this.rules('#app-rules', p.app_rules || [], 'app'); this.rules('#app-group-rules', p.app_group_rules || [], 'app_group'); this.rules('#domain-rules', p.domain_rules || [], 'domain'); this.rules('#category-rules', p.category_rules, 'category');
         this.setDirty(false);
     }
     value() {
@@ -84,6 +108,7 @@ export class PolicyEditor {
         p.nt6_allowlist.school_portals = this.form.elements.schools.value.split(/\s+/).filter(Boolean);
         p.nt6_allowlist.hotline_domain = 'tongdai111.vn';
         p.app_rules = this.groups.app().map(rule => ({...rule, sha256: rule.sha256.toLowerCase()}));
+        p.app_group_rules = this.groups.app_group();
         p.domain_rules = this.groups.domain(); p.category_rules = this.groups.category();
         return p;
     }

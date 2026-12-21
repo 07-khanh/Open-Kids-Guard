@@ -19,6 +19,7 @@ class Observation(TrayHeartbeat):
     unlocked: bool = False
     idle_seconds: float = Field(default=300, ge=0, allow_inf_nan=False)
     foreground_app: ProcessName | None = None
+    foreground_pid: int | None = Field(default=None, ge=1)
 
 
 class DisplayReceipt(Contract):
@@ -36,6 +37,7 @@ class CompanionBridge:
         self.started = monotonic()
         self.observation = SessionObservation(False, 300)
         self.foreground_app = None
+        self.foreground_pid = None
         self.policy_id = None
         self.timezone = 'Asia/Ho_Chi_Minh'
         self.messages = deque(maxlen=100)
@@ -67,6 +69,7 @@ class CompanionBridge:
             self.last_seen, self.icon_visible = self.monotonic(), body.icon_visible
             self.observation = SessionObservation(body.unlocked, body.idle_seconds)
             self.foreground_app = body.foreground_app
+            self.foreground_pid = body.foreground_pid
         self.on_pickup()
         return TrayState(session_id=body.session_id, state='visible' if self.visible() else 'recovering')
 

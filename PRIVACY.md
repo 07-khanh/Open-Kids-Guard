@@ -235,6 +235,9 @@ The optional category and delivery IDs stay in the envelope, never in `subject`.
 | Policy.app_rules[].sha256 | Recognize enrolled renamed binary | Same | Same | Same |
 | Policy.app_rules[].action | Allow/ask/block decision | Same | Same | Same |
 | Policy.app_rules[].daily_limit_seconds | Optional named app allowance | Same | Same | Same |
+| Policy.app_rules[].group | Optional desktop application group (`study`, `games`, `entertainment`, `social`, `other`) | Same | Same | Same |
+| Policy.app_group_rules[].group | Shared desktop application group identifier | Same | Same | Same |
+| Policy.app_group_rules[].daily_limit_seconds | Optional shared daily budget across enrolled apps in that group | Same | Same | Same |
 | Policy.domain_rules[].domain | Explicit domain-label rule | Same | Same | Same |
 | Policy.domain_rules[].category | Rule's six-category classification | Same | Same | Same |
 | Policy.domain_rules[].action | Allow/ask/block decision | Same | Same | Same |
@@ -301,6 +304,7 @@ The optional category and delivery IDs stay in the envelope, never in `subject`.
 | SessionObservation.unlocked | Count only unlocked session | Latest sample in RAM | User-session/IPC boundary | Agent/companion |
 | SessionObservation.idle_seconds | Stop at five minutes without input | Latest sample in RAM | Same | Same |
 | foreground app basename | Attribute active app, not window title or path history | Latest observation; completed F3 interval ≤90d | Local GCM for interval | P/C reports; agent |
+| foreground app PID | Resolve enrolled SHA-256 identity in the same user session without persisting paths | Latest sample in RAM (never persisted or uploaded) | Authenticated IPC | Agent/companion |
 | active browser hostname/browser | Domain attribution; browser is chrome.exe/msedge.exe | Server RAM ≤10s; agent current observation only | Scoped TLS pulse; no persisted full hostname | Bound browser/agent; S |
 | TimingPulse.navigation_enforcing / policy_version | Suppress duplicate companion popups only while the focused browser extension enforces the matching policy version | Server RAM ≤10s | Scoped TLS pulse | Bound browser/agent; S |
 | Extension policy snapshot (`/api/v1/extension/policy`) | Deliver device-scoped domain/category rules and immutable exemptions to connected extension | Browser `chrome.storage.session` only (cleared on full restart / 401 / expiry) | Scoped TLS; no agent credentials | Bound browser extension; S |
@@ -368,6 +372,8 @@ charged byte counters are queryable only inside that protected directory.
 | domain_usage.categories | Six-category duration counters | Current household day | Same | SYSTEM |
 | app_usage.day | Named-app budget reset day | Current household day | Same | SYSTEM |
 | app_usage.apps | Executable-basename foreground duration counters | Current household day | Same | SYSTEM |
+| app_usage.hashes | Enrolled SHA-256 foreground duration counters (prevents multi-rename bypass; no file paths stored) | Current household day | Same | SYSTEM |
+| app_usage.groups | Shared desktop application-group foreground duration counters | Current household day | Same | SYSTEM |
 | command_state.sequence | Highest observed command sequence | Until wipe | Same | SYSTEM |
 | command_state.manual_sequence | Order manual lock/unlock | Until wipe | Same | SYSTEM |
 | command_state.manual_lock | Current manual restriction | Until cleared/wipe | Same | SYSTEM; child status |
