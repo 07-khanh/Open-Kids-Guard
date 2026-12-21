@@ -481,12 +481,17 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
       `EdgeDoH=(absent/restored)`, `ChromeDoH=(absent/restored)`).
     - Standard non-admin account `child-test` ACL denial (`ogk-block2-evidence-20261219-151746`):
       **PASS** (`InAdministrators=False; ProgramDataDenied=True; ProgramFilesWriteDenied=True`).
-  - **Pre-lock explanation & pre-login reboot checks (2026-12-19 – 2026-12-21):**
+  - **Pre-lock explanation, quota warning/lock & pre-login reboot checks (2026-12-19 – 2026-12-21):**
     - Schedule boundary lock (`1f1c17c`): confirmed visually that the topmost
       Vietnamese explanation window (`"Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây."`)
       stays readable for ~3 seconds before native Windows lock (`LockWorkStation`),
       and heartbeat reconnect locking + 10s retry backoff + diagnostics were
       hardened in `d7b2d71`.
+    - Live quota warning & deadline lock (2026-12-21, `v49` `weekday_seconds=660`
+      → restored `v51` `5400` s): confirmed 1-minute warning popup followed by
+      3-second Vietnamese explanation popup and native Windows lock at the exact
+      quota boundary (`660 s` / `664 s` cumulative), plus clean `node --test`
+      verification after `076c8d2`.
     - Real Windows reboot with 15–20 s pre-login wait (2026-12-21): **PASS** —
       zero `WTSQueryUserToken (1008)` pre-login errors on boot; retained shutdown
       DNS recovery journal replayed cleanly on startup (`15:42:27Z event=dns_proxy_started
