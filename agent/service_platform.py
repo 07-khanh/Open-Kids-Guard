@@ -102,6 +102,12 @@ def launch_companion(session_id, handoff, *, working_directory, python_executabl
     import win32process
     import win32profile
     import win32ts
+    try:
+        # Preload DLLs used by stop_companion before Windows OS shutdown tears down loaders.
+        import pywintypes  # noqa: F401
+        import win32event  # noqa: F401
+    except ImportError:
+        pass
     token = win32ts.WTSQueryUserToken(session_id)
     environment = None
     try:
@@ -128,15 +134,18 @@ def stop_companion(process, *, wait_ms=2000):
         return
     try:
         if os.name == 'nt':
-            import pywintypes
-            import win32event
-            import win32process
             try:
+                import pywintypes
+                import win32event
+                import win32process
                 state = win32event.WaitForSingleObject(process, wait_ms)
                 if state == win32event.WAIT_TIMEOUT:
                     win32process.TerminateProcess(process, 0)
                     win32event.WaitForSingleObject(process, 1000)
-            except (OSError, pywintypes.error):
+            except (ImportError, OSError):
                 pass
+            except Exception as exc:
+                if type(exc).__name__ != 'error':
+                    raise
     finally:
         process.Close()

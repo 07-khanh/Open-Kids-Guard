@@ -452,16 +452,17 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
     corpus run: **0 new restart/error lines**; Disposable 90-day Retention CLI
     **PASS** (`v1_activity: 1` purged, `keep.example` survived).
   - **Windows automated test suites:** `pip check` clean; Node tests **24/24
-    passed (0 skipped, including real headless browser test)**; pytest **386/389
-    passed** on Saturday 2026-12-19 (the 3 failures were weekday-hardcoded
-    assertions vs. correct 7,200s weekend quota, fixed in `e2c5b85`).
+    passed (0 skipped, including real headless browser test)** on 2026-12-19
+    (and relaxed Windows 15.6 ms timer budget in `076c8d2`); Windows `pytest -v`
+    **392 passed, 0 failed** (`112.40 s`, after fixing weekday-hardcoded
+    assertions in `e2c5b85` and adding pre-lock + heartbeat resilience tests).
   - **Phase C1 Edge extension & NT5/NT6 checks:** All 6 checks **passed**
     (disk cache, open tabs, BFCache, omnibox dedup vs. InPrivate fallback,
     unblock + `tongdai111.vn`/school portal exempt vs. `111.vn`/`vietsi.net`
     blocked, stale-session/CSRF inline error feedback, disable/re-enable bridge
     reattach, full browser restart `OFF` notice, and parent/child summary-card
     report parity).
-  - **Automated Block 2 evidence (`run-windows-block2.ps1`, `ogk-block2-evidence-20261219-141056`):**
+  - **Automated Block 2 evidence (`run-windows-block2.ps1`, `ogk-block2-evidence-20261219-141056` & `ogk-block2-evidence-20261219-151746`):**
     - Rapid 6× `add_15m`: **PASS — 6/6 `applied`**, `0` `untrusted_command_time`
       failures, latency **`min=646 ms, max=3,038 ms`** (≤5s).
     - Policy publish → in-place DNS reload: **PASS — `v34` synced in `51.7 s`**
@@ -478,12 +479,24 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
       clock restored).
     - Orderly stop DNS & Secure DNS rollback: **PASS** (`8=192.168.64.1`,
       `EdgeDoH=(absent/restored)`, `ChromeDoH=(absent/restored)`).
-    - Standard non-admin account `child-test` created (`InAdministrators=False`);
-      non-admin ACL probe output path moved to `C:\Users\Public` for clean
-      re-verification.
+    - Standard non-admin account `child-test` ACL denial (`ogk-block2-evidence-20261219-151746`):
+      **PASS** (`InAdministrators=False; ProgramDataDenied=True; ProgramFilesWriteDenied=True`).
+  - **Pre-lock explanation & pre-login reboot checks (2026-12-19 – 2026-12-21):**
+    - Schedule boundary lock (`1f1c17c`): confirmed visually that the topmost
+      Vietnamese explanation window (`"Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây."`)
+      stays readable for ~3 seconds before native Windows lock (`LockWorkStation`),
+      and heartbeat reconnect locking + 10s retry backoff + diagnostics were
+      hardened in `d7b2d71`.
+    - Real Windows reboot with 15–20 s pre-login wait (2026-12-21): **PASS** —
+      zero `WTSQueryUserToken (1008)` pre-login errors on boot; retained shutdown
+      DNS recovery journal replayed cleanly on startup (`15:42:27Z event=dns_proxy_started
+      port=53 ipv6_listening=True udp_connreset_disabled=True`) and heartbeats
+      resumed (`22:43:08+07:00`). Observed shutdown-time `ImportError` on lazy
+      `win32event` load during OS teardown; fixed by preloading `win32event` in
+      `launch_companion` and guarding `stop_companion`.
 - These compatibility notes are recorded separately; **all** native Windows
-  10/11 x64 (`AMD64`) checklist items above, physical lock-screen/1-hour/reboot
-  checks, two-device demo, and Chrome browser checks remain **pending**.
+  10/11 x64 (`AMD64`) checklist items above, physical 1-hour accuracy check,
+  two-device demo, and Chrome browser checks remain **pending**.
 
 ## Manual two-device demo and sign-off
 

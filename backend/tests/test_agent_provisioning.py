@@ -745,6 +745,14 @@ def test_stop_companion_waits_terminates_orphans_and_always_closes_handle(monkey
     assert h2.closed
     assert calls == [('wait', 2000), ('terminate', 0), ('wait', 1000), 'close']
 
+    # Shutdown DLL-loader failure (e.g., ImportError during OS reboot teardown) still closes handle cleanly.
+    calls.clear()
+    monkeypatch.setitem(sys.modules, 'win32event', None)
+    h3 = FakeHandle()
+    service_platform.stop_companion(h3, wait_ms=2000)
+    assert h3.closed
+    assert calls == ['close']
+
 
 def test_child_tray_poll_network_exits_immediately_on_403_session_stopped(monkeypatch):
     import queue
