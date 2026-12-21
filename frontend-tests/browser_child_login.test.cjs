@@ -288,6 +288,12 @@ async function launchHeadlessBrowser(executable) {
     const on = (method, fn) => {
         if (!listeners.has(method)) listeners.set(method, []);
         listeners.get(method).push(fn);
+        return () => {
+            const list = listeners.get(method);
+            if (!list) return;
+            const idx = list.indexOf(fn);
+            if (idx >= 0) list.splice(idx, 1);
+        };
     };
     const evalJs = async expression => {
         const result = await send('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
@@ -298,11 +304,43 @@ async function launchHeadlessBrowser(executable) {
     };
     const waitFor = async (predicateExpr, timeoutMs = 5000) => {
         const deadline = Date.now() + timeoutMs;
+        let lastError = null;
         while (Date.now() < deadline) {
-            if (await evalJs(predicateExpr)) return;
+            try {
+                if (await evalJs(predicateExpr)) return;
+                lastError = null;
+            } catch (err) {
+                // Transient evaluation errors during navigation/DOM replacement are retried until timeout.
+                lastError = err;
+            }
             await new Promise(r => setTimeout(r, 40));
         }
-        throw new Error(`Timed out waiting for: ${predicateExpr}`);
+        const suffix = lastError ? ` (last error: ${lastError.message})` : '';
+        throw new Error(`Timed out waiting for: ${predicateExpr}${suffix}`);
+    };
+    const waitUntil = async (fn, description, timeoutMs = 5000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (fn()) return;
+            await new Promise(r => setTimeout(r, 40));
+        }
+        throw new Error(`Timed out waiting for: ${description}`);
+    };
+    const navigateAndWait = async (url, timeoutMs = 5000) => {
+        let off = () => {};
+        const loaded = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                off();
+                reject(new Error(`Timed out waiting for Page.loadEventFired on ${url}`));
+            }, timeoutMs);
+            off = on('Page.loadEventFired', () => {
+                clearTimeout(timer);
+                off();
+                resolve();
+            });
+        });
+        await send('Page.navigate', {url});
+        await loaded;
     };
 
     await send('Page.enable');
@@ -325,7 +363,7 @@ async function launchHeadlessBrowser(executable) {
         try { child.unref(); } catch {}
         await fsp.rm(profileDir, {recursive: true, force: true}).catch(() => {});
     };
-    return {send, on, evalJs, waitFor, exceptions, close};
+    return {send, on, evalJs, waitFor, waitUntil, navigateAndWait, exceptions, close};
 }
 
 test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, and fails closed on broken script', async t => {
@@ -363,10 +401,10 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
 
         // 1. Happy path: actual /child/ page + actual ES modules load with zero SyntaxErrors,
         //    enable Sign in, authenticate via POST (never GET), and enforce CSRF on request POST.
-        await cdp.send('Page.navigate', {url: `${base}/child/`});
-        await cdp.waitFor('document.querySelector("#login button[type=submit]").disabled === false');
+        await cdp.navigateAndWait(`${base}/child/`);
+        await cdp.waitFor('document.querySelector("#login button[type=submit]")?.disabled === false');
         assert.deepEqual(cdp.exceptions, []);
-        assert.equal(await cdp.evalJs('document.querySelector("#script-warning").hidden'), true);
+        assert.equal(await cdp.evalJs('document.querySelector("#script-warning")?.hidden'), true);
 
         await cdp.evalJs(`(() => {
             const form = document.querySelector('#login');
@@ -374,10 +412,10 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
             form.elements.pin.value = ${JSON.stringify(SYNTHETIC_PIN)};
             form.querySelector('button[type="submit"]').click();
         })()`);
-        await cdp.waitFor('document.querySelector("#workspace").hidden === false');
+        await cdp.waitFor('document.querySelector("#workspace")?.hidden === false');
 
         assert.equal(await cdp.evalJs('window.location.search'), '');
-        assert.equal(await cdp.evalJs('document.querySelector("#login").elements.pin.value'), '');
+        assert.equal(await cdp.evalJs('document.querySelector("#login")?.elements.pin.value'), '');
         const loginCalls = srv.state.seenHttp.filter(r => r.pathname === '/api/v1/auth/child-login');
         assert.equal(loginCalls.length, 1);
         assert.equal(loginCalls[0].method, 'POST');
@@ -389,11 +427,11 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
             form.elements.reason.value = 'Xin them gio cho bai tap';
             form.querySelector('button[type="submit"]').click();
         })()`);
-        await cdp.waitFor('document.querySelector("#request-feedback").getAttribute("data-state") === "success"');
+        await cdp.waitFor('document.querySelector("#request-feedback")?.getAttribute("data-state") === "success"');
         const reqPosts = srv.state.seenHttp.filter(r => r.pathname === `/api/v1/children/${SYNTHETIC_CHILD_ID}/requests` && r.method === 'POST');
         assert.equal(reqPosts.length, 1);
         assert.equal(reqPosts[0].csrf, srv.state.csrfToken);
-        assert.match(await cdp.evalJs('document.querySelector("#reports").textContent'), /Xin them gio cho bai tap/);
+        assert.match(await cdp.evalJs('document.querySelector("#reports")?.textContent'), /Xin them gio cho bai tap/);
 
         // Simulate stale CSRF (403) -> single attempt (no retry), draft preserved, red alert + reauth shown.
         srv.state.failNextRequestCsrf = true;
@@ -402,26 +440,25 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
             form.elements.reason.value = 'Draft preserved on stale CSRF';
             form.querySelector('button[type="submit"]').click();
         })()`);
-        await cdp.waitFor('document.querySelector("#request-feedback").getAttribute("data-state") === "error"');
+        await cdp.waitFor('document.querySelector("#request-feedback")?.getAttribute("data-state") === "error"');
         const reqPostsAfterCsrf = srv.state.seenHttp.filter(r => r.pathname === `/api/v1/children/${SYNTHETIC_CHILD_ID}/requests` && r.method === 'POST');
         assert.equal(reqPostsAfterCsrf.length, 2); // exact single attempt, zero silent retry
-        assert.equal(await cdp.evalJs('document.querySelector("#request").elements.reason.value'), 'Draft preserved on stale CSRF');
-        assert.equal(await cdp.evalJs('document.querySelector("#reauth").hidden'), false);
-        assert.match(await cdp.evalJs('document.querySelector("#request-feedback").textContent'), /403: CSRF verification failed/);
+        assert.equal(await cdp.evalJs('document.querySelector("#request")?.elements.reason.value'), 'Draft preserved on stale CSRF');
+        assert.equal(await cdp.evalJs('document.querySelector("#reauth")?.hidden'), false);
+        assert.match(await cdp.evalJs('document.querySelector("#request-feedback")?.textContent'), /403: CSRF verification failed/);
 
         // 2. Broken module init: serving /assets/v1-api.js without required exports triggers a module error;
         //    Sign in stays disabled, warning stays visible, and click + Enter produce ZERO credential navigation.
         srv.state.breakApiModule = true;
         srv.state.seenHttp.length = 0;
         cdp.exceptions.length = 0;
-        await cdp.send('Page.navigate', {url: `${base}/child/`});
-        await cdp.waitFor('document.readyState === "complete"');
-        await new Promise(r => setTimeout(r, 300));
+        await cdp.navigateAndWait(`${base}/child/`);
+        await cdp.waitUntil(() => cdp.exceptions.length > 0, 'broken module exception');
 
         assert.ok(cdp.exceptions.length > 0, 'Expected module SyntaxError when /assets/v1-api.js is missing exports');
-        assert.equal(await cdp.evalJs('document.querySelector("#script-warning").hidden'), false);
-        assert.equal(await cdp.evalJs('document.querySelector("#login button[type=submit]").disabled'), true);
-        assert.equal(await cdp.evalJs('document.querySelector("#login").getAttribute("method")'), 'post');
+        assert.equal(await cdp.evalJs('document.querySelector("#script-warning")?.hidden'), false);
+        assert.equal(await cdp.evalJs('document.querySelector("#login button[type=submit]")?.disabled'), true);
+        assert.equal(await cdp.evalJs('document.querySelector("#login")?.getAttribute("method")'), 'post');
 
         const countBeforeAttempt = srv.state.seenHttp.length;
         await cdp.evalJs(`(() => {
@@ -431,10 +468,11 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
             form.elements.pin.focus();
             form.querySelector('button[type="submit"]').click();
         })()`);
-        // Also dispatch real Enter keydown/keypress/keyup via CDP while focused on PIN input.
+        // Also dispatch real Enter keydown/keyup via CDP while focused on PIN input.
         await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13});
         await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13});
-        await new Promise(r => setTimeout(r, 300));
+        // Flush macrotasks cleanly without relying on requestAnimationFrame (throttled in headless Chrome).
+        await cdp.evalJs('new Promise(r => setTimeout(r, 100))');
 
         assert.equal(await cdp.evalJs('window.location.search'), '');
         assert.equal(srv.state.seenHttp.length, countBeforeAttempt, 'No navigation or HTTP request should occur when script failed');

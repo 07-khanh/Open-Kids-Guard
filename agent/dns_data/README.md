@@ -19,8 +19,10 @@ domains remain allowed. Entertainment defaults to 1,800 measured seconds/day.
 
 All `age_inappropriate` entries **must** end in reserved `.example`; the loader
 and tests enforce this. Real adult domains must never be added. `corpus.json`
-retains the reproducible safe synthetic resolver corpus, independently of these
-real classifications. Its 50/50 and 0/20 results do not measure the public web.
+populates `education` (20), `child_entertainment` (10), `social_media` (8),
+`games` (7), and 40/50 of `blocked_50` from safe real public registrable domains
+curated in `categories.csv`, while keeping `simulated_blocked_10` and the
+remaining 10/50 of `blocked_50` strictly `.example` placeholders.
 
 Matching uses canonical DNS label boundaries, most-specific entry first, and a
 bundled PSL for report minimization. Full hostnames are transient. A classification

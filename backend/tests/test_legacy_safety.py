@@ -156,11 +156,30 @@ def test_retired_widget_stops_synchronously_even_with_desktop_available(monkeypa
     tray_companion.stop_tray_companion()
 
 
-@pytest.mark.parametrize("module", ["agent.tray_companion", "agent.kiosk_lock", "agent.anti_tamper.supervisor"])
+@pytest.mark.parametrize("module", [
+    "agent.tray_companion",
+    "agent.kiosk_lock",
+    "agent.anti_tamper.supervisor",
+    "agent.anti_tamper.windows_service",
+    "agent.anti_tamper.systemd_service",
+])
 def test_retired_launchers_exit_unsuccessfully_without_waiting(module):
     result = subprocess.run([sys.executable, "-m", module], cwd=ROOT, capture_output=True, timeout=5)
     assert result.returncode != 0
     assert b"retired" in result.stderr
+
+
+def test_retired_anti_tamper_service_scripts_cannot_generate_auto_restart_configs():
+    from agent.anti_tamper import systemd_service, windows_service
+    for fn in (
+        windows_service.generate_windows_install_script,
+        windows_service.install_windows_service,
+        systemd_service.generate_service_file,
+        systemd_service.install_systemd_daemon,
+        systemd_service.uninstall_systemd_daemon,
+    ):
+        with pytest.raises(RuntimeError, match="retired"):
+            fn()
 
 
 def test_extension_pulse_remains_visibility_only():
@@ -171,3 +190,9 @@ def test_extension_pulse_remains_visibility_only():
     assert "document.hidden" in code
     for inspection in ("document.title", "document.body", "querySelector", "innerText", "textContent", "location.", "fetch("):
         assert inspection not in code
+
+
+def test_child_v1_html_stays_synced_with_child_index_html():
+    index_bytes = (ROOT / "child-app" / "index.html").read_bytes()
+    v1_bytes = (ROOT / "child-app" / "v1.html").read_bytes()
+    assert v1_bytes == index_bytes
