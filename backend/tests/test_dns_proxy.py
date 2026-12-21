@@ -230,6 +230,36 @@ def test_events_minimize_subject_with_exact_f3_fields():
     asyncio.run(check())
 
 
+def test_dns_query_event_coalescing_reduces_duplicates_without_suppressing_blocked_domain():
+    async def check():
+        clock = [100.0]
+        proxy = make_proxy(monotonic=lambda: clock[0], query_event_cooldown_seconds=60.0)
+        # Repeated A/AAAA queries for the same allowed domain within 60s emit one domain_query.
+        for kind in ("A", "AAAA", "A", "AAAA"):
+            await proxy.resolve(query("www.school-education.example", kind))
+        assert [e.type for e in proxy.events] == ["domain_query"]
+        # Distinct domain emits immediately.
+        await proxy.resolve(query("library-education.example", "A"))
+        assert len([e for e in proxy.events if e.type == "domain_query"]) == 2
+        # After 60s cooldown, the original domain emits again.
+        clock[0] = 161.0
+        await proxy.resolve(query("www.school-education.example", "A"))
+        assert len([e for e in proxy.events if e.type == "domain_query"]) == 3
+        # Blocked attempts are NEVER suppressed even while redundant domain_query is coalesced.
+        proxy.events.clear()
+        blocked_name = CORPUS["blocked_50"][0]
+        for kind in ("A", "AAAA", "A"):
+            res = await proxy.resolve(query(blocked_name, kind))
+            assert res.rcode() == dns.rcode.REFUSED
+        assert len([e for e in proxy.events if e.type == "domain_query"]) == 1
+        assert len([e for e in proxy.events if e.type == "blocked_domain"]) == 3
+        # In-place filter reload clears query cooldown cleanly.
+        proxy.replace_filter(proxy.filter)
+        await proxy.resolve(query("www.school-education.example", "A"))
+        assert len([e for e in proxy.events if e.type == "domain_query"]) == 2
+    asyncio.run(check())
+
+
 def test_cache_ttl_ids_and_policy_checks_before_cache():
     async def check():
         elapsed = [0]

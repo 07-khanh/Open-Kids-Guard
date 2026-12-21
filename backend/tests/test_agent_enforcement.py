@@ -374,14 +374,12 @@ def test_per_app_daily_limit_enforces_persists_survives_rename_and_resets_next_d
     instance.processes = lambda: [game_proc, study_proc]
     instance.foreground = lambda: "game.exe"
 
-    # First active second: app_start recorded, under 2s limit -> still allowed.
+    # First active second: app_start recorded and 1s charged (< 2s limit -> still allowed).
     instance.step(monotonic=1, wall_time=MONDAY + timedelta(seconds=1))
     assert not game_proc.terminated and not study_proc.terminated
 
-    # Two more active seconds charge game.exe to 2s -> terminated with explanation; study.exe untouched.
+    # Second active second charges game.exe to its exact 2s limit -> terminated with explanation; study.exe untouched.
     instance.step(monotonic=2, wall_time=MONDAY + timedelta(seconds=2))
-    assert not game_proc.terminated
-    instance.step(monotonic=3, wall_time=MONDAY + timedelta(seconds=3))
     assert game_proc.terminated
     assert not study_proc.terminated
     assert any(e.type == "blocked_app" and e.subject == "game.exe" for e in events)
@@ -397,7 +395,7 @@ def test_per_app_daily_limit_enforces_persists_survives_rename_and_resets_next_d
     # Next trusted day resets the per-app daily budget.
     next_day = MONDAY + timedelta(days=1)
     instance.counter.reconcile_time(next_day)
-    instance.step(monotonic=4, wall_time=next_day, scan_apps=False)
+    instance.step(monotonic=3, wall_time=next_day, scan_apps=False)
     fresh_proc = Process(renamed)
     instance.processes = lambda: [fresh_proc]
     instance.scan_apps()
@@ -733,3 +731,84 @@ def test_worker_pauses_between_lock_explanation_and_native_lock_and_aborts_on_st
     assert elapsed < 1.0
     assert locks == []
     assert not any(e.type == "locked" for e in events)
+
+
+def test_foreground_coalescing_1_hour_volume_and_rapid_switch_fractional_attribution(tmp_path):
+    # 1. One full active hour (3,600s) coalesces to exactly 60 app_stop events (60x reduction).
+    instance, events, _, _, _ = worker(tmp_path, quota=7200)
+    instance.foreground = lambda: "study.exe"
+    for second in range(1, 3601):
+        instance.step(monotonic=second, wall_time=MONDAY + timedelta(seconds=second), scan_apps=False)
+    instance.flush()
+    stops = [e for e in events if e.type == "app_stop"]
+    assert instance.counter.state.used_seconds == 3600
+    assert sum(e.duration_sec for e in stops) == 3600
+    assert len(stops) == 60
+    assert all(e.duration_sec == 60 for e in stops)
+
+    # 2. Rapid 1-second alternating switching preserves 100% of attributed time (0s dropped).
+    for sub in ("alt1", "alt06", "idle"):
+        (tmp_path / sub).mkdir()
+    inst2, ev2, _, _, _ = worker(tmp_path / "alt1", quota=3600)
+    fg = ["a.exe"]
+    inst2.foreground = lambda: fg[0]
+    for second in range(1, 21):
+        fg[0] = "a.exe" if second % 2 == 1 else "b.exe"
+        inst2.step(monotonic=second, wall_time=MONDAY + timedelta(seconds=second), scan_apps=False)
+    inst2.flush()
+    a_sec = sum(e.duration_sec for e in ev2 if e.type == "app_stop" and e.subject == "a.exe")
+    b_sec = sum(e.duration_sec for e in ev2 if e.type == "app_stop" and e.subject == "b.exe")
+    assert inst2.counter.state.used_seconds == 20
+    assert (a_sec, b_sec) == (10, 10)
+
+    # 3. Sub-second (0.6s) alternating switching preserves fractional carry across switches.
+    inst3, ev3, _, _, _ = worker(tmp_path / "alt06", quota=3600)
+    fg3 = ["a.exe"]
+    inst3.foreground = lambda: fg3[0]
+    for step_idx in range(1, 21):
+        fg3[0] = "a.exe" if step_idx % 2 == 1 else "b.exe"
+        mono = step_idx * 0.6
+        inst3.step(monotonic=mono, wall_time=MONDAY + timedelta(seconds=mono), scan_apps=False)
+    inst3.flush()
+    a_sub = sum(e.duration_sec for e in ev3 if e.type == "app_stop" and e.subject == "a.exe")
+    b_sub = sum(e.duration_sec for e in ev3 if e.type == "app_stop" and e.subject == "b.exe")
+    assert round(inst3.counter.state.used_seconds, 6) == 12.0
+    assert (a_sub, b_sub) == (6, 6)
+
+    # 4. Idle clipping attributes final pre-idle delta to outgoing app before flushing.
+    inst4, ev4, _, _, _ = worker(tmp_path / "idle", quota=3600)
+    obs = [SessionObservation(True, 298)]
+    inst4.session.observe = lambda: obs[0]
+    inst4.foreground = lambda: "editor.exe"
+    inst4.step(monotonic=1, wall_time=MONDAY + timedelta(seconds=1), scan_apps=False)
+    obs[0] = SessionObservation(True, 303)  # 5s elapsed, 2s pre-idle active clipped
+    inst4.step(monotonic=6, wall_time=MONDAY + timedelta(seconds=6), scan_apps=False)
+    editor_sec = sum(e.duration_sec for e in ev4 if e.type == "app_stop" and e.subject == "editor.exe")
+    assert inst4.counter.state.used_seconds == 3
+    assert editor_sec == 3
+
+    # 5. Midnight rollover flushes pre-midnight interval under previous day and attributes post-midnight separately.
+    friday = datetime(2026, 12, 4, 16, 59, 55, tzinfo=timezone.utc)  # 23:59:55 VN
+    eng5 = counter(quota=3600, weekend=7200, start=friday)
+    pol5 = SimpleNamespace(
+        daily_quotas=SimpleNamespace(weekday_seconds=3600, weekend_seconds=7200),
+        weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh",
+        expires_at=friday + timedelta(days=7), device_id=uuid4(), child_id=uuid4(),
+        policy_id=uuid4(), app_rules=(),
+    )
+    ev5 = []
+    inst5 = EnforcementWorker(
+        policy=pol5, counter=eng5,
+        store=CounterStore(tmp_path / "mid", SimpleNamespace(protect=lambda v: v)),
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: None),
+        processes=lambda: [], activity_sink=ev5.append, security_sink=lambda _: None,
+        tray=SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=lambda _: None),
+        foreground=lambda: "night.exe",
+    )
+    inst5.step(monotonic=3, wall_time=friday + timedelta(seconds=3), scan_apps=False)  # 23:59:58 VN (3s)
+    inst5.step(monotonic=7, wall_time=friday + timedelta(seconds=7), scan_apps=False)  # 00:00:02 VN (2s post-midnight)
+    inst5.flush()
+    stops5 = [e for e in ev5 if e.type == "app_stop"]
+    assert len(stops5) == 2
+    assert stops5[0].duration_sec == 3 and stops5[0].ts < datetime(2026, 12, 4, 17, 0, tzinfo=timezone.utc)
+    assert stops5[1].duration_sec == 2 and stops5[1].ts >= datetime(2026, 12, 4, 17, 0, tzinfo=timezone.utc)

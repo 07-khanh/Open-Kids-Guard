@@ -126,7 +126,7 @@ def owned_child(db, account, child_id, write=False):
     return child
 
 
-def agent(request: Request, db=Depends(transaction)):
+def _resolve_agent(request: Request, db):
     scheme, _, token = request.headers.get('authorization', '').partition(' ')
     record = db.query(m.DeviceToken).filter_by(digest=digest(token), kind='access', revoked=0).filter(
         m.DeviceToken.expires > now()).first() if scheme.lower() == 'bearer' else None
@@ -134,6 +134,14 @@ def agent(request: Request, db=Depends(transaction)):
     if device is None:
         raise HTTPException(401, 'Valid device access token required')
     return device
+
+
+def agent(request: Request, db=Depends(transaction)):
+    return _resolve_agent(request, db)
+
+
+def read_agent(request: Request, db=Depends(read_transaction)):
+    return _resolve_agent(request, db)
 
 
 def issue_tokens(db, device, family=None):

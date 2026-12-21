@@ -411,18 +411,25 @@ async def command_socket(socket: WebSocket):
 
 
 @router.get('/agent/transparency/{kind}')
-def agent_transparency(kind: str, offset: int = 0, device=Depends(auth.agent), db=Depends(auth.transaction)):
-    if kind not in {'events', 'audit', 'requests'} or offset < 0:
+def agent_transparency(kind: str, offset: int = 0, limit: int = 100, since_ts: float | None = None,
+                       device=Depends(auth.read_agent), db=Depends(auth.read_transaction)):
+    if kind not in {'events', 'audit', 'requests'} or offset < 0 or not 1 <= limit <= 500:
         raise HTTPException(422, 'Invalid transparency page')
     if kind == 'events':
-        return [json.loads(row.canonical) for row in db.query(m.Activity).filter_by(
-            child_id=device.child_id).order_by(m.Activity.ts, m.Activity.delivery_id).offset(offset).limit(100)]
+        query = db.query(m.Activity).filter_by(child_id=device.child_id)
+        if since_ts is not None:
+            query = query.filter(m.Activity.ts >= since_ts)
+        return [json.loads(row.canonical) for row in query.order_by(
+            m.Activity.ts, m.Activity.delivery_id).offset(offset).limit(limit)]
     if kind == 'audit':
-        return [json.loads(row.document) for row in db.query(m.AuditRecord).filter_by(
-            parent_id=device.parent_id, child_id=device.child_id).order_by(m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(100)]
+        query = db.query(m.AuditRecord).filter_by(parent_id=device.parent_id, child_id=device.child_id)
+        if since_ts is not None:
+            query = query.filter(m.AuditRecord.ts >= since_ts)
+        return [json.loads(row.document) for row in query.order_by(
+            m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(limit)]
     from ..services.dashboard import request_view
     return [request_view(db, row) for row in db.query(
-        m.ChildRequest).filter_by(child_id=device.child_id).order_by(m.ChildRequest.id).offset(offset).limit(100)]
+        m.ChildRequest).filter_by(child_id=device.child_id).order_by(m.ChildRequest.id).offset(offset).limit(limit)]
 
 
 @router.post('/agent/appeals')

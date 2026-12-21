@@ -126,6 +126,7 @@ class DNSProxy:
                  fault_sink, settings=None, port=53, timeout=5, cache_size=2048,
                  monotonic=time.monotonic, max_inflight=100, restrictions_active=lambda: True,
                  visibility_recovery_seconds=0, notice_cooldown_seconds=5.0,
+                 query_event_cooldown_seconds=60.0,
                  extension_notice_active=lambda: False, diagnostic_log=None):
         self.filter, self.upstream = domain_filter, upstream
         self.activity_sink, self.tray = activity_sink, tray
@@ -150,9 +151,11 @@ class DNSProxy:
         self.restrictions_active = restrictions_active
         self.visibility_recovery_seconds = visibility_recovery_seconds
         self.notice_cooldown_seconds = notice_cooldown_seconds
+        self.query_event_cooldown_seconds = max(0.0, float(query_event_cooldown_seconds))
         self.extension_notice_active = extension_notice_active
         self.diagnostic_log = diagnostic_log
         self._recent_notices = {}
+        self._recent_query_events = OrderedDict()
         self._notice_inflight = {}
 
     def _log_event(self, event, **fields):
@@ -168,6 +171,7 @@ class DNSProxy:
         self.filter = domain_filter
         self.cache.clear()
         self._recent_notices.clear()
+        self._recent_query_events.clear()
         self._expiry_notified = False
         version = getattr(getattr(domain_filter, "policy", None), "policy_version", None)
         self._log_event("dns_filter_reloaded", policy_version=version)
@@ -186,6 +190,16 @@ class DNSProxy:
     async def emit(self, kind, name):
         if subject := self.filter.table.registrable(name):
             policy = self.filter.policy
+            if kind == "domain_query" and self.query_event_cooldown_seconds > 0:
+                now = self.monotonic()
+                key = (subject, str(policy.policy_id))
+                last = self._recent_query_events.get(key)
+                if last is not None and now - last < self.query_event_cooldown_seconds:
+                    return
+                self._recent_query_events[key] = now
+                self._recent_query_events.move_to_end(key)
+                while len(self._recent_query_events) > 2048:
+                    self._recent_query_events.popitem(last=False)
             await self.activity_sink(ActivityEvent(ts=self.trusted_now(),
                 device_id=policy.device_id, child_id=policy.child_id,
                 type=kind, subject=subject, duration_sec=0, policy_id=policy.policy_id))

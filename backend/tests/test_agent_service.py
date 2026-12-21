@@ -667,8 +667,10 @@ def test_foreground_intervals_use_exact_f3_and_never_change_overall_counter(tmp_
     instance.foreground = lambda: 'notepad.exe'
     for second in range(1, 5):
         instance.step(monotonic=second, wall_time=MONDAY + timedelta(seconds=second), scan_apps=False)
+    instance.flush()
     attributed = [e for e in events if e.type == 'app_stop']
-    assert sum(e.duration_sec for e in attributed) == 3
+    assert len(attributed) == 1
+    assert sum(e.duration_sec for e in attributed) == 4
     assert instance.counter.state.used_seconds == 4
     assert events[0].type == 'app_start'
     assert all(set(e.model_dump()) == {'ts','device_id','child_id','type','subject','duration_sec','policy_id'} for e in events)
@@ -1397,3 +1399,97 @@ def test_heartbeat_loop_logs_failure_and_retries_quickly_and_counter_tick_none_i
         assert diag[0][1]['error_type'] == 'ConnectError'
 
     asyncio.run(exercise())
+
+
+def test_transparency_sync_bounds_events_window_and_skips_idle_redownload(server, cache):
+    from app import core_models as m
+
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    policy_env = publish(client, ids, tokens, parent)
+    now = datetime.now(timezone.utc)
+    old_ts = now - timedelta(hours=72)
+    recent_ts = now - timedelta(hours=1)
+    with sessions.begin() as db:
+        for label, ts in (('old.example', old_ts), ('recent.example', recent_ts)):
+            ev = ActivityEvent(
+                ts=ts, device_id=tokens['device_id'], child_id=ids['child'],
+                type='domain_query', subject=label, duration_sec=60,
+                policy_id=policy_env['policy']['policy_id'],
+            )
+            db.add(m.Activity(
+                delivery_id=str(uuid4()), device_id=tokens['device_id'], child_id=ids['child'],
+                ts=ts.timestamp(), type='domain_query', subject=label, duration_sec=60,
+                policy_id=policy_env['policy']['policy_id'],
+                canonical=json.dumps(ev.model_dump(mode='json'), sort_keys=True, separators=(',', ':')),
+            ))
+
+    base_transport = ServerTransport(client)
+    seen_paths = []
+
+    class RecordingTransport:
+        async def request(self, method, path, *, token=None, json=None):
+            seen_paths.append((method, path))
+            return await base_transport.request(method, path, token=token, json=json)
+
+    clock = TrustedClock(cache, elapsed=lambda: 0.0, boot_id='sync-boot')
+    clock.reconcile(now)
+    counter = TimeEnforcer.provision(
+        TimePolicy(5400, 7200, '1' * 336), now, monotonic=0.0, observation=SessionObservation(True, 0),
+    )
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'), monotonic=lambda: 0.0)
+    cache.put('tokens', tokens)
+    from app.crypto import signing_key
+    engine = SyncEngine(
+        cache=cache, clock=clock, transport=RecordingTransport(),
+        identity=dict(parent_id=ids['parent'], child_id=ids['child'], device_id=tokens['device_id']),
+        keys={'sign-v1': signing_key('sign-v1').public_key()},
+        counter=counter, bridge=bridge, on_policy=lambda _: None, on_command=lambda *_: None,
+    )
+    engine.accept_policy(policy_env)
+
+    async def exercise():
+        # First pass fetches bounded 48h events window (excludes 72h-old row).
+        await engine.sync_outbox_and_views(force_views=False)
+        subjects = [row['subject'] for row in bridge.transparency['events']]
+        assert subjects == ['recent.example']
+        event_gets = [p for mth, p in seen_paths if mth == 'GET' and p.startswith('agent/transparency/events')]
+        assert len(event_gets) == 1 and 'since_ts=' in event_gets[0] and 'limit=500' in event_gets[0]
+
+        # Second pass immediately after with empty outbox skips redundant transparency GETs.
+        seen_paths.clear()
+        await engine.sync_outbox_and_views(force_views=False)
+        assert not [p for mth, p in seen_paths if p.startswith('agent/transparency/')]
+
+        # Queueing a new activity event triggers upload + view refresh on the next pass.
+        fresh = ActivityEvent(
+            ts=now, device_id=tokens['device_id'], child_id=ids['child'],
+            type='app_stop', subject='study.exe', duration_sec=60,
+            policy_id=policy_env['policy']['policy_id'],
+        )
+        cache.activity(fresh)
+        await engine.sync_outbox_and_views(force_views=False)
+        assert any(p.startswith('agent/transparency/events') for _, p in seen_paths)
+        assert 'study.exe' in [row['subject'] for row in bridge.transparency['events']]
+
+    asyncio.run(exercise())
+
+
+def test_coalesced_30_day_offline_queue_stays_well_under_100_mib(tmp_path):
+    from agent.local_cache import LocalCache
+    protection = SimpleNamespace(protect=lambda v: v, unprotect=lambda v: v)
+    cache = LocalCache(tmp_path / 'q30', protection)
+    now = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    cache.maintain(now)
+    dev_id, child_id, pol_id = uuid4(), uuid4(), uuid4()
+    # 30 days * 3 active hours/day * 60 coalesced 1-minute intervals/hour = 5,400 events.
+    for i in range(5400):
+        ev = ActivityEvent(
+            ts=now + timedelta(seconds=i * 60), device_id=dev_id, child_id=child_id,
+            type='app_stop', subject='study.exe', duration_sec=60, policy_id=pol_id,
+        )
+        cache.activity(ev)
+    charged = cache.db.execute('SELECT bytes FROM queue_size WHERE id=1').fetchone()[0]
+    cache.close()
+    assert charged < 10 * 1024 * 1024  # < 10 MiB for 30 days (vs. > 90 MiB overflow at 1 Hz)

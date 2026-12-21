@@ -109,6 +109,10 @@ class SyncEngine:
         self.browser_timing = None
         self.extension_enforcing = None
         self._browser_poll_task = None
+        self._views_sync_at = None
+        self._views_policy_version = None
+        self.views_sync_interval_seconds = 300.0
+        self.events_view_window_hours = 48
         self.commands = CommandProcessor(cache, clock, device_id=identity['device_id'],
             child_id=identity['child_id'], period_id=self.period_id, changed=on_command, visible=bridge.visible)
 
@@ -226,6 +230,7 @@ class SyncEngine:
             return True
 
     async def upload(self):
+        uploaded = False
         if not self.clock.uncertain:
             self.cache.maintain(self.clock.now())
             for kind in self.bridge.transparency:
@@ -238,11 +243,15 @@ class SyncEngine:
             if response != {'accepted': [event['security_event_id'] for _, event in rows]}:
                 raise ValueError('security receipt mismatch')
             self.cache.discard([delivery_id for delivery_id, _ in rows])
+            uploaded = True
         while batch := self.cache.batch(self.identity['device_id'], self.identity['child_id']):
             self.cache.receipt(batch, await self.request('POST', 'events/batch', batch.model_dump(mode='json')))
+            uploaded = True
         for delivery_id, appeal in self.cache.rows('appeal', limit=100):
             await self.request('POST', 'agent/appeals', appeal)
             self.cache.discard([delivery_id])
+            uploaded = True
+        return uploaded
 
     def schedule_allowed(self):
         state = self.cache.get('command_state', {})
@@ -372,19 +381,40 @@ class SyncEngine:
         if include_uploads:
             await self.sync_outbox_and_views()
 
-    async def sync_outbox_and_views(self):
-        await self.upload()
+    async def sync_outbox_and_views(self, *, force_views=True):
+        uploaded = await self.upload()
+        now_mono = time.monotonic()
+        current_version = self.policy.policy_version if self.policy is not None else None
+        views_due = (
+            force_views
+            or uploaded
+            or self._views_sync_at is None
+            or current_version != self._views_policy_version
+            or (now_mono - self._views_sync_at) >= self.views_sync_interval_seconds
+        )
+        if not views_due:
+            return
+        since_param = ''
+        if not self.clock.uncertain:
+            cutoff = (self.clock.now() - timedelta(hours=self.events_view_window_hours)).timestamp()
+            since_param = f'&since_ts={cutoff:.3f}'
         for kind in ('events', 'audit', 'requests'):
-            # These are the same canonical rows used by the parent/child APIs.
+            # Bounded companion views: events cover the recent 48-hour window (all of
+            # today in any household timezone/DST) instead of re-fetching 90 days every minute.
             rows, offset = [], 0
-            while True:
-                page = await self.request('GET', f'agent/transparency/{kind}?offset={offset}')
+            page_limit = 500
+            max_pages = 4 if kind == 'events' else 10
+            extra = since_param if kind == 'events' else ''
+            for _ in range(max_pages):
+                page = await self.request('GET', f'agent/transparency/{kind}?offset={offset}&limit={page_limit}{extra}')
                 rows.extend(page)
-                if len(page) < 100:
+                if len(page) < page_limit:
                     break
-                offset += 100
+                offset += page_limit
             self.bridge.transparency[kind] = rows
             self.cache.put('transparency:' + kind, rows)
+        self._views_sync_at = now_mono
+        self._views_policy_version = current_version
 
     async def quota_heartbeat(self):
         async with self.quota_guard:
@@ -472,7 +502,7 @@ class SyncEngine:
     async def outbox_loop(self):
         while not self.wiped:
             try:
-                await self.sync_outbox_and_views()
+                await self.sync_outbox_and_views(force_views=False)
             except (httpx.HTTPError, OSError, ValueError):
                 self.online = False
             await asyncio.sleep(60)

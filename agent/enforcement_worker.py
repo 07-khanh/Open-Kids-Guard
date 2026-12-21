@@ -23,7 +23,8 @@ class VisibilityUnavailable(RuntimeError):
 class EnforcementWorker:
     def __init__(self, *, policy, counter, store, session, processes, activity_sink,
                  security_sink, tray, emergency_hashes=frozenset(), restrictions_active=lambda: True,
-                 foreground=lambda: None, clock_uncertain=lambda: False, pre_lock_delay=0.0):
+                 foreground=lambda: None, clock_uncertain=lambda: False, pre_lock_delay=0.0,
+                 interval_flush_seconds=60.0):
         """policy must already be verified against provisioned keys/device binding.
 
         tray exposes visible(), recover(), and notice(AppDecision); notice must
@@ -50,8 +51,10 @@ class EnforcementWorker:
         self.foreground = foreground
         self.clock_uncertain = clock_uncertain
         self.pre_lock_delay = max(0.0, float(pre_lock_delay))
+        self.interval_flush_seconds = max(1.0, float(interval_flush_seconds))
         self._foreground = None
-        self._fraction = 0
+        self._active_seconds = 0.0
+        self._pending_fraction = {}
         self.browser_timing = None
         self.app_timing = None
         self.domain_activity_sink = None
@@ -61,11 +64,67 @@ class EnforcementWorker:
             device_id=self.policy.device_id, child_id=self.policy.child_id,
             type=kind, subject=subject, duration_sec=0, policy_id=self.policy.policy_id))
 
+    def _charge_local_budget(self, target, period, delta):
+        if not target or delta <= 0:
+            return
+        kind, value = target
+        if kind == 'domain' and self.browser_timing:
+            self.browser_timing.add(self.policy, period, value, delta)
+        elif kind == 'app' and self.app_timing:
+            self.app_timing.add(period, value, delta)
+
+    def _emit_interval(self, target, seconds, *, ts):
+        if not target or seconds <= 0:
+            return
+        kind, value = target
+        if kind == 'domain':
+            if not self.browser_timing:
+                return
+            subject = self.browser_timing.table.registrable(value)
+            if not subject:
+                return
+            event = ActivityEvent(
+                ts=ts, device_id=self.policy.device_id, child_id=self.policy.child_id,
+                type='domain_query', subject=subject, duration_sec=seconds,
+                policy_id=self.policy.policy_id,
+            )
+            if self.domain_activity_sink:
+                self.domain_activity_sink(event, self.browser_timing.category(self.policy, value))
+            else:
+                self.activity_sink(event)
+        else:
+            event = ActivityEvent(
+                ts=ts, device_id=self.policy.device_id, child_id=self.policy.child_id,
+                type='app_stop', subject=value, duration_sec=seconds,
+                policy_id=self.policy.policy_id,
+            )
+            self.activity_sink(event)
+
+    def flush(self, *, ts=None, clear_carry=False):
+        """Emit any buffered foreground whole seconds while preserving sub-second carry."""
+        target = self._foreground
+        if target is not None:
+            total = self._active_seconds + self._pending_fraction.pop(target, 0.0)
+            whole = int(total + 1e-9)
+            remainder = max(0.0, total - whole)
+            if whole > 0:
+                self._emit_interval(target, whole, ts=ts or self.counter.state.trusted_time)
+            self._active_seconds = 0.0
+            if not clear_carry and remainder > 1e-9:
+                if len(self._pending_fraction) >= 64:
+                    oldest = next(iter(self._pending_fraction))
+                    del self._pending_fraction[oldest]
+                self._pending_fraction[target] = remainder
+        if clear_carry:
+            self._pending_fraction.clear()
+
     def step(self, *, monotonic, wall_time, scan_apps=True):
         if not self.tray.visible():
             raise VisibilityUnavailable("visible companion required")
         observation = self.session.observe()
-        previous_used, previous_period = self.counter.state.used_seconds, self.counter.state.period
+        previous_used = self.counter.state.used_seconds
+        previous_period = self.counter.state.period
+        previous_trusted = self.counter.state.trusted_time
         result = self.counter.tick(monotonic=monotonic, wall_time=wall_time, observation=observation)
         self.store.save(self.counter.state)
         if fault := result.clock_fault:
@@ -76,6 +135,8 @@ class EnforcementWorker:
                 previous_wall_time=fault.previous, observed_wall_time=fault.observed,
                 elapsed_monotonic_sec=fault.elapsed))
         if not self.restrictions_active() or self.counter.state.trusted_time >= self.policy.expires_at:
+            self.flush(ts=previous_trusted)
+            self._foreground = None
             if not self._expired_notice:
                 reason = (
                     "Chưa đồng bộ được thời gian sau khi khởi động lại: tạm ngưng hạn chế chờ kết nối máy chủ hoặc khôi phục tại máy"
@@ -86,32 +147,38 @@ class EnforcementWorker:
                 self._expired_notice = True
             return result
         self._expired_notice = False
+        period_changed = previous_period != self.counter.state.period
+        if period_changed:
+            # Flush pre-midnight interval under the previous trusted timestamp and
+            # clear sub-second carry so yesterday's remainder never bleeds into today.
+            self.flush(ts=previous_trusted, clear_carry=True)
+            self._foreground = None
+            delta = max(0.0, self.counter.state.used_seconds)
+        else:
+            delta = max(0.0, self.counter.state.used_seconds - previous_used)
         name = self.foreground() if observation.unlocked and observation.idle_seconds < 300 else None
         domain = self.browser_timing.active(name) if self.browser_timing else None
-        target = ('domain', domain) if domain else ('app', name)
-        if target != self._foreground or previous_period != self.counter.state.period:
-            self._fraction = 0
-            if name and not domain:
-                self.event('app_start', name)
-        elif name:
-            self._fraction += max(0, self.counter.state.used_seconds - previous_used)
-            if seconds := int(self._fraction):
-                event = ActivityEvent(ts=self.counter.state.trusted_time,
-                    device_id=self.policy.device_id, child_id=self.policy.child_id,
-                    type='domain_query' if domain else 'app_stop',
-                    subject=self.browser_timing.table.registrable(domain) if domain else name,
-                    duration_sec=seconds, policy_id=self.policy.policy_id)
-                if domain and self.domain_activity_sink:
-                    self.domain_activity_sink(event, self.browser_timing.category(self.policy, domain))
-                else:
-                    self.activity_sink(event)
-                self._fraction -= seconds
-            delta = max(0, self.counter.state.used_seconds - previous_used)
-            if domain:
-                self.browser_timing.add(self.policy, self.counter.state.period, domain, delta)
-            elif self.app_timing and delta:
-                self.app_timing.add(self.counter.state.period, name, delta)
-        self._foreground = target
+        target = ('domain', domain) if domain else (('app', name) if name else None)
+        if target is None:
+            if self._foreground is not None:
+                if delta > 0:
+                    # Attribute clipped pre-idle/pre-lock delta to the active target before flushing.
+                    self._charge_local_budget(self._foreground, self.counter.state.period, delta)
+                    self._active_seconds += delta
+                self.flush(ts=self.counter.state.trusted_time)
+                self._foreground = None
+        else:
+            if target != self._foreground:
+                if self._foreground is not None:
+                    self.flush(ts=self.counter.state.trusted_time)
+                self._foreground = target
+                if target[0] == 'app':
+                    self.event('app_start', target[1])
+            if delta > 0:
+                self._charge_local_budget(target, self.counter.state.period, delta)
+                self._active_seconds += delta
+                if self._active_seconds + self._pending_fraction.get(target, 0.0) >= self.interval_flush_seconds:
+                    self.flush(ts=self.counter.state.trusted_time)
         for seconds in result.warnings:
             self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))
             self.event("quota_warning")
@@ -134,6 +201,8 @@ class EnforcementWorker:
                 if not self.session.observe().unlocked:
                     return result
             if not self._stopped and self.tray.visible() and self.restrictions_active():
+                self.flush(ts=self.counter.state.trusted_time)
+                self._foreground = None
                 self.session.lock()
                 self.event("locked")
         if scan_apps:
@@ -165,6 +234,10 @@ class EnforcementWorker:
             # running silently in a surviving executor thread.
             self._stopped = True
             self._stop_event.set()
+            try:
+                self.flush()
+            except Exception:
+                pass
 
     async def _app_loop(self):
         while True:

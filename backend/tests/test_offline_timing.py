@@ -329,15 +329,17 @@ def test_extension_pulse_to_service_sync_to_attributed_f3_upload(server, cache, 
         'event': event.model_dump(mode='json'), 'attribution_category': category.value})
     for second in range(1, 4):
         instance.step(monotonic=second, wall_time=engine.clock.now()+timedelta(seconds=second), scan_apps=False)
+    instance.flush()
     assert engine.counter.state.used_seconds == 3
-    assert sum(row['event']['duration_sec'] for _, row in cache.rows('activity')) == 2
+    assert len(cache.rows('activity')) == 1  # Coalesced into one F3 interval instead of 3
+    assert sum(row['event']['duration_sec'] for _, row in cache.rows('activity')) == 3
     assert all(row['event']['subject'] == registrable for _, row in cache.rows('activity'))
     asyncio.run(engine.upload())
     reports = client.get('/api/v1/agent/transparency/events', headers=bearer(tokens)).json()
-    assert sum(row['duration_sec'] for row in reports) == 2
+    assert sum(row['duration_sec'] for row in reports) == 3
     assert {row['type'] for row in reports} == {'domain_query'}
     assert engine.counter.state.used_seconds == 3
-    assert engine.browser_timing.used(engine.counter.state.period, DomainCategory(category), None) == 2
+    assert engine.browser_timing.used(engine.counter.state.period, DomainCategory(category), None) == 3
     # Persisted local counters, rather than query counts or child duration
     # claims, enforce category allowances even after the timing object restarts.
     from agent.domain_filter import DomainFilter
@@ -350,8 +352,8 @@ def test_extension_pulse_to_service_sync_to_attributed_f3_upload(server, cache, 
     assert filtering.decision(host).blocked
     login(client)
     report = client.get(f'/api/v1/children/{ids["child"]}/reports').json()
-    assert report['top_domains'] == [{'subject': registrable, 'duration_sec': 2}]
-    assert report['category_seconds'][category] == 2
+    assert report['top_domains'] == [{'subject': registrable, 'duration_sec': 3}]
+    assert report['category_seconds'][category] == 3
 
 
 def test_queue_pressure_warns_visibly_and_keeps_quota_enforcement(cache):
@@ -416,17 +418,18 @@ def test_domain_attribution_replaces_browser_and_drives_budget_without_overall_d
     for second in range(1, 4):
         instance.step(monotonic=second, wall_time=MONDAY+timedelta(seconds=second), scan_apps=False)
     assert instance.counter.state.used_seconds == 3
-    assert sum(e.duration_sec for e in events if e.type == 'domain_query') == 2
     assert not any(e.subject == 'chrome.exe' for e in events)
     assert filtering.decision('video.example.org').blocked
-    assert timing.used(instance.counter.state.period, DomainCategory.ENTERTAINMENT, None) == 2
-    # Stale/absent extension falls back to executable attribution; overall time continues.
+    assert timing.used(instance.counter.state.period, DomainCategory.ENTERTAINMENT, None) == 3
+    # Stale/absent extension flushes domain interval and falls back to executable attribution; overall time continues.
     now[0] = 4
     for second in range(4, 6):
         instance.step(monotonic=second, wall_time=MONDAY+timedelta(seconds=second), scan_apps=False)
+    instance.flush()
     assert instance.counter.state.used_seconds == 5
-    assert any(e.type == 'app_stop' and e.subject == 'chrome.exe' for e in events)
-    assert sum(e.duration_sec for e in events) <= 5
+    assert sum(e.duration_sec for e in events if e.type == 'domain_query') == 3
+    assert sum(e.duration_sec for e in events if e.type == 'app_stop' and e.subject == 'chrome.exe') == 2
+    assert sum(e.duration_sec for e in events) == 5
     assert timing.used('2099-01-01', DomainCategory.ENTERTAINMENT, None) == 0
 
 
