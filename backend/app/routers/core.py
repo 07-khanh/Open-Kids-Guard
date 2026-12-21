@@ -179,17 +179,27 @@ def review_request(child_id: UUID, request_id: UUID, payload: s.RequestReview, r
 
 
 @router.post('/children', status_code=201)
-def create_child(payload: s.NewChild, account=Depends(auth.parent), db=Depends(auth.transaction)):
+def create_child(payload: s.NewChild, request: Request,
+                 account=Depends(auth.parent), db=Depends(auth.transaction)):
     child = m.Child(parent_id=account.id, name=payload.name)
     db.add(child)
     db.flush()
+    # Audit only opaque child_id (never plaintext child name).
+    service.audit(db, account, child, source_ip(request), 'child_created',
+                  after=AuditSnapshot(child_id=child.id, enabled=True))
     return {'id': child.id, 'name': child.name}
 
 
 @router.delete('/children/{child_id}')
-def delete_profile(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
+def delete_profile(child_id: UUID, request: Request,
+                   account=Depends(auth.parent), db=Depends(auth.transaction)):
     from ..services.lifecycle import delete_child
-    return delete_child(db, auth.owned_child(db, account, child_id, write=True))
+    return delete_child(
+        db,
+        auth.owned_child(db, account, child_id, write=True),
+        account=account,
+        ip=source_ip(request),
+    )
 
 
 @router.get('/deletions')
@@ -210,8 +220,13 @@ def deletion_delivery(device_id: UUID, request: Request, response: Response, db=
 
 
 @router.post('/children/{child_id}/pairing')
-def pairing(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
-    return service.create_pairing(db, auth.owned_child(db, account, child_id, write=True))
+def pairing(child_id: UUID, request: Request, account=Depends(auth.parent), db=Depends(auth.transaction)):
+    child = auth.owned_child(db, account, child_id, write=True)
+    result = service.create_pairing(db, child)
+    # Audit metadata only; never persist the plaintext pairing code or digest.
+    service.audit(db, account, child, source_ip(request), 'pairing_created',
+                  after=AuditSnapshot(child_id=child.id, enabled=True))
+    return result
 
 
 @router.post('/enroll', status_code=201)
@@ -259,7 +274,10 @@ def repair(device_id: UUID, request: Request, account=Depends(auth.parent), db=D
                   after=AuditSnapshot(device_id=device.id, enabled=False))
     from ..services import commands
     commands.defer_notify(db, device.id)
-    return service.create_pairing(db, child, device)
+    result = service.create_pairing(db, child, device)
+    service.audit(db, account, child, source_ip(request), 'pairing_created',
+                  after=AuditSnapshot(child_id=child.id, device_id=device.id, enabled=True))
+    return result
 
 
 @router.put('/devices/{device_id}/policy', response_model=SignedPolicyEnvelope)
@@ -310,6 +328,16 @@ def read_collection_health(child_id: UUID, account=Depends(auth.principal), db=D
     return [{'device_id': row.device_id, 'gaps': json.loads(row.document)}
         for row in db.query(m.CollectionHealth).join(m.Device, m.Device.id == m.CollectionHealth.device_id).filter(
             m.Device.child_id == child.id).order_by(m.CollectionHealth.device_id)]
+
+
+@router.get('/audit')
+def parent_audit(offset: int = 0, limit: int = 100,
+                 account=Depends(auth.parent), db=Depends(auth.transaction)):
+    if not 0 <= offset or not 1 <= limit <= 100:
+        raise HTTPException(422, 'Invalid pagination')
+    records = db.query(m.AuditRecord).filter_by(parent_id=account.id).order_by(
+        m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(limit).all()
+    return [json.loads(r.document) for r in records]
 
 
 @router.get('/children/{child_id}/audit')

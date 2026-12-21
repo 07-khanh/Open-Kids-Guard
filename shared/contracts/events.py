@@ -108,7 +108,8 @@ class AuditLog(Contract):
     parent_id: UUID
     child_id: UUID | None = None
     action: Literal["policy_changed", "device_enrolled", "device_revoked", "role_changed",
-                    "override_granted", "data_deleted", "credentials_reset", "command_issued", "request_reviewed"]
+                    "override_granted", "data_deleted", "credentials_reset", "command_issued",
+                    "request_reviewed", "child_created", "pairing_created"]
     before: AuditSnapshot | None
     after: AuditSnapshot | None
 

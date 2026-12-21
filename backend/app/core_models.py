@@ -104,7 +104,7 @@ class AuditRecord(Base):
     __tablename__ = 'v1_audit'
     id = Column(String, primary_key=True, default=identifier)
     parent_id = Column(String, ForeignKey('v1_accounts.id'), nullable=False, index=True)
-    child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
+    child_id = Column(String, ForeignKey('v1_children.id'), nullable=True, index=True)
     ts = Column(Float, nullable=False, index=True)
     document = Column(Text, nullable=False)
 

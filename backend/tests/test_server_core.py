@@ -384,3 +384,105 @@ def test_explicit_repair_revokes_tokens_and_child_sessions(server):
     assert client.post('/api/v1/auth/refresh', json={'refresh_token': tokens['refresh_token']}).status_code == 401
     with sessions() as db:
         assert db.get(m.Session, auth.digest(child_cookie)) is None
+
+
+def test_audit_completeness_for_child_creation_pairing_and_zero_pii_deletion(server):
+    """P1-6: create_child, pairing, re-pairing, and delete_child are audited with zero PII/secret leaks."""
+    client, sessions, ids = server
+    headers = login(client)
+    created = client.post('/api/v1/children', json={'name': 'Secret Child Name'}, headers=headers)
+    assert created.status_code == 201
+    new_child_id = created.json()['id']
+
+    pair_resp = client.post(f'/api/v1/children/{new_child_id}/pairing', headers=headers)
+    assert pair_resp.status_code == 200
+    pair_code = pair_resp.json()['code']
+    enrolled = client.post('/api/v1/enroll', json={'code': pair_code, 'fingerprint': 'fp-1'}).json()
+    repair_code = client.post(f'/api/v1/devices/{enrolled["device_id"]}/pairing', headers=headers).json()['code']
+
+    child_audits = client.get(f'/api/v1/children/{new_child_id}/audit').json()
+    actions = [row['action'] for row in child_audits]
+    assert 'child_created' in actions
+    assert actions.count('pairing_created') == 2
+    assert 'device_enrolled' in actions
+    assert 'device_revoked' in actions
+    for row in child_audits:
+        assert row['actor']['principal_id'] == ids['parent']
+        assert row['source_ip'] == '127.0.0.1' and row['ts']
+        raw = json.dumps(row)
+        assert 'Secret Child Name' not in raw
+        assert pair_code not in raw and repair_code not in raw
+
+    # Deleting child erases all child-scoped audit rows and records one minimal parent-scoped data_deleted row.
+    deleted = client.delete(f'/api/v1/children/{new_child_id}', headers=headers)
+    assert deleted.status_code == 200
+    parent_audits = client.get('/api/v1/audit').json()
+    data_deleted = [row for row in parent_audits if row['action'] == 'data_deleted']
+    assert len(data_deleted) == 1
+    entry = data_deleted[0]
+    assert entry['child_id'] is None and entry['parent_id'] == ids['parent']
+    assert entry['source_ip'] == '127.0.0.1' and entry['before']['enabled'] is True and entry['after']['enabled'] is False
+    raw_del = json.dumps(entry)
+    assert 'Secret Child Name' not in raw_del and new_child_id not in raw_del
+
+    # Other parent and admin cannot read this parent's audit log.
+    login(client, 'other')
+    assert client.get('/api/v1/audit').json() == []
+    login(client, 'admin')
+    assert client.get('/api/v1/audit').status_code == 403
+
+
+def test_two_device_shared_child_quota_stays_consistent_across_divergent_policies(server):
+    """P2-6: Two active devices for one child compute identical shared limit/remaining after single-device update."""
+    client, _, ids = server
+    headers = login(client)
+    dev_a, _ = enroll(client, ids, headers)
+    dev_b, _ = enroll(client, ids, headers)
+
+    # Initial v1 (5400 weekday / 7200 weekend) published to both devices.
+    publish(client, ids, dev_a, headers, version=1)
+    publish(client, ids, dev_b, headers, version=1)
+
+    # Update ONLY Device A to v2 (3600 weekday / 4800 weekend, strictly later issued_at).
+    p2 = policy_data(ids, dev_a, version=2)
+    later = (datetime.now(timezone.utc) + timedelta(seconds=5))
+    p2['issued_at'] = later.isoformat()
+    p2['expires_at'] = (later + timedelta(days=7)).isoformat()
+    p2['daily_quotas'] = {'weekday_seconds': 3600, 'weekend_seconds': 4800}
+    assert client.put(f'/api/v1/devices/{dev_a["device_id"]}/policy', json=p2, headers=headers).status_code == 200
+
+    period, day = service.quota_period(ids['child'], 'Asia/Ho_Chi_Minh')
+    expected_limit = 4800 if day.weekday() >= 5 else 3600
+
+    hb_a = client.post('/api/v1/heartbeat', headers=bearer(dev_a), json=dict(
+        device_id=dev_a['device_id'], child_id=ids['child'], ts=service.stamp().isoformat(),
+        policy_version=2, period_id=period, local_used_seconds=600, last_command_sequence=0, tray_visible=True,
+    ))
+    assert hb_a.status_code == 200, hb_a.text
+    hb_b = client.post('/api/v1/heartbeat', headers=bearer(dev_b), json=dict(
+        device_id=dev_b['device_id'], child_id=ids['child'], ts=service.stamp().isoformat(),
+        policy_version=1, period_id=period, local_used_seconds=300, last_command_sequence=0, tray_visible=True,
+    ))
+    assert hb_b.status_code == 200, hb_b.text
+    hb_a2 = client.post('/api/v1/heartbeat', headers=bearer(dev_a), json=dict(
+        device_id=dev_a['device_id'], child_id=ids['child'], ts=service.stamp().isoformat(),
+        policy_version=2, period_id=period, local_used_seconds=600, last_command_sequence=0, tray_visible=True,
+    ))
+    assert hb_a2.status_code == 200
+
+    # Both devices see the exact same shared child daily limit and remaining budget.
+    assert hb_b.json()['quota']['limit_seconds'] == expected_limit
+    assert hb_a2.json()['quota']['limit_seconds'] == expected_limit
+    assert hb_b.json()['quota']['used_seconds'] == 900
+    assert hb_b.json()['quota']['remaining_seconds'] == expected_limit - 900
+    assert hb_a2.json()['quota']['remaining_seconds'] == expected_limit - 900
+
+    # Revoking Device A removes its policy from the active set; Device B uses its own active quota.
+    assert client.delete(f'/api/v1/devices/{dev_a["device_id"]}', headers=headers).status_code == 204
+    hb_b_after = client.post('/api/v1/heartbeat', headers=bearer(dev_b), json=dict(
+        device_id=dev_b['device_id'], child_id=ids['child'], ts=service.stamp().isoformat(),
+        policy_version=1, period_id=period, local_used_seconds=300, last_command_sequence=0, tray_visible=True,
+    ))
+    assert hb_b_after.status_code == 200
+    expected_b_only = 7200 if day.weekday() >= 5 else 5400
+    assert hb_b_after.json()['quota']['limit_seconds'] == expected_b_only

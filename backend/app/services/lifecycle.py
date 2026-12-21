@@ -6,12 +6,15 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import func
 from shared.contracts.commands import WipeLocalData
+from shared.contracts.events import AuditSnapshot
 from .. import core_models as m
 from . import core, core_auth as auth
 
 
-def delete_child(db, child):
+def delete_child(db, child, *, account=None, ip='127.0.0.1'):
     deletion_id = str(uuid4())
+    parent_id = child.parent_id
+    actor_account = account if account is not None else db.get(m.Account, parent_id)
     devices = db.query(m.Device).filter_by(child_id=child.id).all()
     device_ids = [d.id for d in devices]
     request_ids = [r.id for r in db.query(m.ChildRequest).filter_by(child_id=child.id)]
@@ -63,6 +66,16 @@ def delete_child(db, child):
     db.query(m.Device).filter_by(child_id=child.id).delete(synchronize_session=False)
     db.delete(child)
     db.flush()
+    # Record a minimal parent-scoped deletion audit entry (child_id=None, zero
+    # child name, activity, or device PII retained; auto-expires in 90 days).
+    if actor_account is not None:
+        core.audit(
+            db, actor_account, None, ip or '127.0.0.1', 'data_deleted',
+            before=AuditSnapshot(enabled=True),
+            after=AuditSnapshot(enabled=False),
+            parent_id=parent_id,
+        )
+        db.flush()
     from . import browser_timing, commands
     browser_timing.forget(device_ids)
     for device_id in device_ids:

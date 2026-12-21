@@ -100,7 +100,7 @@ status remains visible while an offline device has not acknowledged erasure.
 | `v1_policies.envelope` | Ed25519-signed effective policy and ownership bindings (expanded below) | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_audit.id` | Stable record identity | 90 days from ts | SQL | P/C own transparency where exposed; S |
 | `v1_audit.parent_id` | Authorize the owning parent | 90 days from ts | SQL | P/C own transparency where exposed; S |
-| `v1_audit.child_id` | Bind records to the child profile | 90 days from ts | SQL | P/C own transparency where exposed; S |
+| `v1_audit.child_id` | Bind records to the child profile (nullable; `NULL` for parent-scoped `data_deleted` records containing zero child PII) | 90 days from ts | SQL | P/C own transparency where exposed; S |
 | `v1_audit.ts` | Order and expire records at their UTC event time | 90 days from ts | SQL | P/C own transparency where exposed; S |
 | `v1_audit.document` | Typed canonical protocol state (expanded below); not arbitrary content | 90 days from ts | SQL | P/C own transparency where exposed; S |
 | `v1_activity.delivery_id` | Deduplicate delivery without altering the seven F3 event fields | 90 days from ts | SQL | P/C own transparency where exposed; S |

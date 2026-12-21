@@ -70,8 +70,16 @@ def test_atomic_erasure_revokes_all_credentials_quarantines_uploads_and_is_owned
         assert db.get(m.Child, ids['foreign']) is not None
         for model in (m.Device, m.DeviceToken, m.ExtensionCredential, m.ChildPIN, m.Pairing, m.PolicyRecord,
                       m.Activity, m.SecurityRecord, m.ChildRequest, m.RequestState, m.PendingCommand,
-                      m.QuotaGrant, m.AuditRecord, m.CollectionHealth):
+                      m.QuotaGrant, m.CollectionHealth):
             assert db.query(model).count() == 0, model.__name__
+        # All child-scoped audit records are erased immediately; only one minimal
+        # parent-scoped data_deleted audit record (child_id=None, zero PII) remains.
+        assert db.query(m.AuditRecord).filter(m.AuditRecord.child_id.is_not(None)).count() == 0
+        deleted_audits = db.query(m.AuditRecord).filter(m.AuditRecord.child_id.is_(None)).all()
+        assert len(deleted_audits) == 1
+        doc = json.loads(deleted_audits[0].document)
+        assert doc['action'] == 'data_deleted' and doc['child_id'] is None and doc['parent_id'] == ids['parent']
+        assert 'Private' not in deleted_audits[0].document and ids['child'] not in deleted_audits[0].document
         assert db.get(m.Account, ids['viewer']) is None
         assert db.query(m.DeletionWipe).count() == 2
 

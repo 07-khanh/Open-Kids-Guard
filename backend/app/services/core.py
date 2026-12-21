@@ -16,15 +16,17 @@ def stamp():
     return datetime.now(timezone.utc)
 
 
-def audit(db, account, child, ip, action, before=None, after=None):
+def audit(db, account, child, ip, action, before=None, after=None, *, parent_id=None):
+    owner_id = child.parent_id if child is not None else parent_id
+    target_child_id = child.id if child is not None else None
     actor = Principal(principal_id=account.id, role=account.role,
                       parent_id=account.id if account.role == 'parent' else account.parent_id,
                       child_id=account.child_id)
     record = AuditLog(audit_id=uuid4(), ts=stamp(), actor=actor, source_ip=ip,
-                      parent_id=child.parent_id, child_id=child.id, action=action,
+                      parent_id=owner_id, child_id=target_child_id, action=action,
                       before=before, after=after)
-    db.add(m.AuditRecord(id=str(record.audit_id), parent_id=child.parent_id,
-                         child_id=child.id, ts=record.ts.timestamp(), document=record.model_dump_json()))
+    db.add(m.AuditRecord(id=str(record.audit_id), parent_id=owner_id,
+                         child_id=target_child_id, ts=record.ts.timestamp(), document=record.model_dump_json()))
 
 
 def create_pairing(db, child, device=None):
@@ -171,6 +173,27 @@ def upload_security(db, device, batch):
     return {'accepted': receipts}
 
 
+def shared_daily_quotas(db, child_id, fallback_policy):
+    """Derive one consistent shared child daily quota across all active devices.
+
+    Uses the most recently issued policy among active (non-revoked) devices for
+    this child so sibling devices never compute divergent shared limits online.
+    """
+    active_devices = db.query(m.Device.id).filter_by(child_id=child_id, revoked=0).all()
+    best_key = (fallback_policy.issued_at, fallback_policy.policy_version, str(fallback_policy.device_id))
+    best_quotas = fallback_policy.daily_quotas
+    for (dev_id,) in active_devices:
+        rec = latest_policy(db, dev_id)
+        if rec is None:
+            continue
+        pol = SignedPolicyEnvelope.model_validate_json(rec.envelope).policy
+        key = (pol.issued_at, pol.policy_version, str(pol.device_id))
+        if key > best_key:
+            best_key = key
+            best_quotas = pol.daily_quotas
+    return best_quotas
+
+
 def heartbeat(db, device, payload):
     from shared.contracts.commands import HeartbeatResponse, QuotaSnapshot
     from sqlalchemy import func, or_
@@ -200,7 +223,8 @@ def heartbeat(db, device, payload):
     used = db.query(func.coalesce(func.sum(m.HeartbeatUsage.used_seconds), 0)).join(
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
         m.Device.child_id == device.child_id, m.HeartbeatUsage.period_id == period).scalar()
-    limit = policy.daily_quotas.weekend_seconds if day.weekday() >= 5 else policy.daily_quotas.weekday_seconds
+    quotas = shared_daily_quotas(db, device.child_id, policy)
+    limit = quotas.weekend_seconds if day.weekday() >= 5 else quotas.weekday_seconds
     # Exclude grants whose command failed or expired (including historical rows
     # written before failed/expired grant cleanup was introduced).
     limit += (
