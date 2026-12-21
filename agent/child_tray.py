@@ -18,6 +18,130 @@ import httpx
 from shared.contracts.ipc import LocalSession
 
 
+_AUDIT_ACTIONS = {
+    'policy_changed': 'Cập nhật quy tắc sử dụng',
+    'override_granted': 'Tặng thêm giờ / Ngoại lệ lịch',
+    'command_issued': 'Gửi lệnh điều khiển',
+    'request_reviewed': 'Phản hồi yêu cầu của con',
+    'device_enrolled': 'Ghép đôi thiết bị mới',
+    'device_revoked': 'Thu hồi quyền thiết bị',
+    'credentials_reset': 'Đặt lại mã PIN / mật khẩu',
+    'role_changed': 'Thay đổi vai trò',
+    'child_created': 'Tạo hồ sơ trẻ',
+    'pairing_created': 'Tạo mã ghép đôi',
+    'data_deleted': 'Xóa dữ liệu hồ sơ',
+}
+
+_ACTOR_ROLES = {
+    'parent': 'Phụ huynh',
+    'child-view': 'Trẻ em',
+    'admin': 'Quản trị viên',
+}
+
+_ACTIVITY_TYPES = {
+    'app_start': 'Mở ứng dụng',
+    'app_stop': 'Dùng ứng dụng',
+    'domain_query': 'Truy cập tên miền',
+    'blocked_app': 'Bị chặn ứng dụng',
+    'blocked_domain': 'Bị chặn tên miền',
+    'quota_warning': 'Cảnh báo sắp hết giờ',
+    'locked': 'Khóa máy',
+    'unlock_request': 'Gửi yêu cầu tới bố mẹ',
+    'override_granted': 'Được cấp thêm giờ / mở khóa',
+}
+
+_REQUEST_STATUSES = {
+    'pending': 'Đang chờ bố mẹ phản hồi',
+    'approved': 'Bố mẹ đã đồng ý',
+    'denied': 'Bố mẹ chưa đồng ý',
+    'answered': 'Bố mẹ đã phản hồi',
+}
+
+_CMD_ACTIONS = {
+    'lock_now': 'Khóa máy ngay',
+    'unlock': 'Mở khóa thủ công',
+    'add_15m': 'Cộng thêm 15 phút',
+    'schedule_exception': 'Ngoại lệ khung giờ',
+    'reply': 'Phản hồi văn bản',
+    'deny': 'Từ chối',
+    'allow_domain': 'Mở khóa tên miền',
+    'allow_app': 'Cho phép ứng dụng',
+}
+
+
+def _fmt_local_ts(raw_ts, tz_name='Asia/Ho_Chi_Minh'):
+    if not raw_ts:
+        return 'Chưa rõ thời gian'
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(tz_name or 'Asia/Ho_Chi_Minh')
+        if isinstance(raw_ts, (int, float)):
+            dt = datetime.fromtimestamp(raw_ts, tz=timezone.utc)
+        else:
+            dt = datetime.fromisoformat(str(raw_ts).replace('Z', '+00:00'))
+        return dt.astimezone(zone).strftime('%H:%M %d/%m/%Y')
+    except Exception:
+        return str(raw_ts)
+
+
+def _fmt_duration(seconds):
+    total = max(0, int(round(seconds or 0)))
+    if total >= 60:
+        mins, rem = divmod(total, 60)
+        return f'{mins} phút {rem} giây' if rem else f'{mins} phút'
+    return f'{total} giây'
+
+
+def format_activity_entry(row, tz_name='Asia/Ho_Chi_Minh'):
+    """Format one activity row in child-friendly Vietnamese (no raw enum jargon)."""
+    stamp = _fmt_local_ts(row.get('ts'), tz_name)
+    kind = _ACTIVITY_TYPES.get(row.get('type'), str(row.get('type') or ''))
+    subject = row.get('subject') or ''
+    dur = int(row.get('duration_sec') or 0)
+    suffix = f' · {_fmt_duration(dur)}' if dur > 0 else ''
+    return f'[{stamp}] {kind}: {subject}{suffix}'
+
+
+def format_audit_entry(row, tz_name='Asia/Ho_Chi_Minh'):
+    """Format one audit row in readable Vietnamese without dumping raw JSON/UUIDs."""
+    stamp = _fmt_local_ts(row.get('ts'), tz_name)
+    action = row.get('action') or ''
+    action_label = _AUDIT_ACTIONS.get(action, action)
+    role = _ACTOR_ROLES.get((row.get('actor') or {}).get('role'), 'Hệ thống')
+    before = row.get('before') or {}
+    after = row.get('after') or {}
+    detail = action_label
+    if action == 'policy_changed' and isinstance(after.get('policy'), dict):
+        new_pol = after['policy']
+        old_pol = before.get('policy') if isinstance(before.get('policy'), dict) else None
+        ver = f"v{old_pol.get('policy_version')} -> v{new_pol.get('policy_version')}" if old_pol else f"v{new_pol.get('policy_version')}"
+        quotas = new_pol.get('daily_quotas') or {}
+        wd = round((quotas.get('weekday_seconds') or 0) / 60)
+        we = round((quotas.get('weekend_seconds') or 0) / 60)
+        detail = f'Chính sách {ver} (Ngày thường {wd} phút, Cuối tuần {we} phút)'
+    elif action == 'override_granted':
+        if after.get('grant_seconds'):
+            detail = f"Tặng thêm +{round(after['grant_seconds'] / 60)} phút vào quỹ hôm nay"
+        elif after.get('schedule_expires_at'):
+            detail = f"Cho phép dùng ngoài lịch tới {_fmt_local_ts(after['schedule_expires_at'], tz_name)}"
+    elif action == 'command_issued' and after.get('command_action'):
+        detail = f"Lệnh: {_CMD_ACTIONS.get(after['command_action'], after['command_action'])}"
+    elif action == 'request_reviewed':
+        st = _REQUEST_STATUSES.get(after.get('request_status'), str(after.get('request_status') or ''))
+        act = after.get('command_action')
+        detail = f"{st} ({_CMD_ACTIONS.get(act, act)})" if act else st
+    return f'[{stamp}] {action_label}\nNgười thực hiện: {role}\nChi tiết: {detail}'
+
+
+def format_request_entry(row, tz_name='Asia/Ho_Chi_Minh'):
+    """Format one child request + parent reply row in plain Vietnamese."""
+    status = _REQUEST_STATUSES.get(row.get('status'), 'Đang chờ bố mẹ phản hồi')
+    sent = _fmt_local_ts(row.get('created_at'), tz_name) if row.get('created_at') else ''
+    header = f'[{sent}] {status}' if sent else status
+    feedback = row.get('feedback') or 'Chưa có phản hồi từ bố mẹ'
+    return f"{header}\nYêu cầu của con: {row.get('reason', '')}\nPhản hồi: {feedback}"
+
+
 class Win32Icon:
     def __init__(self, show):
         import win32api
@@ -83,14 +207,44 @@ class ChildTray:
         import tkinter as tk
         self.tk, self.session, self.diagnostic = tk, session, diagnostic
         self.root = tk.Tk()
-        self.root.title('OGK-Agent — Góc của con')
-        self.root.geometry('560x420')
+        self.root.title('OpenGuard Kids — Góc của con')
+        self.root.geometry('560x470')
+        self.root.configure(bg='#eef7fb')
+
+        header = tk.Frame(self.root, bg='#0d7490', padx=18, pady=14)
+        header.pack(fill='x')
+        tk.Label(header, text='OpenGuard Kids — Góc của con', font=('Segoe UI', 14, 'bold'),
+                 fg='#ffffff', bg='#0d7490').pack(anchor='w')
+        tk.Label(header, text='Công cụ đồng hành minh bạch: con và bố mẹ luôn xem chung quy tắc và thời gian.',
+                 font=('Segoe UI', 9), fg='#e0f4fa', bg='#0d7490', wraplength=500, justify='left').pack(anchor='w', pady=(2, 0))
+
+        card = tk.Frame(self.root, bg='#ffffff', highlightbackground='#cbe0ec', highlightthickness=1, padx=16, pady=14)
+        card.pack(fill='x', padx=16, pady=14)
         self.status = tk.StringVar(value='Đang kết nối với OGK-Agent…')
-        tk.Label(self.root, textvariable=self.status, wraplength=500, font=('Segoe UI', 14)).pack(pady=20)
-        tk.Button(self.root, text='Xin thêm giờ', command=lambda: self.appeal(False)).pack(pady=5)
-        tk.Button(self.root, text='Con nghĩ trang này bị chặn nhầm', command=lambda: self.appeal(True)).pack(pady=5)
-        for kind, label in [('events', 'Hôm nay em đã dùng gì'), ('audit', 'Nhật ký thay đổi quy tắc'), ('requests', 'Yêu cầu và phản hồi')]:
-            tk.Button(self.root, text=label, command=lambda kind=kind, label=label: self.report(kind, label)).pack(pady=5)
+        tk.Label(card, textvariable=self.status, wraplength=490, font=('Segoe UI', 13, 'bold'),
+                 fg='#0f4c75', bg='#ffffff', justify='left').pack(anchor='w')
+
+        voice_frame = tk.Frame(self.root, bg='#eef7fb', padx=16)
+        voice_frame.pack(fill='x', pady=(0, 8))
+        tk.Label(voice_frame, text='Tiếng nói của con', font=('Segoe UI', 10, 'bold'),
+                 fg='#213e56', bg='#eef7fb').pack(anchor='w', pady=(0, 6))
+        tk.Button(voice_frame, text='Xin thêm giờ', command=lambda: self.appeal(False),
+                  font=('Segoe UI', 10, 'bold'), bg='#0d7490', fg='#ffffff', padx=14, pady=8).pack(fill='x', pady=4)
+        tk.Button(voice_frame, text='Con nghĩ trang này bị chặn nhầm', command=lambda: self.appeal(True),
+                  font=('Segoe UI', 10, 'bold'), bg='#0f5c8c', fg='#ffffff', padx=14, pady=8).pack(fill='x', pady=4)
+
+        report_frame = tk.Frame(self.root, bg='#eef7fb', padx=16)
+        report_frame.pack(fill='x', pady=(6, 12))
+        tk.Label(report_frame, text='Báo cáo minh bạch (giống của bố mẹ)', font=('Segoe UI', 10, 'bold'),
+                 fg='#213e56', bg='#eef7fb').pack(anchor='w', pady=(0, 6))
+        for kind, label in [
+            ('events', 'Hôm nay em đã dùng gì'),
+            ('audit', 'Nhật ký thay đổi quy tắc'),
+            ('requests', 'Yêu cầu và phản hồi của bố mẹ'),
+        ]:
+            tk.Button(report_frame, text=label, command=lambda kind=kind, label=label: self.report(kind, label),
+                      font=('Segoe UI', 10), bg='#ffffff', fg='#0f4c75', padx=12, pady=6).pack(fill='x', pady=3)
+
         self.icon = None if diagnostic else Win32Icon(lambda: (self.root.deiconify(), self.root.lift()))
         self.root.protocol('WM_DELETE_WINDOW', self.root.destroy if diagnostic else self.root.withdraw)
         from agent.notice_manager import BlockNoticeManager
@@ -135,22 +289,23 @@ class ChildTray:
 
     def report(self, kind, title):
         window = self.tk.Toplevel(self.root)
-        window.title(title)
-        text = self.tk.Text(window, width=90, height=28, wrap='word')
-        text.pack(fill='both', expand=True)
+        window.title(f'OpenGuard Kids — {title}')
+        window.configure(bg='#eef7fb')
+        text = self.tk.Text(window, width=82, height=26, wrap='word', font=('Segoe UI', 10),
+                            bg='#ffffff', fg='#132a3e', padx=14, pady=12)
+        text.pack(fill='both', expand=True, padx=12, pady=12)
         rows = self.reports[kind]
         if kind == 'events':
             from zoneinfo import ZoneInfo
             zone = ZoneInfo(self.timezone)
             today = datetime.now(zone).date()
             rows = [row for row in rows if datetime.fromisoformat(row['ts'].replace('Z', '+00:00')).astimezone(zone).date() == today]
-            rendered = '\n'.join(f"{row['subject']} — {row['duration_sec']} giây ({row['type']})" for row in rows)
+            rendered = '\n'.join(format_activity_entry(row, self.timezone) for row in reversed(rows))
         elif kind == 'audit':
-            rendered = '\n\n'.join(f"{row['ts']} — {row['action']}\nNgười thay đổi: {row['actor']['role']}\n"
-                f"Trước: {json.dumps(row['before'], ensure_ascii=False)}\nSau: {json.dumps(row['after'], ensure_ascii=False)}" for row in rows)
+            rendered = '\n\n'.join(format_audit_entry(row, self.timezone) for row in reversed(rows))
         else:
-            rendered = '\n\n'.join(f"{row['reason']}\nPhản hồi: {row['feedback'] or 'Đang chờ phụ huynh'}" for row in rows)
-        text.insert('end', rendered or 'Chưa có dữ liệu đã đồng bộ. Dữ liệu ngoại tuyến sẽ được gửi khi kết nối lại.')
+            rendered = '\n\n'.join(format_request_entry(row, self.timezone) for row in reversed(rows))
+        text.insert('end', rendered or 'Chưa có dữ liệu đã đồng bộ. Dữ liệu ngoại tuyến sẽ được gửi khi kết nối lại với máy chủ.')
         text.configure(state='disabled')
 
     def poll_network(self):
@@ -230,8 +385,13 @@ class ChildTray:
             except queue.Empty:
                 return True
             if kind == 'remaining':
-                self.status.set('Chính sách hết hạn — đã tạm ngưng hạn chế' if body['source'] == 'expired_fail_open'
-                    else f"Còn {body['remaining_seconds'] // 60} phút ({'đã kết nối' if body['source'] == 'online_shared' else 'ngoại tuyến'})")
+                if body['source'] == 'expired_fail_open':
+                    self.status.set('Chính sách đã hết hạn ngoại tuyến — tạm ngưng hạn chế để đảm bảo an toàn')
+                else:
+                    mins = body['remaining_seconds'] // 60
+                    sync_label = 'Đang kết nối máy chủ' if body['source'] == 'online_shared' else 'Đang dùng chế độ ngoại tuyến'
+                    lock_note = ' · Đang khóa' if body.get('locked') else ''
+                    self.status.set(f'Còn {mins} phút hôm nay ({sync_label}{lock_note})')
             elif kind in self.reports:
                 self.reports[kind] = body
             elif kind == 'context':

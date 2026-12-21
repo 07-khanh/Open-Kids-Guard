@@ -375,3 +375,31 @@ def test_report_snapshot_does_not_hold_the_urgent_command_writer_lock(server, mo
         finally:
             release.set()
         assert report.result(timeout=2).status_code == 200
+
+
+def test_reports_include_today_quota_summary_with_grants_for_parent_and_child_parity(server):
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    policy = publish(client, ids, tokens, parent)['policy']
+    zone = ZoneInfo('Asia/Ho_Chi_Minh')
+    today = core.stamp().astimezone(zone).date()
+    period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{ids["child"]}:{today.isoformat()}'))
+    with sessions.begin() as db:
+        db.add(m.HeartbeatUsage(device_id=tokens['device_id'], period_id=period, used_seconds=600))
+    # Grant +15 minutes (+900s)
+    res = client.post(f'/api/v1/devices/{tokens["device_id"]}/commands', headers=parent, json={'action': 'add_15m'})
+    assert res.status_code == 200
+    parent_report = client.get(f'/api/v1/children/{ids["child"]}/reports').json()
+    child_headers = child_login(client, tokens)
+    child_report = client.get(f'/api/v1/children/{ids["child"]}/reports', headers=child_headers).json()
+    for rep in (parent_report, child_report):
+        tq = rep['today_quota']
+        assert tq is not None
+        assert tq['policy_version'] == policy['policy_version']
+        assert tq['grant_seconds'] == 900
+        assert tq['effective_limit_seconds'] == tq['base_limit_seconds'] + 900
+        assert tq['used_seconds'] == 600
+        assert tq['remaining_seconds'] == tq['effective_limit_seconds'] - 600
+        assert len(tq['weekly_schedule']) == 336
+    assert parent_report['today_quota'] == child_report['today_quota']

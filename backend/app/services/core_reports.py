@@ -11,10 +11,57 @@ from uuid import uuid5, NAMESPACE_URL
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from sqlalchemy import func, or_
 from agent.domain_filter import DomainTable, suffixes
 from shared.contracts.policy import SignedPolicyEnvelope
 from .. import core_models as m
 from . import core
+
+
+def _today_quota_summary(db, child, zone, today, today_used_seconds):
+    """Read-only summary of today's effective shared quota (base + active grants)."""
+    active_devices = db.query(m.Device.id).filter_by(child_id=child.id, revoked=0).all()
+    best_key = None
+    best_policy = None
+    for (dev_id,) in active_devices:
+        rec = core.latest_policy(db, dev_id)
+        if rec is None:
+            continue
+        pol = SignedPolicyEnvelope.model_validate_json(rec.envelope).policy
+        key = (pol.issued_at, pol.policy_version, str(pol.device_id))
+        if best_key is None or key > best_key:
+            best_key = key
+            best_policy = pol
+    if best_policy is None:
+        return None
+    base_limit = (
+        best_policy.daily_quotas.weekend_seconds
+        if today.weekday() >= 5
+        else best_policy.daily_quotas.weekday_seconds
+    )
+    period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{today.isoformat()}'))
+    grants = (
+        db.query(func.coalesce(func.sum(m.QuotaGrant.seconds), 0))
+        .outerjoin(m.PendingCommand, m.PendingCommand.id == m.QuotaGrant.command_id)
+        .filter(
+            m.QuotaGrant.child_id == child.id,
+            m.QuotaGrant.period_id == period,
+            or_(m.PendingCommand.id.is_(None), m.PendingCommand.status.notin_(('failed', 'expired'))),
+        )
+        .scalar()
+    )
+    effective = base_limit + int(grants or 0)
+    used = int(today_used_seconds or 0)
+    return dict(
+        day=today.isoformat(),
+        base_limit_seconds=base_limit,
+        grant_seconds=int(grants or 0),
+        effective_limit_seconds=effective,
+        used_seconds=used,
+        remaining_seconds=max(0, effective - used),
+        policy_version=best_policy.policy_version,
+        weekly_schedule=best_policy.weekly_schedule,
+    )
 
 
 def report(db, child, start, days):
@@ -82,7 +129,13 @@ def report(db, child, start, days):
     def ranked(values):
         return [{'subject': subject, 'duration_sec': seconds}
                 for subject, seconds in sorted(values.items(), key=lambda item: (-item[1], item[0]))[:10]]
+    today_period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{today.isoformat()}'))
+    today_used = db.query(func.coalesce(func.sum(m.HeartbeatUsage.used_seconds), 0)).join(
+        m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
+        m.Device.child_id == child.id, m.HeartbeatUsage.period_id == today_period).scalar()
+    today_quota = _today_quota_summary(db, child, zone, today, today_used)
     return dict(child_id=child.id, timezone=zone.key, start=start.isoformat(), days=days,
                 daily=list(daily.values()), weekly=list(weekly.values()), top_apps=ranked(apps),
                 top_domains=ranked(domains), category_seconds=dict(sorted(categories.items())),
-                blocked_attempts=sum(v['blocked_apps']+v['blocked_domains'] for v in daily.values()))
+                blocked_attempts=sum(v['blocked_apps']+v['blocked_domains'] for v in daily.values()),
+                today_quota=today_quota)

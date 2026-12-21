@@ -1,23 +1,168 @@
-<!doctype html><html lang="en" data-mmt-dashboard="parent"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MMT Parent dashboard</title><link rel="stylesheet" href="/assets/v1.css"></head><body>
-<h1>Family computer rules</h1><p>Visible support for your child, on your household server. Reports and rule changes are also visible to your child.</p>
-<p id="status" role="status" aria-live="polite"></p>
-<p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so credentials are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p>
-<form id="login" method="post" action=""><label>Username<input name="username" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button type="submit" disabled>Sign in</button></form>
-<main id="workspace" hidden><div class="toolbar"><button id="logout">Sign out</button><a class="nav-link" href="v1-auth.html">Device PIN settings</a></div>
-<section id="onboarding-guide" aria-label="Guided setup"></section>
-<section><label>Child<select id="child"></select></label><label>Device<select id="device"></select></label><button id="refresh">Refresh device status, reports and command states</button><p id="device-status" role="status" aria-live="polite"></p>
-<form id="new-child"><label>New child name<input name="name" required maxlength="100"></label><button>Add child</button></form><button id="pair">Create pairing code (10 minutes)</button><button id="repair-device" type="button">Re-pair selected device</button><button id="revoke-device" type="button">Revoke selected device</button><p id="pairing"></p></section>
-<section><h2>Data deletion</h2><p>Deletes this child's server records and access immediately. Offline devices remain pending wipe until they reconnect; backup expiry procedures are in the privacy notice.</p><button id="delete-child">Xóa toàn bộ dữ liệu của con tôi</button><div id="deletions" role="status" aria-live="polite"></div></section>
-<section><h2>Urgent controls</h2><p>Unlock clears a manual lock only. Extra time applies once to the shared child budget and expires at household midnight. Schedule and other restrictions still apply.</p>
-<button data-command="lock_now">Lock now</button><button data-command="unlock">Clear manual lock</button><button data-command="add_15m">Add 15 minutes</button>
-<form id="exception"><label>Allow outside schedule until<input type="datetime-local" name="expires" required></label><button>Grant schedule exception on this device</button></form><div id="commands"></div></section>
-<section><h2>Device policy</h2><p id="policy-state"></p><p id="policy-dirty" class="form-feedback" data-state="info" hidden></p><form id="policy"><label>Weekday minutes<input name="weekday" type="number" min="0" max="1440" required></label><label>Weekend minutes<input name="weekend" type="number" min="0" max="1440" required></label>
-<label>Signing key ID<input name="key_id" required></label><label>School safety destinations (one domain per line)<textarea name="schools" required></textarea></label>
-<h3>Weekly schedule</h3><p>Checked = allowed. Each column covers 30 minutes, Monday through Sunday, in <span id="timezone"></span>. The final minute of quota is the saving grace period.</p><div class="preset-bar"><button type="button" id="preset-school">School week (Mon–Fri 07:00–21:00, Sat–Sun 08:00–21:30)</button><button type="button" id="preset-daytime">Daytime (07:00–21:00)</button><button type="button" id="all-slots">Allow all slots</button><button type="button" id="no-slots">Clear all slots</button></div><div id="schedule" class="schedule"></div>
-<h3>Applications</h3><p>A blocked name OR enrolled SHA-256 hash matches, including renamed files. Enter a verified 64-character hash; do not use a familiar filename as proof of safety.</p><div id="app-rules"></div>
-<h3>Application group budgets</h3><p>Optional shared daily budgets across enrolled desktop apps in the same group (for example: study unlimited, games 45 minutes). Unlimited groups still respect the overall daily quota.</p><div id="app-group-rules"></div>
-<h3>Domains</h3><p>Rules include subdomains. An unlimited allowance never bypasses the overall quota. Unknown domains are allowed by default; age-inappropriate examples are safe .example fixtures.</p><div id="domain-rules"></div><h3>Category allowances</h3><div id="category-rules"></div>
-<button>Publish signed next version</button></form></section>
-<section><h2>Request decisions</h2><p>A reply alone changes no restriction. Domain or enrolled-app approval publishes an explicit rule on the selected device. Review its identity and limits before granting access.</p><div id="request-controls"></div></section>
-<section><label>Report range<select id="range"><option value="7">7 days</option><option value="28">28 days</option><option value="90">90 days</option></select></label><div id="transparency"></div></section></main>
-<script type="module" src="script.js"></script></body></html>
+<!doctype html>
+<html lang="vi" data-mmt-dashboard="parent">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenGuard Kids — Bảng điều khiển phụ huynh</title>
+  <link rel="stylesheet" href="/assets/v1.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
+      </span>
+      <div>
+        <h1>OpenGuard Kids · Family computer rules</h1>
+        <p class="brand-sub">Công cụ đồng hành minh bạch trên máy chủ gia đình. Mọi báo cáo và lịch sử thay đổi quy tắc đều hiển thị công khai với trẻ.</p>
+      </div>
+    </div>
+    <div class="toolbar" id="header-actions" hidden>
+      <a class="nav-link" id="pin-settings-link" href="v1-auth.html">Cài đặt mã PIN · Device PIN settings</a>
+      <button id="logout" type="button" class="btn-secondary">Đăng xuất</button>
+    </div>
+  </header>
+
+  <p id="status" role="status" aria-live="polite"></p>
+  <p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so credentials are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p>
+
+  <form id="login" method="post" action="" class="auth-card">
+    <h2>Đăng nhập phụ huynh</h2>
+    <p class="muted">Đăng nhập bằng tài khoản phụ huynh cục bộ để quản lý thời gian, lịch học và xem báo cáo minh bạch.</p>
+    <label>Tên đăng nhập (Username)<input name="username" required autocomplete="username" placeholder="parent"></label>
+    <label>Mật khẩu (Password)<input type="password" name="password" required autocomplete="current-password"></label>
+    <button type="submit" disabled>Đăng nhập</button>
+  </form>
+
+  <main id="workspace" hidden>
+    <section id="onboarding-guide" aria-label="Guided setup"></section>
+
+    <div class="context-bar">
+      <label>Hồ sơ trẻ (Child)<select id="child"></select></label>
+      <label>Thiết bị (Device)<select id="device"></select></label>
+      <button id="refresh" type="button" class="btn-secondary">Làm mới trạng thái</button>
+      <div class="context-meta">
+        <span id="device-conn-badge" class="badge badge-neutral">Chưa chọn thiết bị</span>
+        <span id="device-status" class="muted" role="status" aria-live="polite"></span>
+        <button id="copy-child-link" type="button" class="btn-secondary" hidden>Sao chép liên kết đăng nhập cho con</button>
+      </div>
+    </div>
+
+    <div class="tab-bar" role="tablist" aria-label="Điều hướng bảng điều khiển phụ huynh">
+      <button type="button" role="tab" class="tab-btn" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview">Tổng quan &amp; Lệnh nhanh</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-policy" aria-selected="false" aria-controls="panel-policy" data-tab="policy">Chính sách &amp; Lịch tuần</button>
+      <button type="button" role="tab" class="tab-btn" id="tab-reports" aria-selected="false" aria-controls="panel-reports" data-tab="reports">Yêu cầu &amp; Báo cáo <span id="pending-req-badge" class="tab-count" hidden>0</span></button>
+      <button type="button" role="tab" class="tab-btn" id="tab-devices" aria-selected="false" aria-controls="panel-devices" data-tab="devices">Thiết bị &amp; Dữ liệu</button>
+    </div>
+
+    <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" data-panel="overview">
+      <section id="quota-overview" aria-label="Hạn mức hôm nay">
+        <h2>Hạn mức sử dụng hôm nay</h2>
+        <div id="quota-cards" class="summary-cards"></div>
+      </section>
+
+      <section>
+        <h2>Điều khiển nhanh (Lệnh khẩn ≤5 giây)</h2>
+        <p class="muted">Lệnh được gửi qua WebSocket bảo mật và xác nhận bởi máy con. <strong>Mở khóa</strong> chỉ hủy khóa thủ công; <strong>+15 phút</strong> cộng vào quỹ chung trong ngày (hết hạn lúc 00:00).</p>
+        <div class="action-bar">
+          <button type="button" data-command="add_15m" class="btn-success">+15 phút hôm nay</button>
+          <button type="button" data-command="lock_now" class="btn-warning">Khóa máy ngay</button>
+          <button type="button" data-command="unlock" class="btn-secondary">Mở khóa thủ công</button>
+        </div>
+        <form id="exception" class="form-row">
+          <label>Ngoại lệ ngoài khung giờ cho tới (Allow outside schedule until)<input type="datetime-local" name="expires" required></label>
+          <button type="submit" class="btn-secondary">Cấp ngoại lệ lịch trên máy này</button>
+        </form>
+        <h3>Trạng thái gửi và thực thi lệnh</h3>
+        <p class="muted">Phân biệt rõ lệnh đã xếp hàng chờ máy con (<code>pending</code>), đã thực thi (<code>applied</code>), hết hạn (<code>expired</code>) hoặc thất bại (<code>failed</code>).</p>
+        <div id="commands"></div>
+      </section>
+    </div>
+
+    <div id="panel-policy" role="tabpanel" aria-labelledby="tab-policy" data-panel="policy" hidden>
+      <section>
+        <h2>Chính sách thiết bị (Device policy)</h2>
+        <p id="policy-state" class="muted"></p>
+        <p id="policy-dirty" class="form-feedback" data-state="warning" hidden></p>
+        <form id="policy">
+          <div class="form-row">
+            <label>Ngày thường — phút/ngày (Weekday minutes)<input name="weekday" type="number" min="0" max="1440" required></label>
+            <label>Cuối tuần — phút/ngày (Weekend minutes)<input name="weekend" type="number" min="0" max="1440" required></label>
+            <label>Khóa ký (Signing key ID)<input name="key_id" required></label>
+          </div>
+          <label class="field-full">Cổng trường học miễn chặn vĩnh viễn — mỗi dòng một tên miền (School safety destinations)<textarea name="schools" required></textarea></label>
+
+          <h3>Lịch tuần (Weekly schedule — 7×48 ô 30 phút)</h3>
+          <p class="muted">Ô đã chọn = cho phép sử dụng. Kéo chuột qua các ô để chọn nhanh. Múi giờ gia đình: <strong id="timezone"></strong>. Phút cuối cùng của hạn mức là thời gian ân hạn lưu bài.</p>
+          <div class="preset-bar">
+            <button type="button" id="preset-school" class="btn-secondary">Lịch đi học (T2–T6 07:00–21:00, T7–CN 08:00–21:30)</button>
+            <button type="button" id="preset-daytime" class="btn-secondary">Ban ngày (07:00–21:00)</button>
+            <button type="button" id="all-slots" class="btn-secondary">Mở tất cả</button>
+            <button type="button" id="no-slots" class="btn-secondary">Khóa tất cả</button>
+          </div>
+          <div id="schedule" class="schedule"></div>
+
+          <h3>Quy tắc ứng dụng (Applications)</h3>
+          <p class="muted">Khớp theo tên tiến trình HOẶC mã băm SHA-256 (64 ký tự) kể cả khi đổi tên tệp. Nhóm ứng dụng dùng chung ngân sách theo nhóm bên dưới.</p>
+          <div id="app-rules"></div>
+
+          <h3>Ngân sách nhóm ứng dụng (Application group budgets)</h3>
+          <p class="muted">Ngân sách dùng chung cho nhiều ứng dụng trong cùng nhóm (ví dụ: học tập <code>study</code> không giới hạn, trò chơi <code>games</code> 45 phút). Nhóm không giới hạn vẫn tuân thủ tổng hạn mức ngày.</p>
+          <div id="app-group-rules"></div>
+
+          <h3>Quy tắc tên miền (Domains)</h3>
+          <p class="muted">Áp dụng cho cả tên miền con. Tên miền chưa phân loại được phép mặc định; danh mục không phù hợp lứa tuổi dùng tên miền mô phỏng <code>.example</code>.</p>
+          <div id="domain-rules"></div>
+
+          <h3>Hạn mức theo 6 nhóm nội dung (Category allowances)</h3>
+          <div id="category-rules"></div>
+
+          <div class="action-bar">
+            <button type="submit">Phát hành phiên bản chính sách đã ký (Publish signed next version)</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <div id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" data-panel="reports" hidden>
+      <section>
+        <h2>Yêu cầu từ con đang chờ duyệt (Request decisions)</h2>
+        <p class="muted">Chỉ phản hồi văn bản sẽ không thay đổi quy tắc. Duyệt tên miền hoặc ứng dụng sẽ phát hành chính sách mới có chữ ký và hiển thị trong nhật ký minh bạch.</p>
+        <div id="request-controls"></div>
+      </section>
+
+      <section>
+        <div class="form-row">
+          <label>Khoảng thời gian báo cáo (Report range)<select id="range"><option value="7">7 ngày gần nhất</option><option value="28">28 ngày gần nhất</option><option value="90">90 ngày gần nhất</option></select></label>
+        </div>
+        <div id="transparency"></div>
+      </section>
+    </div>
+
+    <div id="panel-devices" role="tabpanel" aria-labelledby="tab-devices" data-panel="devices" hidden>
+      <section>
+        <h2>Quản lý hồ sơ trẻ &amp; Ghép đôi thiết bị</h2>
+        <form id="new-child" class="form-row">
+          <label>Tên hồ sơ trẻ mới (New child name)<input name="name" required maxlength="100" placeholder="Ví dụ: Bé Minh"></label>
+          <button type="submit">Thêm hồ sơ trẻ</button>
+        </form>
+        <div class="action-bar">
+          <button id="pair" type="button">Tạo mã ghép đôi (10 phút)</button>
+          <button id="repair-device" type="button" class="btn-warning">Ghép đôi lại thiết bị đang chọn</button>
+          <button id="revoke-device" type="button" class="btn-danger">Thu hồi thiết bị đang chọn</button>
+        </div>
+        <p id="pairing" class="pairing-box" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="danger-zone">
+        <h2>Vùng nguy hiểm — Xóa dữ liệu (Data deletion)</h2>
+        <p>Xóa ngay toàn bộ hồ sơ, lịch sử hoạt động, thiết bị và phiên đăng nhập của trẻ trên máy chủ. Thiết bị đang ngoại tuyến sẽ giữ trạng thái chờ xóa (<code>pending wipe</code>) cho tới khi kết nối lại và xác nhận đã xóa sạch bộ đệm cục bộ.</p>
+        <button id="delete-child" type="button" class="btn-danger">Xóa toàn bộ dữ liệu của con tôi</button>
+        <div id="deletions" role="status" aria-live="polite"></div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="script.js"></script>
+</body>
+</html>

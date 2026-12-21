@@ -125,6 +125,15 @@ function startTestServer() {
             res.end(JSON.stringify(payload));
         };
 
+        if (url.pathname === '/api/v1/auth/login' && req.method === 'POST') {
+            const parsed = JSON.parse(rawBody || '{}');
+            if (parsed.username !== 'parent' || parsed.password !== 'synthetic-pass-123') {
+                return sendJson(401, {detail: 'Invalid credentials'});
+            }
+            return sendJson(200, {csrf_token: state.csrfToken, expires_in: 43200}, {
+                'Set-Cookie': `mmt_session=${state.sessionCookie}; Path=/api/v1; HttpOnly; SameSite=Lax`,
+            });
+        }
         if (url.pathname === '/api/v1/auth/child-login' && req.method === 'POST') {
             const parsed = JSON.parse(rawBody || '{}');
             if (parsed.device_id !== SYNTHETIC_DEVICE_ID || parsed.pin !== SYNTHETIC_PIN) {
@@ -146,9 +155,64 @@ function startTestServer() {
             if (url.pathname === '/api/v1/children' && req.method === 'GET') {
                 return sendJson(200, [{id: SYNTHETIC_CHILD_ID, name: 'Test Child'}]);
             }
+            if (url.pathname === `/api/v1/children/${SYNTHETIC_CHILD_ID}/devices` && req.method === 'GET') {
+                return sendJson(200, [{id: SYNTHETIC_DEVICE_ID, child_id: SYNTHETIC_CHILD_ID, last_seen: Math.floor(Date.now() / 1000) - 10}]);
+            }
+            if (url.pathname === `/api/v1/devices/${SYNTHETIC_DEVICE_ID}/policy` && req.method === 'GET') {
+                const cats = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+                return sendJson(200, {
+                    published: true,
+                    policy: {
+                        policy_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                        parent_id: '99999999-9999-4999-8999-999999999999',
+                        child_id: SYNTHETIC_CHILD_ID,
+                        device_id: SYNTHETIC_DEVICE_ID,
+                        policy_version: 3,
+                        key_id: 'sign-v1',
+                        timezone: 'Asia/Ho_Chi_Minh',
+                        daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+                        weekly_schedule: '1'.repeat(336),
+                        app_rules: [],
+                        app_group_rules: [],
+                        domain_rules: [],
+                        category_rules: cats.map(c => ({category: c, action: 'allow', daily_limit_seconds: null})),
+                        nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+                        safesearch: [],
+                    },
+                });
+            }
+            if (url.pathname === `/api/v1/devices/${SYNTHETIC_DEVICE_ID}/commands` && req.method === 'GET') {
+                return sendJson(200, [
+                    {command: {command_id: 'c1', action: 'add_15m', sequence: 1}, status: 'applied', error_code: null},
+                    {command: {command_id: 'c2', action: 'lock_now', sequence: 2}, status: 'pending', error_code: null},
+                    {command: {command_id: 'c3', action: 'unlock', sequence: 3}, status: 'expired', error_code: null},
+                    {command: {command_id: 'c4', action: 'lock_now', sequence: 4}, status: 'failed', error_code: 'tray_unavailable'},
+                ]);
+            }
+            if (url.pathname === `/api/v1/devices/${SYNTHETIC_DEVICE_ID}/commands` && req.method === 'POST') {
+                const parsed = JSON.parse(rawBody || '{}');
+                return sendJson(200, {
+                    command: {command_id: 'c-new', action: parsed.action, sequence: 5},
+                    status: 'pending',
+                    error_code: null,
+                });
+            }
+            if (url.pathname === '/api/v1/deletions' && req.method === 'GET') {
+                return sendJson(200, []);
+            }
             if (url.pathname === `/api/v1/children/${SYNTHETIC_CHILD_ID}/reports`) {
                 return sendJson(200, {
-                    timezone: 'Asia/Ho_Chi_Minh', blocked_attempts: 0,
+                    timezone: 'Asia/Ho_Chi_Minh', blocked_attempts: 2,
+                    today_quota: {
+                        day: '2026-12-22',
+                        base_limit_seconds: 5400,
+                        grant_seconds: 900,
+                        effective_limit_seconds: 6300,
+                        used_seconds: 1800,
+                        remaining_seconds: 4500,
+                        policy_version: 3,
+                        weekly_schedule: '1'.repeat(336),
+                    },
                     daily: [{day: '2026-12-02', overall_seconds: 60, app_seconds: 30, domain_seconds: 30, blocked_apps: 0, blocked_domains: 0}],
                     weekly: [{week_start: '2026-12-01', overall_seconds: 60}],
                     top_apps: [], top_domains: [], category_seconds: {},
@@ -177,7 +241,11 @@ function startTestServer() {
         }
 
         let filePath = null;
-        if (url.pathname === '/child' || url.pathname === '/child/') {
+        if (url.pathname === '/parent' || url.pathname === '/parent/') {
+            filePath = path.join(root, 'parent-app/index.html');
+        } else if (url.pathname.startsWith('/parent/')) {
+            filePath = path.join(root, 'parent-app', url.pathname.slice('/parent/'.length));
+        } else if (url.pathname === '/child' || url.pathname === '/child/') {
             filePath = path.join(root, 'child-app/index.html');
         } else if (url.pathname.startsWith('/child/')) {
             filePath = path.join(root, 'child-app', url.pathname.slice('/child/'.length));
@@ -481,6 +549,57 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
             false,
             'Credentials must never appear in any request URL'
         );
+
+        // 3. Step 8 UX verification: ?device_id prefill cleans URL, child hero card renders,
+        //    parent dashboard tabs + keyboard nav + command states + 0px horizontal overflow across 375/768/1280/1920px.
+        srv.state.breakApiModule = false;
+        cdp.exceptions.length = 0;
+        await cdp.navigateAndWait(`${base}/child/?device_id=${SYNTHETIC_DEVICE_ID}`);
+        await cdp.waitFor('document.querySelector("#login button[type=submit]")?.disabled === false');
+        assert.equal(await cdp.evalJs('document.querySelector("#login")?.elements.device_id.value'), SYNTHETIC_DEVICE_ID);
+        assert.equal(await cdp.evalJs('window.location.search'), '');
+        await cdp.evalJs(`(() => {
+            const form = document.querySelector('#login');
+            form.elements.pin.value = ${JSON.stringify(SYNTHETIC_PIN)};
+            form.querySelector('button[type="submit"]').click();
+        })()`);
+        await cdp.waitFor('document.querySelector("#workspace")?.hidden === false');
+        await cdp.waitFor('(document.querySelector("#child-hero")?.textContent || "").includes("Thời gian còn lại")');
+        for (const width of [375, 768, 1280, 1920]) {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width <= 768});
+            const overflow = await cdp.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+            assert.equal(overflow, 0, `Child dashboard horizontal overflow at ${width}px: ${overflow}px`);
+        }
+
+        await cdp.navigateAndWait(`${base}/parent/`);
+        await cdp.waitFor('document.querySelector("#login button[type=submit]")?.disabled === false');
+        await cdp.evalJs(`(() => {
+            const form = document.querySelector('#login');
+            form.elements.username.value = 'parent';
+            form.elements.password.value = 'synthetic-pass-123';
+            form.querySelector('button[type="submit"]').click();
+        })()`);
+        await cdp.waitFor('document.querySelector("#workspace")?.hidden === false');
+        await cdp.waitFor('(document.querySelector("#quota-overview")?.textContent || "").includes("Hạn mức gốc")');
+        // Distinguish applied/pending/expired/failed command badges and honest queued submission wording.
+        const cmdText = await cdp.evalJs('document.querySelector("#commands")?.textContent || ""');
+        assert.match(cmdText, /Đã áp dụng/);
+        assert.match(cmdText, /Đang chờ máy con/);
+        assert.match(cmdText, /Hết hạn/);
+        assert.match(cmdText, /Thất bại/);
+        await cdp.evalJs('document.querySelector("[data-command=lock_now]")?.click()');
+        await cdp.waitFor('(document.querySelector("#status")?.textContent || "").includes("xếp hàng chờ máy con (pending)")');
+        // Keyboard navigation across tabs
+        await cdp.evalJs('document.querySelector("[data-tab=overview]")?.focus()');
+        await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39});
+        await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39});
+        await cdp.waitFor('document.querySelector("#panel-policy")?.hidden === false');
+        for (const width of [375, 768, 1280, 1920]) {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width <= 768});
+            const overflow = await cdp.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+            assert.equal(overflow, 0, `Parent dashboard horizontal overflow at ${width}px: ${overflow}px`);
+        }
+        assert.deepEqual(cdp.exceptions, []);
     } finally {
         await cdp.close();
         srv.server.closeAllConnections?.();

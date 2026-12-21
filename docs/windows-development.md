@@ -106,6 +106,30 @@ deployment recipe. Milestone 2 retains source launchers; the Windows-built
 PyInstaller **directory bundle** and install/uninstall validation remain in
 Milestone 14.
 
+## Guided Windows child-device installation and household onboarding
+
+For parents setting up a child's Windows 10/11 x64 computer after building or
+extracting `dist\OGK-Agent\OGK-Agent.exe`, double-click
+[CaiDat_MayCon.bat](../packaging/CaiDat_MayCon.bat) (pure ASCII):
+
+1. Prompts once for standard Windows Administrator (UAC) elevation via
+   `Start-Process -Verb RunAs` — no credentials, private keys, or default
+   passwords are embedded in the launcher.
+2. Checks prerequisites and presents an interactive menu for:
+   - First-time install (`packaging\install-windows.ps1 -Mode Install`) +
+     guided `OGK-Agent.exe setup` (server HTTPS URL, out-of-band TLS SHA-256
+     fingerprint verification, and 10-minute pairing code).
+   - Safe in-place update (`packaging\install-windows.ps1 -Mode Update`,
+     preserving `C:\ProgramData\OGK-Agent`).
+   - Service status and startup diagnostics inspection.
+   - Clean uninstall (`OGK-Agent.exe stop`, `remove`, DNS/DoH restore).
+3. On the parent dashboard (`/parent/`), after setting the device PIN under
+   **Device PIN settings**, click **Sao chép liên kết đăng nhập cho con** to copy
+   `/child/?device_id=<UUID>`. Opening that link on the child's browser prefills
+   the Device ID and clears the query string from the address bar so the child
+   only needs to enter their 6–12 digit PIN (preserving device-bound PIN
+   authentication and zero `localStorage` usage).
+
 ## Refresh locks deliberately
 
 After editing direct requirements, use the installed dev tools and Python 3.13:

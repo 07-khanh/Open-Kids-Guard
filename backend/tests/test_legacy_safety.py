@@ -196,3 +196,56 @@ def test_child_v1_html_stays_synced_with_child_index_html():
     index_bytes = (ROOT / "child-app" / "index.html").read_bytes()
     v1_bytes = (ROOT / "child-app" / "v1.html").read_bytes()
     assert v1_bytes == index_bytes
+
+
+def test_tray_companion_formatters_hide_raw_json_and_explain_blocks_in_vietnamese():
+    from agent.child_tray import format_activity_entry, format_audit_entry, format_request_entry
+    from agent.notice_manager import format_notice_copy
+
+    audit_text = format_audit_entry({
+        'ts': '2026-12-22T02:00:00Z',
+        'action': 'policy_changed',
+        'actor': {'role': 'parent', 'principal_id': '99999999-9999-4999-8999-999999999999'},
+        'before': {'policy': {'policy_version': 1, 'daily_quotas': {'weekday_seconds': 3600, 'weekend_seconds': 5400}}},
+        'after': {'policy': {'policy_version': 2, 'daily_quotas': {'weekday_seconds': 5400, 'weekend_seconds': 7200}}},
+    })
+    assert 'Phụ huynh' in audit_text
+    assert 'v1 -> v2' in audit_text
+    assert '90 phút' in audit_text and '120 phút' in audit_text
+    assert '{' not in audit_text and '99999999-9999' not in audit_text
+
+    grant_text = format_audit_entry({
+        'ts': '2026-12-22T02:15:00Z',
+        'action': 'override_granted',
+        'actor': {'role': 'parent'},
+        'after': {'grant_seconds': 900},
+    })
+    assert '+15 phút' in grant_text
+
+    act_text = format_activity_entry({'ts': '2026-12-22T02:00:00Z', 'type': 'blocked_domain', 'subject': 'example.com', 'duration_sec': 0})
+    assert 'Bị chặn tên miền' in act_text and 'example.com' in act_text
+
+    req_text = format_request_entry({'created_at': 1766368800, 'status': 'approved', 'reason': 'Xin thêm giờ học', 'feedback': 'Đồng ý'})
+    assert 'Bố mẹ đã đồng ý' in req_text and 'Phản hồi: Đồng ý' in req_text
+
+    headline, detail = format_notice_copy({
+        'name': 'game.exe',
+        'reason': 'Ứng dụng bị phụ huynh chặn.',
+        'author': 'Phụ huynh',
+        'explanation': {'type': 'blocked_app', 'subject': 'game.exe', 'policy_id': 'pol-1'},
+    })
+    assert 'game.exe' in headline
+    assert 'Phụ huynh' in detail
+    assert 'yêu cầu' in detail.lower() or 'xem xét' in detail.lower()
+
+
+def test_windows_double_click_launcher_is_pure_ascii_uac_safe_and_secret_free():
+    bat_path = ROOT / "packaging" / "CaiDat_MayCon.bat"
+    raw = bat_path.read_bytes()
+    assert all(b < 128 for b in raw), "Windows batch launcher must be pure ASCII to avoid codepage issues"
+    text = raw.decode("ascii")
+    assert "Start-Process" in text and "RunAs" in text
+    assert "install-windows.ps1" in text
+    assert "OGK-Agent.exe" in text
+    for forbidden in ("admin123", "password=", "signing_key=", "BEGIN PRIVATE KEY"):
+        assert forbidden not in text.lower()

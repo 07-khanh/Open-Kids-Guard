@@ -1,8 +1,71 @@
-<!doctype html><html lang="en" data-mmt-dashboard="child"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Today on my computer — Hôm nay em đã dùng gì — MMT</title><link rel="stylesheet" href="/assets/v1.css"></head><body>
-<h1>Today on my computer — Hôm nay em đã dùng gì</h1><p>Công cụ đồng hành minh bạch: biểu tượng khay luôn hiển thị, đếm giờ và lọc DNS độc lập với trang này. Em và phụ huynh luôn xem cùng một bảng báo cáo và nhật ký thay đổi luật.</p>
-<p role="status" id="status" aria-live="polite"></p><p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so your Device ID and PIN are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p><form id="login" method="post" action=""><label>Device ID<input name="device_id" required autocomplete="off"></label><label>Device PIN<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off"></label><button type="submit" disabled>Sign in</button></form>
-<main id="workspace" hidden><div class="toolbar"><button id="connect">Connect browser extension (timing &amp; cached-page blocking)</button><button id="refresh">Refresh my reports</button><button id="logout">Sign out</button></div>
-<section><h2>Your voice matters</h2><p>Ask for more time, a manual unlock, or explain a website/app block you think is wrong. Sending a request does not bypass a rule. Your parent will see it and can explain a decision.</p>
-<div class="quick-requests"><button type="button" id="preset-time">Xin thêm giờ</button><button type="button" id="preset-appeal">Con nghĩ trang này bị chặn nhầm</button></div>
-<form id="request" method="post" action=""><label>Your request<textarea name="reason" required maxlength="2000" placeholder="Please add time for my homework, or explain a block…"></textarea></label><button type="submit">Send request</button><button type="button" id="reauth" hidden>Sign in again (keeps your draft)</button><p id="request-feedback" class="form-feedback" role="alert" aria-live="assertive"></p></form></section>
-<label>Report range<select id="range"><option value="7">7 days</option><option value="28">28 days</option><option value="90">90 days</option></select></label><section id="reports"></section></main><script type="module" src="v1.js"></script></body></html>
+<!doctype html>
+<html lang="vi" data-mmt-dashboard="child">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hôm nay em đã dùng gì — Today on my computer — OpenGuard Kids</title>
+  <link rel="stylesheet" href="/assets/v1.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      </span>
+      <div>
+        <h1>Hôm nay em đã dùng gì · Today on my computer</h1>
+        <p class="brand-sub">Công cụ đồng hành minh bạch: biểu tượng khay luôn hiển thị, đếm giờ và lọc DNS độc lập với trang này. Em và bố mẹ luôn xem cùng một bảng báo cáo và nhật ký thay đổi luật.</p>
+      </div>
+    </div>
+    <div class="toolbar" id="child-header-actions" hidden>
+      <button id="connect" type="button" class="btn-secondary">Kết nối tiện ích trình duyệt</button>
+      <button id="refresh" type="button" class="btn-secondary">Làm mới</button>
+      <button id="logout" type="button" class="btn-secondary">Đăng xuất</button>
+    </div>
+  </header>
+
+  <p role="status" id="status" aria-live="polite"></p>
+  <p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so your Device ID and PIN are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p>
+
+  <form id="login" method="post" action="" class="auth-card">
+    <h2>Đăng nhập góc của con</h2>
+    <p class="muted">Nhập <strong>Mã thiết bị</strong> (hoặc mở liên kết bố mẹ gửi sẵn) và <strong>Mã PIN 6–12 số</strong> để xem thời gian còn lại, báo cáo và gửi yêu cầu cho bố mẹ.</p>
+    <label>Mã thiết bị (Device ID)<input name="device_id" required autocomplete="off" placeholder="Dán mã thiết bị hoặc dùng liên kết bố mẹ gửi"></label>
+    <label>Mã PIN thiết bị (Device PIN)<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off" placeholder="6–12 chữ số"></label>
+    <button type="submit" disabled>Đăng nhập</button>
+  </form>
+
+  <main id="workspace" hidden>
+    <section id="child-hero" aria-label="Tóm tắt hôm nay của con">
+      <h2>Thời gian của em hôm nay</h2>
+      <div id="child-hero-cards" class="summary-cards"></div>
+    </section>
+
+    <section>
+      <h2>Tiếng nói của em · Your voice matters</h2>
+      <p class="muted">Em có thể xin thêm thời gian học tập hoặc báo cho bố mẹ biết nếu một trang web/ứng dụng bị chặn nhầm. Gửi yêu cầu không tự mở khóa ngay; bố mẹ sẽ xem và phản hồi công khai ở bảng bên dưới.</p>
+      <div class="quick-requests">
+        <button type="button" id="preset-time" class="btn-secondary">Xin thêm giờ</button>
+        <button type="button" id="preset-appeal" class="btn-secondary">Con nghĩ trang này bị chặn nhầm</button>
+      </div>
+      <form id="request" method="post" action="">
+        <label class="field-full">Lời nhắn gửi bố mẹ (Your request)<textarea name="reason" required maxlength="2000" placeholder="Ví dụ: Bố mẹ cho con thêm 15 phút để làm xong bài tập Toán nhé…"></textarea></label>
+        <div class="action-bar">
+          <button type="submit">Gửi yêu cầu cho bố mẹ</button>
+          <button type="button" id="reauth" class="btn-warning" hidden>Đăng nhập lại (giữ nguyên lời nhắn)</button>
+        </div>
+        <p id="request-feedback" class="form-feedback" role="alert" aria-live="assertive"></p>
+      </form>
+    </section>
+
+    <section>
+      <div class="form-row">
+        <label>Xem báo cáo trong (Report range)<select id="range"><option value="7">7 ngày gần nhất</option><option value="28">28 ngày gần nhất</option><option value="90">90 ngày gần nhất</option></select></label>
+      </div>
+      <div id="reports"></div>
+    </section>
+  </main>
+
+  <script type="module" src="v1.js"></script>
+</body>
+</html>

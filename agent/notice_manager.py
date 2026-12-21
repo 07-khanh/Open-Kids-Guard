@@ -59,12 +59,17 @@ def format_notice_copy(body: dict) -> tuple[str, str]:
         return headline, detail
     if target_type == 'app' or subject.lower().endswith('.exe'):
         headline = f'Ứng dụng bị chặn: {subject}'
-        detail = f'{reason}\n\nNgười đặt quy tắc: {author}'
+        detail = (
+            f'Lý do: {reason}\n\n'
+            f'Người đặt quy tắc: {author}\n'
+            'Nếu con cần dùng cho việc học, hãy mở biểu tượng OGK-Agent ở khay hệ thống và gửi yêu cầu tới bố mẹ.'
+        )
         return headline, detail
     headline = f'Kết nối tới tên miền {subject} đã bị chặn'
     detail = (
-        f'{reason}\n\n'
+        f'Lý do: {reason}\n\n'
         f'Người đặt quy tắc: {author}\n'
+        'Nếu con nghĩ đây là nhầm lẫn, hãy mở biểu tượng OGK-Agent ở khay hệ thống và chọn "Con nghĩ trang này bị chặn nhầm".\n'
         'Lưu ý: Bộ lọc DNS chặn các yêu cầu kết nối tên miền (kể cả khi trình duyệt tự tìm trước lúc đang gõ).'
     )
     return headline, detail
@@ -149,19 +154,26 @@ class BlockNoticeManager:
 
     def _create_window(self) -> None:
         popup = self.tk.Toplevel(self.root)
-        popup.title('OGK-Agent — Giải thích')
+        popup.title('OpenGuard Kids — Giải thích')
+        if hasattr(popup, 'configure'):
+            popup.configure(bg='#f4f9fc')
         popup.attributes('-topmost', True)
         popup.protocol('WM_DELETE_WINDOW', self.dismiss)
         self._headline_var = self.tk.StringVar(value='')
         self._detail_var = self.tk.StringVar(value='')
         self._history_var = self.tk.StringVar(value='')
-        self.tk.Label(popup, textvariable=self._headline_var, wraplength=460,
-                      font=('Segoe UI', 11, 'bold'), padx=20, pady=12).pack(anchor='w')
-        self.tk.Label(popup, textvariable=self._detail_var, wraplength=460,
+        self.tk.Label(popup, textvariable=self._headline_var, wraplength=480,
+                      font=('Segoe UI', 12, 'bold'), fg='#0f4c75', bg='#f4f9fc',
+                      padx=20, pady=12).pack(anchor='w')
+        self.tk.Label(popup, textvariable=self._detail_var, wraplength=480,
+                      font=('Segoe UI', 10), fg='#132a3e', bg='#f4f9fc',
                       justify='left', padx=20, pady=4).pack(anchor='w')
-        self.tk.Label(popup, textvariable=self._history_var, wraplength=460,
+        self.tk.Label(popup, textvariable=self._history_var, wraplength=480,
+                      font=('Segoe UI', 9), fg='#4b6478', bg='#f4f9fc',
                       justify='left', padx=20, pady=8).pack(anchor='w')
-        self.tk.Button(popup, text='Đã hiểu', command=self.dismiss).pack(pady=10)
+        self.tk.Button(popup, text='Đã hiểu', command=self.dismiss,
+                       font=('Segoe UI', 10, 'bold'), bg='#0d7490', fg='#ffffff',
+                       padx=18, pady=6).pack(pady=12)
         self.window = popup
 
     def dismiss(self) -> None:

@@ -93,7 +93,31 @@ export class PolicyEditor {
         document.querySelector('#timezone').textContent = p.timezone;
         document.querySelector('#policy-state').textContent = result.published ? `Published version ${p.policy_version}. Saving publishes version ${p.policy_version + 1}.` : 'No published policy. Review these age 6–11 defaults before publishing version 1.';
         this.slots = [...p.weekly_schedule].map((bit, index) => { const input = node('input', undefined, {type: 'checkbox', 'aria-label': `${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][Math.floor(index/48)]} ${String(Math.floor(index%48/2)).padStart(2,'0')}:${index%2 ? '30' : '00'}`}); input.checked = bit === '1'; return input; });
-        document.querySelector('#schedule').replaceChildren(table(['Day', ...Array.from({length:48}, (_,i) => `${Math.floor(i/2)}:${i%2?'30':'00'}`)], ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((day,i) => [day, ...this.slots.slice(i*48,(i+1)*48)])));
+        const scheduleEl = document.querySelector('#schedule');
+        const grid = table(['Day', ...Array.from({length:48}, (_,i) => `${Math.floor(i/2)}:${i%2?'30':'00'}`)], ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((day,i) => [day, ...this.slots.slice(i*48,(i+1)*48)]));
+        scheduleEl.replaceChildren(grid);
+        if (typeof grid.addEventListener === 'function' && typeof window !== 'undefined') {
+            let paintValue = null;
+            const stopPaint = () => { paintValue = null; };
+            grid.addEventListener('pointerdown', event => {
+                const input = event.target?.tagName === 'INPUT' ? event.target : event.target?.querySelector?.('input[type="checkbox"]');
+                if (!input) return;
+                if (event.target !== input) {
+                    input.checked = !input.checked;
+                    this.setDirty(true);
+                }
+                paintValue = event.target === input ? !input.checked : input.checked;
+            });
+            grid.addEventListener('pointerover', event => {
+                if (paintValue === null || !(event.buttons & 1)) return;
+                const input = event.target?.tagName === 'INPUT' ? event.target : event.target?.querySelector?.('input[type="checkbox"]');
+                if (input && input.checked !== paintValue) {
+                    input.checked = paintValue;
+                    this.setDirty(true);
+                }
+            });
+            window.addEventListener('pointerup', stopPaint, {once: false});
+        }
         this.rules('#app-rules', p.app_rules || [], 'app'); this.rules('#app-group-rules', p.app_group_rules || [], 'app_group'); this.rules('#domain-rules', p.domain_rules || [], 'domain'); this.rules('#category-rules', p.category_rules, 'category');
         this.setDirty(false);
     }

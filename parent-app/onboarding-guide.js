@@ -5,6 +5,40 @@ export function formatCommandState(row) {
     return row.error_code ? `${row.status} (${row.error_code})` : String(row.status || '');
 }
 
+const COMMAND_LABELS = {
+    lock_now: 'Khóa máy ngay (lock_now)',
+    unlock: 'Mở khóa thủ công (unlock)',
+    add_15m: 'Thêm 15 phút (add_15m)',
+    schedule_exception: 'Ngoại lệ lịch (schedule_exception)',
+    wipe_local_data: 'Xóa dữ liệu máy con (wipe_local_data)',
+};
+
+export function formatCommandAction(action) {
+    return COMMAND_LABELS[action] || String(action || '');
+}
+
+const STATE_LABELS = {
+    pending: ['Đang chờ máy con', 'badge-pending'],
+    applied: ['Đã áp dụng', 'badge-applied'],
+    expired: ['Hết hạn', 'badge-expired'],
+    failed: ['Thất bại', 'badge-failed'],
+};
+
+const ERROR_HINTS = {
+    tray_unavailable: 'Biểu tượng khay chưa hiển thị',
+    untrusted_command_time: 'Lệch giờ cục bộ',
+    quota_period_mismatch: 'Đã sang ngày mới',
+    command_effect_failed: 'Không thực thi được trên máy con',
+};
+
+export function renderCommandBadge(row) {
+    const raw = formatCommandState(row);
+    const [label, cls] = STATE_LABELS[row?.status] || [String(row?.status || ''), 'badge-neutral'];
+    const errHint = row?.error_code ? ` — ${ERROR_HINTS[row.error_code] || row.error_code}` : '';
+    const span = node('span', `${label}${errHint} (${raw})`, {class: `badge ${cls}`});
+    return span;
+}
+
 export function computeOnboardingSteps({childrenCount = 0, devices = [], selectedDevice = null, policyPublished = false} = {}) {
     const hasChild = childrenCount > 0;
     const hasDevice = devices.length > 0;
@@ -51,9 +85,6 @@ export function renderOnboardingGuide(container, input) {
     if (!container) return null;
     const summary = computeOnboardingSteps(input);
     container.replaceChildren();
-    const heading = node('h2', summary.complete
-        ? 'Thiết lập gia đình đã hoàn tất · Household setup complete'
-        : 'Hướng dẫn thiết lập nhanh · Guided household setup');
     const list = node('ol', undefined, {class: 'onboarding-steps'});
     for (const step of summary.steps) {
         const item = node('li', undefined, {'data-step-state': step.state});
@@ -64,6 +95,16 @@ export function renderOnboardingGuide(container, input) {
         }
         list.append(item);
     }
-    container.append(heading, list);
+    if (summary.complete) {
+        const details = node('details', undefined, {class: 'onboarding-complete'});
+        details.append(
+            node('summary', '✓ Thiết lập gia đình đã hoàn tất · Household setup complete (nhấn để xem lại 4 bước)'),
+            list
+        );
+        container.append(details);
+    } else {
+        const heading = node('h2', 'Hướng dẫn thiết lập nhanh · Guided household setup');
+        container.append(heading, list);
+    }
     return summary;
 }

@@ -476,3 +476,47 @@ test('policy editor round-trips optional desktop app groups and group budgets', 
     ]);
     assert.ok(elements.get('#app-group-rules').childNodes.length);
 });
+
+test('Step 8 UX helpers classify device connection state, command badges, onboarding collapse, and readable audit summaries', async () => {
+    dom();
+    const {deviceConnectionState, formatDeviceLabel} = await moduleAt('parent-app/device-status.js');
+    const {renderCommandBadge, renderOnboardingGuide} = await moduleAt('parent-app/onboarding-guide.js');
+    const {summarizeAuditChange} = await moduleAt('backend/app/assets/v1-reports.js');
+
+    assert.equal(deviceConnectionState(null, 1000).state, 'none');
+    assert.equal(deviceConnectionState({id: '11111111-1111-4111-8111-111111111111', last_seen: null}, 1000).state, 'pending');
+    assert.equal(deviceConnectionState({id: '11111111-1111-4111-8111-111111111111', last_seen: 950}, 1000).state, 'online');
+    assert.equal(deviceConnectionState({id: '11111111-1111-4111-8111-111111111111', last_seen: 500}, 1000).state, 'offline');
+    const label = formatDeviceLabel({id: '11111111-1111-4111-8111-111111111111', last_seen: 980}, 1000);
+    assert.match(label, /Trực tuyến/);
+    assert.match(label, /11111111/);
+    assert.equal(label.includes('11111111-1111-4111-8111-111111111111'), false);
+
+    const pendingBadge = renderCommandBadge({status: 'pending'});
+    assert.match(pendingBadge.textContent, /Đang chờ máy con/);
+    assert.match(pendingBadge.attributes.class, /badge-pending/);
+    const appliedBadge = renderCommandBadge({status: 'applied'});
+    assert.match(appliedBadge.textContent, /Đã áp dụng/);
+    const failedBadge = renderCommandBadge({status: 'failed', error_code: 'tray_unavailable'});
+    assert.match(failedBadge.textContent, /Thất bại/);
+    assert.match(failedBadge.textContent, /Biểu tượng khay/);
+
+    const container = new Element('div');
+    renderOnboardingGuide(container, {
+        childrenCount: 1,
+        devices: [{id: 'd1', last_seen: 980}],
+        selectedDevice: {id: 'd1', last_seen: 980},
+        policyPublished: true,
+    });
+    assert.equal(container.childNodes[0].tag, 'details');
+
+    const polSummary = summarizeAuditChange({
+        action: 'policy_changed',
+        before: {policy: {policy_version: 2}},
+        after: {policy: {policy_version: 3, daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200}}},
+    });
+    assert.match(polSummary, /v2 → v3/);
+    assert.match(polSummary, /90 phút/);
+    assert.equal(polSummary.includes('{'), false);
+    assert.match(summarizeAuditChange({action: 'override_granted', after: {grant_seconds: 900}}), /\+15 phút/);
+});
