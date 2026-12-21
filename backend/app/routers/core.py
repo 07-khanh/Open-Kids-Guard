@@ -241,6 +241,8 @@ def revoke(device_id: UUID, request: Request, account=Depends(auth.parent), db=D
     service.audit(db, account, db.get(m.Child, device.child_id), source_ip(request), 'device_revoked',
                   before=AuditSnapshot(device_id=device.id, enabled=True),
                   after=AuditSnapshot(device_id=device.id, enabled=False))
+    from ..services import commands
+    commands.defer_notify(db, device.id)
 
 
 @router.post('/devices/{device_id}/pairing')
@@ -255,6 +257,8 @@ def repair(device_id: UUID, request: Request, account=Depends(auth.parent), db=D
     service.audit(db, account, child, source_ip(request), 'device_revoked',
                   before=AuditSnapshot(device_id=device.id, enabled=True),
                   after=AuditSnapshot(device_id=device.id, enabled=False))
+    from ..services import commands
+    commands.defer_notify(db, device.id)
     return service.create_pairing(db, child, device)
 
 
@@ -383,31 +387,78 @@ def command_ack(payload: CommandAcknowledgement,
 async def command_socket(socket: WebSocket):
     from ..services import commands
     from .. import database
-    from sqlalchemy import text
 
-    def read_pending():
+    def read_state():
         with database.SessionLocal() as db:
-            db.execute(text('BEGIN IMMEDIATE'))
-            device = commands.authenticate(db, socket.headers.get('authorization'))
-            rows = [c.model_dump(mode='json') for c in commands.pending(db, device)]
-            db.commit()
-            return rows
+            return commands.read_socket_state(db, socket.headers.get('authorization'))
 
+    recv_task = None
+    registered = False
+    device_id = None
+    loop = asyncio.get_running_loop()
+    wake = asyncio.Event()
     try:
         if socket.headers.get('origin') is not None:
             await socket.close(code=1008)
             return
-        await asyncio.to_thread(read_pending)  # authenticate before accepting
+        device_id, _, last_sent_policy_version = await asyncio.to_thread(read_state)
         await socket.accept()
+        commands.register_waiter(device_id, loop, wake)
+        registered = True
+        recv_task = asyncio.create_task(socket.receive())
         while True:
-            for command in await asyncio.to_thread(read_pending):
+            wake.clear()
+            _, pending_rows, latest_version = await asyncio.to_thread(read_state)
+            for command in pending_rows:
                 await socket.send_json(command)
-            # Retry unacknowledged commands; tokens/revocation checked each pass.
-            await asyncio.sleep(0.25)
+            if latest_version is not None and (
+                last_sent_policy_version is None or latest_version > last_sent_policy_version
+            ):
+                await socket.send_json({
+                    'type': 'policy_updated',
+                    'device_id': device_id,
+                    'policy_version': latest_version,
+                })
+                last_sent_policy_version = latest_version
+            if wake.is_set():
+                continue
+            timeout = (
+                commands.COMMAND_SOCKET_RETRY_SECONDS
+                if pending_rows
+                else commands.COMMAND_SOCKET_FALLBACK_SECONDS
+            )
+            wake_task = asyncio.create_task(wake.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {wake_task, recv_task},
+                    timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                if not wake_task.done():
+                    wake_task.cancel()
+                    try:
+                        await wake_task
+                    except asyncio.CancelledError:
+                        pass
+            if recv_task in done:
+                message = recv_task.result()
+                if message.get('type') == 'websocket.disconnect':
+                    return
+                recv_task = asyncio.create_task(socket.receive())
     except HTTPException:
         await socket.close(code=1008)
     except (WebSocketDisconnect, RuntimeError):
         return
+    finally:
+        if registered and device_id is not None:
+            commands.unregister_waiter(device_id, loop, wake)
+        if recv_task is not None and not recv_task.done():
+            recv_task.cancel()
+            try:
+                await recv_task
+            except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+                pass
 
 
 @router.get('/agent/transparency/{kind}')

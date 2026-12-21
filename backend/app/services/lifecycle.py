@@ -63,8 +63,10 @@ def delete_child(db, child):
     db.query(m.Device).filter_by(child_id=child.id).delete(synchronize_session=False)
     db.delete(child)
     db.flush()
-    from . import browser_timing
+    from . import browser_timing, commands
     browser_timing.forget(device_ids)
+    for device_id in device_ids:
+        commands.defer_notify(db, device_id)
     return {'deletion_id': deletion_id, 'pending_wipes': pending_count}
 
 

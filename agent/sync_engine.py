@@ -92,14 +92,18 @@ class CommandProcessor:
 
 class SyncEngine:
     def __init__(self, *, cache, clock, transport, identity, keys, counter, bridge,
-                 on_policy, on_command, diagnostic_log=None, retry_seconds=10.0):
+                 on_policy, on_command, diagnostic_log=None, retry_seconds=10.0,
+                 heartbeat_seconds=60.0, fallback_heartbeat_seconds=45.0):
         self.cache, self.clock, self.transport = cache, clock, transport
         self.identity, self.keys, self.counter, self.bridge = identity, keys, counter, bridge
         self.on_policy = on_policy
         self._diagnostic_log = diagnostic_log
         self.retry_seconds = max(0.05, float(retry_seconds))
+        self.heartbeat_seconds = max(0.05, float(heartbeat_seconds))
+        self.fallback_heartbeat_seconds = max(0.05, float(fallback_heartbeat_seconds))
         self.policy = None
         self.online = False
+        self.ws_connected = False
         self.wiped = False
         self.io_guard = asyncio.Lock()
         self.quota_guard = asyncio.Lock()
@@ -477,6 +481,7 @@ class SyncEngine:
 
     async def heartbeat_loop(self):
         while True:
+            self.wakeup.clear()
             started = time.monotonic()
             failed = False
             try:
@@ -492,12 +497,18 @@ class SyncEngine:
                     )
             if self.wiped:
                 return
-            interval = self.retry_seconds if failed else 60
+            if failed:
+                interval = self.retry_seconds
+            elif self.ws_connected:
+                interval = self.heartbeat_seconds
+            else:
+                # Without a live WSS policy-update channel, poll slightly inside
+                # the 60s SLA so worst-case publish + HTTPS + reload stays <=60s.
+                interval = min(self.heartbeat_seconds, self.fallback_heartbeat_seconds)
             try:
                 await asyncio.wait_for(self.wakeup.wait(), timeout=max(0, interval - (time.monotonic() - started)))
             except TimeoutError:
                 pass
-            self.wakeup.clear()
 
     async def outbox_loop(self):
         while not self.wiped:
@@ -507,16 +518,48 @@ class SyncEngine:
                 self.online = False
             await asyncio.sleep(60)
 
+    async def handle_ws_message(self, payload):
+        if isinstance(payload, dict) and payload.get('type') == 'policy_updated':
+            device_id = payload.get('device_id')
+            if device_id is not None and str(device_id) != self.identity['device_id']:
+                raise ValueError('policy notification binding mismatch')
+            latest = payload.get('policy_version')
+            if self.policy is None or (isinstance(latest, int) and latest > self.policy.policy_version):
+                self.wakeup.set()
+            return False
+        await self.deliver(payload)
+        return True
+
     async def websocket_loop(self):
+        had_disconnect = False
         while not self.wiped:
             try:
                 tokens = self.cache.get('tokens')
+                if not tokens:
+                    await asyncio.sleep(1)
+                    continue
                 async with self.transport.commands(tokens['access_token']) as socket:
+                    self.ws_connected = True
+                    if had_disconnect:
+                        # Catch up on any policy published while WSS was down.
+                        had_disconnect = False
+                        self.wakeup.set()
                     async for message in socket:
                         import json
-                        await self.deliver(json.loads(message))
+                        await self.handle_ws_message(json.loads(message))
                         if self.wiped:
                             return
+                was_connected = self.ws_connected
+                self.ws_connected = False
+                had_disconnect = True
+                if was_connected or self.online:
+                    self.wakeup.set()
+                await asyncio.sleep(1)
             except (OSError, ValueError, httpx.HTTPError, WebSocketException):
+                was_connected = self.ws_connected
+                self.ws_connected = False
+                had_disconnect = True
+                if was_connected:
+                    self.wakeup.set()
                 self.online = False
                 await asyncio.sleep(1)

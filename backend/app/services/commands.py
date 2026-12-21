@@ -1,14 +1,18 @@
 """Durable urgent delivery. Every connection is device authenticated/revocable.
 
-WSS polls the durable queue at 250ms; heartbeat supplies the same commands.
-There is no second in-memory device connection registry.
+WSS waits on per-device post-commit wakeups with a read-only WAL snapshot
+fallback (upgrading to BEGIN IMMEDIATE only when overdue commands expire);
+heartbeat supplies the same durable commands.
 """
+import asyncio
+import threading
 from datetime import timedelta
 from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import TypeAdapter
-from sqlalchemy import func
+from sqlalchemy import event as sa_event, func, text
+from sqlalchemy.orm import Session
 
 from shared.contracts.commands import Command, CommandAcknowledgement
 from shared.contracts.events import AuditSnapshot
@@ -18,6 +22,57 @@ from . import core, core_auth as auth
 
 
 adapter = TypeAdapter(Command)
+
+COMMAND_SOCKET_FALLBACK_SECONDS = 5.0
+COMMAND_SOCKET_RETRY_SECONDS = 1.0
+
+_WAKEUP_LOCK = threading.Lock()
+_DEVICE_WAITERS: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+
+
+def register_waiter(device_id, loop: asyncio.AbstractEventLoop, event: asyncio.Event):
+    key = str(device_id)
+    with _WAKEUP_LOCK:
+        _DEVICE_WAITERS.setdefault(key, set()).add((loop, event))
+
+
+def unregister_waiter(device_id, loop: asyncio.AbstractEventLoop, event: asyncio.Event):
+    key = str(device_id)
+    with _WAKEUP_LOCK:
+        waiters = _DEVICE_WAITERS.get(key)
+        if waiters:
+            waiters.discard((loop, event))
+            if not waiters:
+                _DEVICE_WAITERS.pop(key, None)
+
+
+def notify_device(device_id):
+    key = str(device_id)
+    with _WAKEUP_LOCK:
+        waiters = tuple(_DEVICE_WAITERS.get(key, ()))
+    for loop, event in waiters:
+        if not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+
+def defer_notify(db, device_id):
+    db.info.setdefault('notify_devices', set()).add(str(device_id))
+
+
+@sa_event.listens_for(Session, 'after_commit')
+def _flush_deferred_notifications(session):
+    devices = session.info.pop('notify_devices', None)
+    if devices:
+        for device_id in devices:
+            notify_device(device_id)
+
+
+@sa_event.listens_for(Session, 'after_rollback')
+def _clear_deferred_notifications(session):
+    session.info.pop('notify_devices', None)
 
 
 def authenticate(db, authorization):
@@ -62,6 +117,7 @@ def create(db, account, device, action, ip, expires_at=None):
     else:
         core.audit(db, account, db.get(m.Child, device.child_id), ip, 'command_issued',
                    after=AuditSnapshot(device_id=device.id, command_action=action))
+    defer_notify(db, device.id)
     return command
 
 
@@ -100,6 +156,57 @@ def pending(db, device):
         else:
             result.append(command)
     return tuple(result)
+
+
+def read_socket_state(db, authorization):
+    """Read pending commands and latest policy version using a read-only WAL snapshot.
+
+    Upgrades to BEGIN IMMEDIATE only when at least one pending command has crossed
+    its expiry deadline and requires a durable status transition.
+    """
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('BEGIN'))
+    try:
+        device = authenticate(db, authorization)
+        now = core.stamp()
+        pending_rows = []
+        has_overdue = False
+        for row in (
+            db.query(m.PendingCommand)
+            .filter_by(device_id=device.id, status='pending')
+            .order_by(m.PendingCommand.sequence)
+            .limit(100)
+        ):
+            command = adapter.validate_json(row.document)
+            if command.expires_at <= now:
+                has_overdue = True
+            else:
+                pending_rows.append(command.model_dump(mode='json'))
+        latest_version = (
+            db.query(func.max(m.PolicyRecord.version))
+            .filter_by(device_id=device.id)
+            .scalar()
+        )
+        device_id = device.id
+    finally:
+        db.rollback()
+    if has_overdue:
+        db.execute(text('PRAGMA foreign_keys=ON'))
+        db.execute(text('PRAGMA secure_delete=ON'))
+        db.execute(text('BEGIN IMMEDIATE'))
+        try:
+            device = authenticate(db, authorization)
+            pending_rows = [c.model_dump(mode='json') for c in pending(db, device)]
+            latest_version = (
+                db.query(func.max(m.PolicyRecord.version))
+                .filter_by(device_id=device.id)
+                .scalar()
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+    return device_id, pending_rows, latest_version
 
 
 def acknowledge(db, device, acknowledgement):

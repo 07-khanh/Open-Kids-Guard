@@ -1500,3 +1500,209 @@ def test_coalesced_30_day_offline_queue_stays_well_under_100_mib(tmp_path):
     charged = cache.db.execute('SELECT bytes FROM queue_size WHERE id=1').fetchone()[0]
     cache.close()
     assert charged < 10 * 1024 * 1024  # < 10 MiB for 30 days (vs. > 90 MiB overflow at 1 Hz)
+
+
+def test_command_socket_read_only_snapshot_and_overdue_write_upgrade(server):
+    """P2-3: Idle WSS reads use BEGIN (WAL snapshot), upgrading to BEGIN IMMEDIATE only on expiry."""
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    publish(client, ids, tokens, headers)
+    from sqlalchemy import event as sa_event
+    from app import core_models as m
+    from app.services import commands
+
+    auth_header = bearer(tokens)['Authorization']
+    sql_log = []
+    bind = sessions.kw['bind']
+
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):
+        upper = statement.strip().upper()
+        if upper.startswith('BEGIN'):
+            sql_log.append(upper)
+
+    sa_event.listen(bind, 'before_cursor_execute', _capture_sql)
+    try:
+        # 1. Idle read: zero BEGIN IMMEDIATE statements.
+        with sessions() as db:
+            device_id, rows, latest_ver = commands.read_socket_state(db, auth_header)
+        assert device_id == tokens['device_id']
+        assert rows == [] and latest_ver == 1
+        assert sql_log == ['BEGIN']
+
+        # 2. Active non-expired command: still read-only BEGIN.
+        issued = client.post(
+            f"/api/v1/devices/{tokens['device_id']}/commands",
+            headers=headers,
+            json={'action': 'add_15m'},
+        )
+        assert issued.status_code == 200
+        cmd_id = issued.json()['command_id']
+        sql_log.clear()
+        with sessions() as db:
+            _, rows, _ = commands.read_socket_state(db, auth_header)
+        assert [r['command_id'] for r in rows] == [cmd_id]
+        assert sql_log == ['BEGIN']
+
+        # 3. Overdue command: upgrades to BEGIN IMMEDIATE, expires row, revokes grant.
+        with sessions.begin() as db:
+            row = db.get(m.PendingCommand, cmd_id)
+            doc = json.loads(row.document)
+            doc['issued_at'] = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+            doc['expires_at'] = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+            row.document = json.dumps(doc)
+        sql_log.clear()
+        with sessions() as db:
+            _, rows, _ = commands.read_socket_state(db, auth_header)
+        assert rows == []
+        assert sql_log == ['BEGIN', 'BEGIN IMMEDIATE']
+        with sessions() as db:
+            assert db.get(m.PendingCommand, cmd_id).status == 'expired'
+            assert db.get(m.QuotaGrant, cmd_id) is None
+    finally:
+        sa_event.remove(bind, 'before_cursor_execute', _capture_sql)
+
+
+def test_websocket_policy_update_wakeup_and_revocation_close(server):
+    """P1-1 + P2-3: Policy publish pushes policy_updated in <1s; revoke closes WSS immediately with zero waiter leak."""
+    import threading
+    from starlette.websockets import WebSocketDisconnect
+    from app.services import commands
+
+    client, _, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    publish(client, ids, tokens, headers, version=1)
+
+    with client.websocket_connect('/api/v1/commands', headers=bearer(tokens)) as ws:
+        started = time.monotonic()
+
+        def _publish_v2():
+            time.sleep(0.05)
+            publish(client, ids, tokens, headers, version=2)
+
+        worker = threading.Thread(target=_publish_v2, daemon=True)
+        worker.start()
+        notice = ws.receive_json()
+        elapsed = time.monotonic() - started
+        worker.join(timeout=2)
+        assert notice == {
+            'type': 'policy_updated',
+            'device_id': tokens['device_id'],
+            'policy_version': 2,
+        }
+        assert elapsed < 2.0
+
+        # Revoking the device immediately wakes and closes the socket with 1008.
+        revoke_started = time.monotonic()
+
+        def _revoke():
+            time.sleep(0.05)
+            resp = client.delete(f"/api/v1/devices/{tokens['device_id']}", headers=headers)
+            assert resp.status_code == 204
+
+        revoker = threading.Thread(target=_revoke, daemon=True)
+        revoker.start()
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        revoker.join(timeout=2)
+        assert exc.value.code == 1008
+        assert time.monotonic() - revoke_started < 2.0
+
+    # Waiter registry must be empty for this device after disconnect.
+    assert tokens['device_id'] not in commands._DEVICE_WAITERS
+
+
+def test_sync_engine_applies_post_heartbeat_policy_under_2s_via_ws_wakeup_and_uses_safe_fallback(server, cache):
+    """P1-1: Policy published right after a heartbeat syncs in <2s via WSS wakeup and <=45s fallback without WSS."""
+    client, _, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    v1 = publish(client, ids, tokens, headers, version=1)
+
+    from app.crypto import signing_key
+    from app.services import core as service
+    now = service.stamp()
+    clock = TrustedClock(cache, elapsed=lambda: 0.0, boot_id='p1-1-boot')
+    clock.reconcile(now)
+    counter = TimeEnforcer.provision(
+        TimePolicy(5400, 7200, '1' * 336), now, monotonic=0.0, observation=SessionObservation(True, 0),
+    )
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'), monotonic=lambda: 0.0)
+    cache.put('tokens', tokens)
+    applied_versions = []
+    engine = SyncEngine(
+        cache=cache, clock=clock, transport=ServerTransport(client),
+        identity=dict(parent_id=ids['parent'], child_id=ids['child'], device_id=tokens['device_id']),
+        keys={'sign-v1': signing_key('sign-v1').public_key()},
+        counter=counter, bridge=bridge,
+        on_policy=lambda p: applied_versions.append(p.policy_version),
+        on_command=lambda *_: None,
+        heartbeat_seconds=60.0,
+        fallback_heartbeat_seconds=45.0,
+    )
+    engine.accept_policy(v1)
+    assert applied_versions == [1]
+
+    async def exercise():
+        # Verify default fallback polling interval is safely inside the 60s SLA.
+        assert engine.fallback_heartbeat_seconds <= 45.0
+        engine.ws_connected = True
+        hb_task = asyncio.create_task(engine.heartbeat_loop())
+        try:
+            # Wait for initial heartbeat cycle to settle into its 60s sleep.
+            await asyncio.sleep(0.15)
+            assert engine.online and engine.policy.policy_version == 1
+
+            # Publish v2 immediately after heartbeat; simulate WSS policy_updated frame.
+            started = time.monotonic()
+            publish(client, ids, tokens, headers, version=2)
+            # Binding mismatch must be rejected.
+            with pytest.raises(ValueError, match='binding mismatch'):
+                await engine.handle_ws_message({
+                    'type': 'policy_updated',
+                    'device_id': str(uuid4()),
+                    'policy_version': 2,
+                })
+            handled_as_command = await engine.handle_ws_message({
+                'type': 'policy_updated',
+                'device_id': tokens['device_id'],
+                'policy_version': 2,
+            })
+            assert handled_as_command is False
+
+            deadline = time.monotonic() + 2.0
+            while engine.policy.policy_version < 2 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            assert engine.policy.policy_version == 2
+            assert applied_versions == [1, 2]
+            assert time.monotonic() - started < 2.0
+
+            # Already-applied version does not trigger a redundant wakeup.
+            engine.wakeup.clear()
+            await engine.handle_ws_message({
+                'type': 'policy_updated',
+                'device_id': tokens['device_id'],
+                'policy_version': 2,
+            })
+            assert not engine.wakeup.is_set()
+
+            # When WSS is disconnected, heartbeat_loop falls back to fallback_heartbeat_seconds (<60s).
+            engine.ws_connected = False
+            engine.fallback_heartbeat_seconds = 0.15
+            engine.wakeup.set()
+            await asyncio.sleep(0.05)
+            publish(client, ids, tokens, headers, version=3)
+            deadline = time.monotonic() + 1.5
+            while engine.policy.policy_version < 3 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            assert engine.policy.policy_version == 3
+            assert applied_versions == [1, 2, 3]
+        finally:
+            hb_task.cancel()
+            try:
+                await hb_task
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(exercise())

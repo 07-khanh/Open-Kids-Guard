@@ -96,6 +96,8 @@ def publish_policy(db, account, device, policy, ip):
     audit(db, account, child, ip, 'policy_changed',
           before=AuditSnapshot(policy=SignedPolicyEnvelope.model_validate_json(old.envelope).policy) if old else None,
           after=AuditSnapshot(policy=policy))
+    from . import commands
+    commands.defer_notify(db, device.id)
     return envelope
 
 
