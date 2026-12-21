@@ -175,7 +175,13 @@ class TimeEnforcer:
         remaining = max(0, quota - self.state.used_seconds)
         if self.remaining_override is not None:
             remaining = max(0, self.remaining_override())
-        warnings = tuple(t for t in (600, 300, 60) if 0 < remaining <= t <= quota and t not in self.state.warned)
+        # Re-arm any warning threshold once a grant or quota increase lifts remaining above it,
+        # and evaluate thresholds against the effective budget (base quota + grants).
+        effective_quota = max(quota, self.state.used_seconds + remaining)
+        for threshold in (600, 300, 60):
+            if remaining > threshold:
+                self.state.warned.discard(threshold)
+        warnings = tuple(t for t in (600, 300, 60) if 0 < remaining <= t <= effective_quota and t not in self.state.warned)
         self.state.warned.update(warnings)
         slot = local.weekday() * 48 + local.hour * 2 + local.minute // 30
         allowed = self.policy.weekly_schedule[slot] == "1" or self.schedule_override()

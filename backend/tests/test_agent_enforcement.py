@@ -97,6 +97,38 @@ def test_three_minute_quota_locks_at_180_without_extra_grace():
     assert engine.state.used_seconds == 180
 
 
+def test_warnings_rearm_after_additional_time_grant_and_quota_increase():
+    # 1. 3-minute base quota -> 1m warning -> +15m grant (+900s) -> 10m, 5m, 1m warnings all fire.
+    engine = counter(quota=180)
+    grant = [0]
+    engine.remaining_override = lambda: max(0, 180 + grant[0] - engine.state.used_seconds)
+    before = []
+    for second in range(1, 125):
+        before.extend(tick(engine, second).warnings)
+    assert before == [60]
+    grant[0] = 900
+    after = []
+    for second in range(125, 1081):
+        res = tick(engine, second)
+        after.extend(res.warnings)
+    assert after == [600, 300, 60]
+    assert res.lock_reason == "quota"
+
+    # 2. Policy quota increase after all 10/5/1m warnings re-arms all three thresholds cleanly.
+    engine2 = counter(quota=660)
+    w_first = []
+    for second in range(1, 611):
+        w_first.extend(tick(engine2, second).warnings)
+    assert w_first == [600, 300, 60]
+    engine2.policy = TimePolicy(1500, 7200, "1" * 336)
+    w_second = []
+    for second in range(611, 1501):
+        res2 = tick(engine2, second)
+        w_second.extend(res2.warnings)
+    assert w_second == [600, 300, 60]
+    assert res2.lock_reason == "quota"
+
+
 @pytest.mark.parametrize("weekday", range(7))
 def test_all_seven_days_use_48_half_open_slots(weekday):
     start = MONDAY + timedelta(days=weekday, minutes=29, seconds=58)

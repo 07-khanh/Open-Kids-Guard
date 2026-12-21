@@ -1342,14 +1342,20 @@ def test_manual_lock_pauses_for_explanation_and_aborts_if_unlocked_during_delay(
             dns_port=0,
             pre_lock_delay=0.08,
         )
-        # 1. Normal manual lock shows explanation, waits pre_lock_delay, then locks.
+        # 1. Normal manual lock shows explanation, waits pre_lock_delay, locks, and emits exact F3 'locked' event.
         cache.put('command_state', {'manual_lock': True})
         await service.manual_lock()
         assert [e[0] for e in events] == ['notice', 'lock']
         assert 'Phụ huynh yêu cầu nghỉ ngay' in events[0][2]
         assert events[1][1] - events[0][1] >= 0.06
+        locked_rows = [row for _, row in cache.rows('activity') if row.get('type') == 'locked']
+        assert len(locked_rows) == 1
+        assert set(locked_rows[0]) == {'ts', 'device_id', 'child_id', 'type', 'subject', 'duration_sec', 'policy_id'}
+        assert locked_rows[0]['subject'] == 'mmt-agent.exe'
+        assert locked_rows[0]['duration_sec'] == 0
+        assert locked_rows[0]['policy_id'] == str(service.engine.policy.policy_id)
 
-        # 2. If unlock arrives during pre_lock_delay, lock is aborted.
+        # 2. If unlock arrives during pre_lock_delay, lock is aborted and no 'locked' event is emitted.
         events.clear()
         cache.put('command_state', {'manual_lock': True})
         task = asyncio.create_task(service.manual_lock())
@@ -1357,6 +1363,7 @@ def test_manual_lock_pauses_for_explanation_and_aborts_if_unlocked_during_delay(
         cache.put('command_state', {'manual_lock': False})
         await task
         assert [e[0] for e in events] == ['notice']
+        assert len([row for _, row in cache.rows('activity') if row.get('type') == 'locked']) == 1
 
     asyncio.run(exercise())
 

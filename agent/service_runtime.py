@@ -131,7 +131,20 @@ class AgentService:
                     and self.bridge.observe().unlocked
                     and self.cache.get('command_state', {}).get('manual_lock', True)
                 ):
+                    if self.worker is not None:
+                        await asyncio.to_thread(self.worker.flush)
                     await asyncio.to_thread(self.bridge.lock)
+                    if self.engine.policy is not None:
+                        event = ActivityEvent(
+                            ts=self.clock.now(),
+                            device_id=self.engine.identity['device_id'],
+                            child_id=self.engine.identity['child_id'],
+                            type='locked',
+                            subject='mmt-agent.exe',
+                            duration_sec=0,
+                            policy_id=self.engine.policy.policy_id,
+                        )
+                        self.collect('activity', event.model_dump(mode='json'))
 
     async def fault(self, code):
         self.security('dns_unavailable', code)
