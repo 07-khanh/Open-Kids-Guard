@@ -5,9 +5,13 @@ const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const root = path.resolve(__dirname, '..');
 const apiURL = pathToFileURL(path.join(root, 'backend/app/assets/v1-api.js')).href;
+const qrURL = pathToFileURL(path.join(root, 'backend/app/assets/qr-svg.js')).href;
 async function moduleAt(relative) {
     let code = await fs.readFile(path.join(root, relative), 'utf8');
-    code = code.replaceAll("'/assets/v1-api.js'", JSON.stringify(apiURL)).replaceAll("'./v1-api.js'", JSON.stringify(apiURL));
+    code = code
+        .replaceAll("'/assets/v1-api.js'", JSON.stringify(apiURL))
+        .replaceAll("'./v1-api.js'", JSON.stringify(apiURL))
+        .replaceAll("'/assets/qr-svg.js'", JSON.stringify(qrURL));
     return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 }
 class Element {
@@ -40,7 +44,7 @@ test('profile deletion requires confirmation, uses DELETE and retains visible pe
     assert.deepEqual(calls[0], ['children/child-id', undefined, 'DELETE']);
     const holder = new Element('div');
     await loadWipes(api, holder);
-    assert.match(holder.textContent, /pending wipe/);
+    assert.match(holder.textContent, /Đang chờ xóa trên máy con/);
     assert.match(holder.textContent, /<script>/);
     assert.equal(holder.childNodes[0].tag, 'table');
     const failed = {call: async () => { throw Error('403: CSRF verification failed'); }};
@@ -103,9 +107,10 @@ test('shared parent/child report view paginates history, separates lists and ren
     const holder = new Element('div');
     await loadTransparency(api,'child-id',holder);
     assert.ok(calls.includes('children/child-id/audit?offset=100'));
-    for (const text of ['Top 10 applications','Top 10 websites','lesson.exe','pbskids.org','Who changed the rules',hostile]) assert.ok(holder.textContent.includes(text),text);
+    for (const text of ['Top 10 ứng dụng','Top 10 trang web','lesson.exe','pbskids.org','Nhật ký thay đổi quy tắc',hostile]) assert.ok(holder.textContent.includes(text),text);
     const all = value => [value,...value.childNodes.flatMap(item => item instanceof Element ? all(item) : [])];
     assert.ok(!all(holder).some(element => element.tag === 'img'));
+    assert.ok(!all(holder).some(element => element.tag === 'pre'));
     assert.equal(all(holder).filter(element => element.tag === 'meter').length,2);
 });
 test('device status refresh updates last-contact timestamps in place without discarding unsaved policy edits', async () => {
@@ -148,7 +153,7 @@ test('device status refresh updates last-contact timestamps in place without dis
     assert.equal(first.selectedChanged, true);
     const initialOption = select.childNodes[0];
     const firstStatus = statusLine.textContent;
-    assert.match(firstStatus, /Selected device last contact:/);
+    assert.match(firstStatus, /Thiết bị đang chọn liên hệ lần cuối:/);
 
     // Heartbeat refresh updates option text in place without replacing nodes or changing selection.
     const second = await refreshDeviceStatus(api, 'child-1', select, statusLine);
@@ -164,7 +169,7 @@ test('device status refresh updates last-contact timestamps in place without dis
     assert.equal(third.selected, 'dev-1');
     assert.equal(third.selectedChanged, false);
     assert.equal(select.childNodes.length, 2);
-    assert.match(select.childNodes[1].textContent, /no heartbeat yet/);
+    assert.match(select.childNodes[1].textContent, /chưa có tín hiệu/);
 
     // Unsaved edits in PolicyEditor remain intact throughout all refreshes.
     const unsaved = editor.value();
@@ -519,4 +524,117 @@ test('Step 8 UX helpers classify device connection state, command badges, onboar
     assert.match(polSummary, /90 phút/);
     assert.equal(polSummary.includes('{'), false);
     assert.match(summarizeAuditChange({action: 'override_granted', after: {grant_seconds: 900}}), /\+15 phút/);
+});
+
+test('local QR SVG renderer generates valid ISO finder/timing/dark-module matrix with zero external assets', async () => {
+    dom();
+    const {generateQrMatrix, renderQrSvg} = await moduleAt('backend/app/assets/qr-svg.js');
+
+    const url = 'https://192.168.1.10:8008/kids';
+    const result = generateQrMatrix(url);
+    assert.equal(result.version, 3);
+    assert.equal(result.size, 29);
+    const m = result.matrix;
+    // Top-left 7x7 finder outer border + 3x3 center dark.
+    assert.equal(m[0][0], 1);
+    assert.equal(m[3][3], 1);
+    assert.equal(m[1][1], 0);
+    // Dark module at (size - 8, 8).
+    assert.equal(m[result.size - 8][8], 1);
+    // Timing pattern alternating on row 6.
+    assert.equal(m[6][8], 1);
+    assert.equal(m[6][9], 0);
+    assert.equal(m[6][10], 1);
+
+    const svg = renderQrSvg(url, {label: 'LAN setup QR'});
+    assert.equal(svg.tag, 'svg');
+    assert.equal(svg.attributes.viewBox, '0 0 37 37');
+    assert.equal(svg.attributes.role, 'img');
+    assert.equal(svg.childNodes.length, 2);
+    assert.equal(svg.childNodes[1].tag, 'path');
+    assert.ok(svg.childNodes[1].attributes.d.length > 100);
+});
+
+test('dedicated 2-Step Binding view renders LAN QR, out-of-band hashes, 10-minute code, and transitions on bind', async () => {
+    dom();
+    const {
+        formatPairingCode,
+        formatCountdown,
+        detectBindingCompletion,
+        BindingViewController,
+    } = await moduleAt('parent-app/binding-wizard.js');
+
+    assert.equal(formatPairingCode('ab3k9m2q'), 'AB3K 9M2Q');
+    assert.equal(formatCountdown(599), '09:59');
+    assert.equal(formatCountdown(0), '00:00');
+    assert.equal(detectBindingCompletion({mode: 'new', baselineIds: ['d1'], devices: [{id: 'd1'}]}).bound, false);
+    assert.equal(detectBindingCompletion({mode: 'new', baselineIds: ['d1'], devices: [{id: 'd1'}, {id: 'd2'}]}).device.id, 'd2');
+    assert.equal(
+        detectBindingCompletion({mode: 'repair', repairDeviceId: 'd1', repairBaselineSeen: 100, devices: [{id: 'd1', last_seen: 100}]}).bound,
+        false,
+    );
+    assert.equal(
+        detectBindingCompletion({mode: 'repair', repairDeviceId: 'd1', repairBaselineSeen: 100, devices: [{id: 'd1', last_seen: 120}]}).bound,
+        true,
+    );
+
+    const container = new Element('section');
+    const calls = [];
+    let closed = 0;
+    let openedPolicy = null;
+    const api = {
+        call: async (route, body) => {
+            calls.push({route, body});
+            if (route === 'server/binding-info') {
+                return {
+                    kids_url: 'https://192.168.1.50:8008/kids',
+                    server_api_url: 'https://192.168.1.50:8008/api/v1',
+                    trust_configured: true,
+                    certificate_fingerprint: 'AA:BB:CC:DD',
+                    installer_available: true,
+                    installer_filename: 'OGK-Agent-Windows.zip',
+                    installer_size_bytes: 5 * 1024 * 1024,
+                    installer_sha256: 'e'.repeat(64),
+                };
+            }
+            if (route === 'children/child-1/pairing') {
+                return {code: 'ABCD2345', expires_in: 600};
+            }
+            throw new Error(`Unexpected route: ${route}`);
+        },
+    };
+
+    const controller = new BindingViewController(container, {
+        api,
+        onClose: () => { closed++; controller.close(); },
+        onCheckStatus: async () => [{id: 'new-dev-1234', last_seen: null}],
+        onOpenPolicy: id => { openedPolicy = id; },
+        onMessage: () => {},
+    });
+
+    await controller.open({childId: 'child-1', childName: 'Bé Minh', mode: 'new', baselineIds: []});
+    assert.ok(calls.some(c => c.route === 'server/binding-info'));
+    assert.ok(calls.some(c => c.route === 'children/child-1/pairing'));
+    assert.match(container.textContent, /https:\/\/192\.168\.1\.50:8008\/kids/);
+    assert.match(container.textContent, /AA:BB:CC:DD/);
+    assert.match(container.textContent, /e{64}/);
+    assert.match(container.textContent, /ABCD 2345/);
+    assert.match(container.textContent, /Mã dùng một lần/);
+
+    const allNodes = rootEl => [rootEl, ...rootEl.childNodes.flatMap(n => n instanceof Element ? allNodes(n) : [])];
+    assert.ok(allNodes(container).some(el => el.tag === 'svg'));
+
+    // Trigger "Check binding status" and confirm transition to bound state.
+    const checkBtn = allNodes(container).find(el => el.attributes.id === 'binding-check-status');
+    assert.ok(checkBtn);
+    await checkBtn.onclick();
+    assert.match(container.textContent, /Đã ghép đôi thành công/);
+    assert.match(container.textContent, /new-dev-/);
+
+    const backBtn = allNodes(container).find(el => el.attributes.id === 'binding-back');
+    assert.ok(backBtn);
+    backBtn.onclick();
+    assert.equal(closed, 1);
+    assert.equal(controller.active, false);
+    assert.equal(openedPolicy, null);
 });

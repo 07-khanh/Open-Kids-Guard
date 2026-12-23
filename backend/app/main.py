@@ -44,3 +44,6 @@ for module in (
 
 from .core_app import app as core_app
 app.mount('/api/v1', core_app, name='server-core-v1')
+
+from .kids_app import app as kids_app
+app.mount('/kids', kids_app, name='lan-kids-setup')

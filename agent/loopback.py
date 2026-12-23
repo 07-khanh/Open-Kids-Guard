@@ -40,6 +40,8 @@ class CompanionBridge:
         self.foreground_pid = None
         self.policy_id = None
         self.timezone = 'Asia/Ho_Chi_Minh'
+        self.child_dashboard_url = None
+        self.daily_limit_seconds = None
         self.messages = deque(maxlen=100)
         self.pending = {}
         self.lock_guard = threading.RLock()
@@ -201,7 +203,11 @@ def create_ipc(bridge):
 
     @app.get('/v1/tray/context')
     def context():
-        return {'timezone': bridge.timezone}
+        return {
+            'timezone': bridge.timezone,
+            'child_dashboard_url': bridge.child_dashboard_url,
+            'daily_limit_seconds': bridge.daily_limit_seconds,
+        }
 
     @app.post('/v1/tray/display-receipt', status_code=204)
     def receipt(body: DisplayReceipt):

@@ -2,7 +2,8 @@
 import asyncio
 import time
 from datetime import datetime, timezone
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from agent.app_enforcer import AppDecision, AppTiming
 from agent.dns_proxy import DNSProxy, Upstream
@@ -38,6 +39,22 @@ def create_ipc_server_config(ipc_app, *, host='127.0.0.1', port=8765, log_dir=No
         log_level='warning',
         use_colors=False,
     )
+
+
+def build_child_dashboard_url(server_base: str | None, device_id: str | None) -> str | None:
+    """Derive a safe HTTPS /child/ shortcut URL without exposing any credentials."""
+    if not server_base:
+        return None
+    parsed = urlsplit(str(server_base).strip())
+    if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    origin = f'{parsed.scheme}://{parsed.netloc}'
+    if device_id:
+        try:
+            return f'{origin}/child/?device_id={UUID(str(device_id))}'
+        except ValueError:
+            pass
+    return f'{origin}/child/'
 
 
 class AgentService:
@@ -81,6 +98,11 @@ class AgentService:
         self.app_timing = AppTiming(cache)
         self.engine.browser_timing = self.browser_timing
         self.bridge.appeal_sink = self.queue_appeal
+        self.bridge.child_dashboard_url = build_child_dashboard_url(
+            getattr(transport, 'base', None),
+            identity.get('device_id') if isinstance(identity, dict) else None,
+        )
+        self.bridge.daily_limit_seconds = self._current_daily_limit_seconds()
         for kind in self.bridge.transparency:
             self.bridge.transparency[kind] = cache.get('transparency:' + kind, [])
         self._mark('create_ipc_app')
@@ -93,8 +115,19 @@ class AgentService:
     def active(self):
         return not self.stopping and not self.cache.get('wiped') and not self.clock.expired(self.engine.policy)
 
+    def _current_daily_limit_seconds(self) -> int:
+        day = datetime.fromisoformat(self.counter.state.period).weekday()
+        base = self.counter.policy.weekend_seconds if day >= 5 else self.counter.policy.weekday_seconds
+        snapshot = self.cache.get('quota')
+        if snapshot and snapshot.get('period_id') == str(self.engine.period_id()):
+            eff = snapshot.get('effective_limit_seconds')
+            if isinstance(eff, (int, float)) and eff >= 0:
+                return int(eff)
+        return int(base)
+
     def on_policy(self, policy):
         self.bridge.policy_id, self.bridge.timezone = policy.policy_id, policy.timezone
+        self.bridge.daily_limit_seconds = self._current_daily_limit_seconds()
         self.policy_changed.set()
 
     async def on_command(self, command, status):
@@ -260,6 +293,7 @@ class AgentService:
                 reported_gap = gaps
                 gap_notice_at = now
             expired = self.clock.expired(self.engine.policy)
+            self.bridge.daily_limit_seconds = self._current_daily_limit_seconds()
             self.bridge.remaining = RemainingTime(session_id=self.bridge.session.session_id,
                 child_id=self.engine.identity['child_id'], remaining_seconds=int(self.engine.remaining()),
                 source='expired_fail_open' if expired else 'online_shared' if self.engine.online else 'offline_local',

@@ -4,27 +4,41 @@ Win32 notification icon and Tk run on the interactive thread. Polling uses a
 background thread; visibility and session observations come from the GUI thread.
 """
 import argparse
-import json
 import os
 import queue
 import threading
 import time
+import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
 
 import httpx
 
+from agent.ui_theme import (
+    COLORS,
+    FONTS,
+    QuotaProgressBar,
+    StatusPill,
+    apply_brand_icon,
+    configure_ttk_styles,
+    draw_brand_shield,
+    enable_windows_dpi_awareness,
+    make_button,
+    make_card,
+    set_button_enabled,
+)
 from shared.contracts.ipc import LocalSession
 
 
 _AUDIT_ACTIONS = {
-    'policy_changed': 'Cập nhật quy tắc sử dụng',
-    'override_granted': 'Tặng thêm giờ / Ngoại lệ lịch',
-    'command_issued': 'Gửi lệnh điều khiển',
-    'request_reviewed': 'Phản hồi yêu cầu của con',
-    'device_enrolled': 'Ghép đôi thiết bị mới',
-    'device_revoked': 'Thu hồi quyền thiết bị',
+    'policy_changed': 'Cập nhật quy tắc',
+    'override_granted': 'Thêm giờ / Ngoại lệ lịch',
+    'command_issued': 'Lệnh điều khiển',
+    'request_reviewed': 'Phản hồi yêu cầu',
+    'device_enrolled': 'Ghép đôi thiết bị',
+    'device_revoked': 'Thu hồi thiết bị',
     'credentials_reset': 'Đặt lại mã PIN / mật khẩu',
     'role_changed': 'Thay đổi vai trò',
     'child_created': 'Tạo hồ sơ trẻ',
@@ -41,20 +55,20 @@ _ACTOR_ROLES = {
 _ACTIVITY_TYPES = {
     'app_start': 'Mở ứng dụng',
     'app_stop': 'Dùng ứng dụng',
-    'domain_query': 'Truy cập tên miền',
-    'blocked_app': 'Bị chặn ứng dụng',
-    'blocked_domain': 'Bị chặn tên miền',
-    'quota_warning': 'Cảnh báo sắp hết giờ',
+    'domain_query': 'Truy cập web',
+    'blocked_app': 'Chặn ứng dụng',
+    'blocked_domain': 'Chặn trang web',
+    'quota_warning': 'Nhắc sắp hết giờ',
     'locked': 'Khóa máy',
-    'unlock_request': 'Gửi yêu cầu tới bố mẹ',
-    'override_granted': 'Được cấp thêm giờ / mở khóa',
+    'unlock_request': 'Gửi yêu cầu',
+    'override_granted': 'Thêm giờ / Mở khóa',
 }
 
 _REQUEST_STATUSES = {
-    'pending': 'Đang chờ bố mẹ phản hồi',
-    'approved': 'Bố mẹ đã đồng ý',
-    'denied': 'Bố mẹ chưa đồng ý',
-    'answered': 'Bố mẹ đã phản hồi',
+    'pending': 'Đang chờ',
+    'approved': 'Đã đồng ý',
+    'denied': 'Từ chối',
+    'answered': 'Đã phản hồi',
 }
 
 _CMD_ACTIONS = {
@@ -69,9 +83,32 @@ _CMD_ACTIONS = {
 }
 
 
+def is_safe_child_dashboard_url(url: str | None) -> bool:
+    """Allow only explicit HTTPS /child/ URLs with optional UUID device_id selector."""
+    if not url or not isinstance(url, str):
+        return False
+    parsed = urlsplit(url.strip())
+    if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.fragment:
+        return False
+    if parsed.path not in {'/child', '/child/'}:
+        return False
+    if parsed.query:
+        params = parse_qs(parsed.query, strict_parsing=True)
+        if set(params.keys()) - {'device_id'}:
+            return False
+        values = params.get('device_id', [])
+        if len(values) != 1:
+            return False
+        try:
+            UUID(values[0])
+        except ValueError:
+            return False
+    return True
+
+
 def _fmt_local_ts(raw_ts, tz_name='Asia/Ho_Chi_Minh'):
     if not raw_ts:
-        return 'Chưa rõ thời gian'
+        return '—'
     try:
         from zoneinfo import ZoneInfo
         zone = ZoneInfo(tz_name or 'Asia/Ho_Chi_Minh')
@@ -92,6 +129,41 @@ def _fmt_duration(seconds):
     return f'{total} giây'
 
 
+def _fmt_remaining_hero(seconds):
+    total_mins = max(0, int(seconds or 0) // 60)
+    hrs, mins = divmod(total_mins, 60)
+    if hrs > 0:
+        return f'{hrs} giờ {mins} phút' if mins else f'{hrs} giờ'
+    return f'{mins} phút'
+
+
+def _audit_detail(row, tz_name='Asia/Ho_Chi_Minh'):
+    action = row.get('action') or ''
+    action_label = _AUDIT_ACTIONS.get(action, action)
+    before = row.get('before') or {}
+    after = row.get('after') or {}
+    if action == 'policy_changed' and isinstance(after.get('policy'), dict):
+        new_pol = after['policy']
+        old_pol = before.get('policy') if isinstance(before.get('policy'), dict) else None
+        ver = f"v{old_pol.get('policy_version')} → v{new_pol.get('policy_version')}" if old_pol else f"v{new_pol.get('policy_version')}"
+        quotas = new_pol.get('daily_quotas') or {}
+        wd = round((quotas.get('weekday_seconds') or 0) / 60)
+        we = round((quotas.get('weekend_seconds') or 0) / 60)
+        return f'Chính sách {ver} (Ngày thường {wd} phút, Cuối tuần {we} phút)'
+    if action == 'override_granted':
+        if after.get('grant_seconds'):
+            return f"Tặng thêm +{round(after['grant_seconds'] / 60)} phút"
+        if after.get('schedule_expires_at'):
+            return f"Mở ngoài lịch tới {_fmt_local_ts(after['schedule_expires_at'], tz_name)}"
+    if action == 'command_issued' and after.get('command_action'):
+        return _CMD_ACTIONS.get(after['command_action'], after['command_action'])
+    if action == 'request_reviewed':
+        st = _REQUEST_STATUSES.get(after.get('request_status'), str(after.get('request_status') or ''))
+        act = after.get('command_action')
+        return f"{st} ({_CMD_ACTIONS.get(act, act)})" if act else st
+    return action_label
+
+
 def format_activity_entry(row, tz_name='Asia/Ho_Chi_Minh'):
     """Format one activity row in child-friendly Vietnamese (no raw enum jargon)."""
     stamp = _fmt_local_ts(row.get('ts'), tz_name)
@@ -108,37 +180,16 @@ def format_audit_entry(row, tz_name='Asia/Ho_Chi_Minh'):
     action = row.get('action') or ''
     action_label = _AUDIT_ACTIONS.get(action, action)
     role = _ACTOR_ROLES.get((row.get('actor') or {}).get('role'), 'Hệ thống')
-    before = row.get('before') or {}
-    after = row.get('after') or {}
-    detail = action_label
-    if action == 'policy_changed' and isinstance(after.get('policy'), dict):
-        new_pol = after['policy']
-        old_pol = before.get('policy') if isinstance(before.get('policy'), dict) else None
-        ver = f"v{old_pol.get('policy_version')} -> v{new_pol.get('policy_version')}" if old_pol else f"v{new_pol.get('policy_version')}"
-        quotas = new_pol.get('daily_quotas') or {}
-        wd = round((quotas.get('weekday_seconds') or 0) / 60)
-        we = round((quotas.get('weekend_seconds') or 0) / 60)
-        detail = f'Chính sách {ver} (Ngày thường {wd} phút, Cuối tuần {we} phút)'
-    elif action == 'override_granted':
-        if after.get('grant_seconds'):
-            detail = f"Tặng thêm +{round(after['grant_seconds'] / 60)} phút vào quỹ hôm nay"
-        elif after.get('schedule_expires_at'):
-            detail = f"Cho phép dùng ngoài lịch tới {_fmt_local_ts(after['schedule_expires_at'], tz_name)}"
-    elif action == 'command_issued' and after.get('command_action'):
-        detail = f"Lệnh: {_CMD_ACTIONS.get(after['command_action'], after['command_action'])}"
-    elif action == 'request_reviewed':
-        st = _REQUEST_STATUSES.get(after.get('request_status'), str(after.get('request_status') or ''))
-        act = after.get('command_action')
-        detail = f"{st} ({_CMD_ACTIONS.get(act, act)})" if act else st
+    detail = _audit_detail(row, tz_name)
     return f'[{stamp}] {action_label}\nNgười thực hiện: {role}\nChi tiết: {detail}'
 
 
 def format_request_entry(row, tz_name='Asia/Ho_Chi_Minh'):
     """Format one child request + parent reply row in plain Vietnamese."""
-    status = _REQUEST_STATUSES.get(row.get('status'), 'Đang chờ bố mẹ phản hồi')
+    status = _REQUEST_STATUSES.get(row.get('status'), 'Đang chờ')
     sent = _fmt_local_ts(row.get('created_at'), tz_name) if row.get('created_at') else ''
     header = f'[{sent}] {status}' if sent else status
-    feedback = row.get('feedback') or 'Chưa có phản hồi từ bố mẹ'
+    feedback = row.get('feedback') or 'Chưa có phản hồi'
     return f"{header}\nYêu cầu của con: {row.get('reason', '')}\nPhản hồi: {feedback}"
 
 
@@ -155,7 +206,7 @@ class Win32Icon:
         cls.lpszClassName = 'OGKChildTray-' + str(uuid4())
         cls.lpfnWndProc = self.message
         atom = win32gui.RegisterClass(cls)
-        self.hwnd = win32gui.CreateWindow(atom, 'OGK-Agent — Child companion', 0, 0, 0, 0, 0, 0, 0, cls.hInstance, None)
+        self.hwnd = win32gui.CreateWindow(atom, 'OpenGuard Kids — Góc của con', 0, 0, 0, 0, 0, 0, 0, cls.hInstance, None)
         self.icon = win32gui.LoadIcon(0, win32con.IDI_INFORMATION)
         self.added = False
         self.ensure()
@@ -176,7 +227,7 @@ class Win32Icon:
         try:
             self.gui.Shell_NotifyIcon(self.gui.NIM_MODIFY if self.added else self.gui.NIM_ADD,
                 (self.hwnd, 1, self.gui.NIF_ICON | self.gui.NIF_MESSAGE | self.gui.NIF_TIP,
-                 self.callback, self.icon, 'OGK-Agent — Xem thời gian và quy tắc'))
+                 self.callback, self.icon, 'OpenGuard Kids — Góc của con'))
             self.added = True
             # Check the actual notification-area icon rather than Tk visibility.
             import ctypes
@@ -204,46 +255,118 @@ class Win32Icon:
 
 class ChildTray:
     def __init__(self, session, *, diagnostic=False):
+        enable_windows_dpi_awareness()
         import tkinter as tk
         self.tk, self.session, self.diagnostic = tk, session, diagnostic
         self.root = tk.Tk()
         self.root.title('OpenGuard Kids — Góc của con')
-        self.root.geometry('560x470')
-        self.root.configure(bg='#eef7fb')
+        self.root.geometry('520x580')
+        self.root.minsize(460, 500)
+        self.root.configure(bg=COLORS['canvas'])
+        apply_brand_icon(tk, self.root)
+        configure_ttk_styles(self.root)
 
-        header = tk.Frame(self.root, bg='#0d7490', padx=18, pady=14)
+        self.child_dashboard_url = None
+        self.daily_limit_seconds = None
+        self.online = False
+        self.service_connected = False
+
+        # Top header bar (white surface, brand shield + live status pill)
+        header = tk.Frame(self.root, bg=COLORS['surface'], padx=20, pady=14)
         header.pack(fill='x')
-        tk.Label(header, text='OpenGuard Kids — Góc của con', font=('Segoe UI', 14, 'bold'),
-                 fg='#ffffff', bg='#0d7490').pack(anchor='w')
-        tk.Label(header, text='Công cụ đồng hành minh bạch: con và bố mẹ luôn xem chung quy tắc và thời gian.',
-                 font=('Segoe UI', 9), fg='#e0f4fa', bg='#0d7490', wraplength=500, justify='left').pack(anchor='w', pady=(2, 0))
+        tk.Frame(self.root, bg=COLORS['border'], height=1).pack(fill='x')
 
-        card = tk.Frame(self.root, bg='#ffffff', highlightbackground='#cbe0ec', highlightthickness=1, padx=16, pady=14)
-        card.pack(fill='x', padx=16, pady=14)
-        self.status = tk.StringVar(value='Đang kết nối với OGK-Agent…')
-        tk.Label(card, textvariable=self.status, wraplength=490, font=('Segoe UI', 13, 'bold'),
-                 fg='#0f4c75', bg='#ffffff', justify='left').pack(anchor='w')
+        brand_left = tk.Frame(header, bg=COLORS['surface'])
+        brand_left.pack(side='left')
+        draw_brand_shield(tk, brand_left, size=30, bg=COLORS['surface']).pack(side='left', padx=(0, 10))
+        title_col = tk.Frame(brand_left, bg=COLORS['surface'])
+        title_col.pack(side='left')
+        tk.Label(title_col, text='OpenGuard Kids', font=FONTS['brand'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
+        tk.Label(title_col, text='Góc của con', font=FONTS['caption'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w')
 
-        voice_frame = tk.Frame(self.root, bg='#eef7fb', padx=16)
-        voice_frame.pack(fill='x', pady=(0, 8))
-        tk.Label(voice_frame, text='Tiếng nói của con', font=('Segoe UI', 10, 'bold'),
-                 fg='#213e56', bg='#eef7fb').pack(anchor='w', pady=(0, 6))
-        tk.Button(voice_frame, text='Xin thêm giờ', command=lambda: self.appeal(False),
-                  font=('Segoe UI', 10, 'bold'), bg='#0d7490', fg='#ffffff', padx=14, pady=8).pack(fill='x', pady=4)
-        tk.Button(voice_frame, text='Con nghĩ trang này bị chặn nhầm', command=lambda: self.appeal(True),
-                  font=('Segoe UI', 10, 'bold'), bg='#0f5c8c', fg='#ffffff', padx=14, pady=8).pack(fill='x', pady=4)
+        self.conn_pill = StatusPill(tk, header, 'Đang kết nối…', 'neutral')
+        self.conn_pill.label.pack(side='right', pady=2)
 
-        report_frame = tk.Frame(self.root, bg='#eef7fb', padx=16)
-        report_frame.pack(fill='x', pady=(6, 12))
-        tk.Label(report_frame, text='Báo cáo minh bạch (giống của bố mẹ)', font=('Segoe UI', 10, 'bold'),
-                 fg='#213e56', bg='#eef7fb').pack(anchor='w', pady=(0, 6))
-        for kind, label in [
+        # Scroll-safe main container
+        body = tk.Frame(self.root, bg=COLORS['canvas'], padx=20, pady=16)
+        body.pack(fill='both', expand=True)
+
+        # 1. Hero remaining-time card
+        hero_card = make_card(tk, body, padx=20, pady=18)
+        hero_card.pack(fill='x', pady=(0, 14))
+        tk.Label(hero_card, text='THỜI GIAN CÒN LẠI HÔM NAY', font=FONTS['card_label'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w')
+        self.hero_value = tk.StringVar(value='—')
+        self.hero_label = tk.Label(hero_card, textvariable=self.hero_value, font=FONTS['hero'],
+                                   fg=COLORS['primary'], bg=COLORS['surface'])
+        self.hero_label.pack(anchor='w', pady=(4, 2))
+        self.status = tk.StringVar(value='Đang kết nối với dịch vụ…')
+        self.status_label = tk.Label(hero_card, textvariable=self.status, wraplength=440,
+                                     font=FONTS['caption'], fg=COLORS['text_secondary'],
+                                     bg=COLORS['surface'], justify='left')
+        self.status_label.pack(anchor='w', pady=(0, 10))
+        self.progress = QuotaProgressBar(tk, hero_card, height=8, bg=COLORS['surface'])
+        self.progress.canvas.pack(fill='x')
+
+        # 2. Prominent 2-column child actions
+        action_row = tk.Frame(body, bg=COLORS['canvas'])
+        action_row.pack(fill='x', pady=(0, 14))
+        action_row.columnconfigure(0, weight=1, uniform='actions')
+        action_row.columnconfigure(1, weight=1, uniform='actions')
+
+        self.btn_more_time = make_button(
+            tk, action_row, 'Xin thêm giờ', lambda: self.appeal(False),
+            variant='soft_success', padx=14, pady=12,
+        )
+        self.btn_more_time.grid(row=0, column=0, sticky='ew', padx=(0, 6))
+
+        self.btn_appeal = make_button(
+            tk, action_row, 'Báo chặn nhầm', lambda: self.appeal(True),
+            variant='soft', padx=14, pady=12,
+        )
+        self.btn_appeal.grid(row=0, column=1, sticky='ew', padx=(6, 0))
+
+        # 3. Clean list card for offline-available transparency reports
+        report_card = make_card(tk, body, padx=16, pady=14)
+        report_card.pack(fill='x', pady=(0, 14))
+        tk.Label(report_card, text='BÁO CÁO & LỊCH SỬ', font=FONTS['card_label'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 8))
+
+        report_items = [
             ('events', 'Hôm nay em đã dùng gì'),
             ('audit', 'Nhật ký thay đổi quy tắc'),
-            ('requests', 'Yêu cầu và phản hồi của bố mẹ'),
-        ]:
-            tk.Button(report_frame, text=label, command=lambda kind=kind, label=label: self.report(kind, label),
-                      font=('Segoe UI', 10), bg='#ffffff', fg='#0f4c75', padx=12, pady=6).pack(fill='x', pady=3)
+            ('requests', 'Yêu cầu và phản hồi'),
+        ]
+        for idx, (kind, label) in enumerate(report_items):
+            if idx > 0:
+                tk.Frame(report_card, bg=COLORS['border_subtle'], height=1).pack(fill='x', pady=2)
+            row_btn = make_button(
+                tk,
+                report_card,
+                f'{label}   ›',
+                lambda kind=kind, label=label: self.report(kind, label),
+                variant='row',
+                padx=8,
+                pady=10,
+                anchor='w',
+                font=FONTS['body_bold'],
+            )
+            row_btn.pack(fill='x')
+
+        # 4. Optional shortcut to child web dashboard (enabled only when online + valid HTTPS URL)
+        footer = tk.Frame(body, bg=COLORS['canvas'])
+        footer.pack(fill='x', side='bottom')
+        self.web_btn = make_button(
+            tk, footer, 'Mở trang web chi tiết  ↗', self.open_web_dashboard,
+            variant='outline', padx=14, pady=9,
+        )
+        self.web_btn.pack(fill='x')
+        set_button_enabled(self.web_btn, False)
+        self.web_hint = tk.StringVar(value='Khả dụng khi kết nối máy chủ gia đình')
+        tk.Label(footer, textvariable=self.web_hint, font=FONTS['caption'],
+                 fg=COLORS['text_muted'], bg=COLORS['canvas']).pack(anchor='center', pady=(6, 0))
 
         self.icon = None if diagnostic else Win32Icon(lambda: (self.root.deiconify(), self.root.lift()))
         self.root.protocol('WM_DELETE_WINDOW', self.root.destroy if diagnostic else self.root.withdraw)
@@ -265,48 +388,224 @@ class ChildTray:
         else:
             self.desktop = None
 
+    def _sync_web_shortcut(self):
+        if not hasattr(self, 'web_btn'):
+            return
+        available = self.online and self.service_connected and is_safe_child_dashboard_url(self.child_dashboard_url)
+        set_button_enabled(self.web_btn, available)
+        if available:
+            self.web_hint.set('Xem biểu đồ chi tiết trên trình duyệt')
+        elif not self.service_connected:
+            self.web_hint.set('Đang chờ kết nối dịch vụ')
+        else:
+            self.web_hint.set('Ngoại tuyến — các tính năng chính vẫn hoạt động bình thường')
+
+    def open_web_dashboard(self):
+        if not (self.online and self.service_connected and is_safe_child_dashboard_url(self.child_dashboard_url)):
+            return
+        try:
+            webbrowser.open(self.child_dashboard_url, new=2)
+        except Exception:
+            pass
+
     def _enqueue_outgoing(self, method, path, body):
         self.outgoing.put((method, path, body))
         if ready := getattr(self, 'outgoing_ready', None):
             ready.set()
 
+    def _prompt_domain_dialog(self):
+        """Clean styled modal dialog for entering a blocked domain name."""
+        tk = self.tk
+        dialog = tk.Toplevel(self.root)
+        dialog.title('Báo chặn nhầm')
+        dialog.configure(bg=COLORS['canvas'])
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        apply_brand_icon(tk, dialog)
+
+        result = {'value': None}
+        card = make_card(tk, dialog, padx=20, pady=18)
+        card.pack(fill='both', expand=True, padx=16, pady=16)
+
+        tk.Label(card, text='Báo trang web bị chặn nhầm', font=FONTS['section'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
+        tk.Label(card, text='Nhập tên miền (ví dụ: school.example):', font=FONTS['caption'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w', pady=(4, 10))
+
+        entry_var = tk.StringVar(value='')
+        entry = tk.Entry(
+            card, textvariable=entry_var, font=FONTS['body'], width=36,
+            bg=COLORS['subtle'], fg=COLORS['text_primary'], relief='flat', bd=0,
+            highlightthickness=1, highlightbackground=COLORS['border_strong'],
+            highlightcolor=COLORS['primary'],
+        )
+        entry.pack(fill='x', ipady=7)
+        entry.focus_set()
+
+        err_var = tk.StringVar(value='')
+        tk.Label(card, textvariable=err_var, font=FONTS['caption'],
+                 fg=COLORS['danger_ink'], bg=COLORS['surface']).pack(anchor='w', pady=(6, 10))
+
+        btn_row = tk.Frame(card, bg=COLORS['surface'])
+        btn_row.pack(fill='x')
+
+        def submit(_event=None):
+            raw = entry_var.get().strip().lower()
+            if not raw:
+                err_var.set('Vui lòng nhập tên miền.')
+                return
+            from shared.contracts.ipc import ChildAppeal
+            try:
+                ChildAppeal.model_validate({
+                    'request_id': str(uuid4()),
+                    'session_id': str(self.session.session_id),
+                    'kind': 'appeal_block',
+                    'target_type': 'domain',
+                    'subject': raw,
+                })
+            except ValueError:
+                err_var.set('Chỉ nhập tên miền hợp lệ, ví dụ: school.example')
+                return
+            result['value'] = raw
+            dialog.destroy()
+
+        make_button(tk, btn_row, 'Gửi yêu cầu', submit, variant='primary', padx=16, pady=8).pack(side='right')
+        make_button(tk, btn_row, 'Hủy', dialog.destroy, variant='outline', padx=14, pady=8).pack(side='right', padx=(0, 8))
+        dialog.bind('<Return>', submit)
+        dialog.bind('<Escape>', lambda _e: dialog.destroy())
+        self.root.wait_window(dialog)
+        return result['value']
+
     def appeal(self, blocked):
-        from tkinter import simpledialog, messagebox
         body = dict(request_id=str(uuid4()), session_id=str(self.session.session_id),
                     kind='appeal_block' if blocked else 'request_more_time')
         if blocked:
-            subject = simpledialog.askstring('Gửi phụ huynh', 'Tên miền bị chặn (không nhập URL hoặc nội dung riêng tư):', parent=self.root)
+            subject = self._prompt_domain_dialog()
             if not subject:
                 return
-            body.update(target_type='domain', subject=subject.strip().lower())
+            body.update(target_type='domain', subject=subject)
         from shared.contracts.ipc import ChildAppeal
-        try:
-            ChildAppeal.model_validate(body)
-        except ValueError:
-            messagebox.showerror('Tên miền chưa đúng', 'Chỉ nhập tên miền, ví dụ school.example.', parent=self.root)
-            return
+        ChildAppeal.model_validate(body)
         self._enqueue_outgoing('POST', '/v1/tray/appeals', body)
 
+    def _show_toast_dialog(self, title: str, message: str):
+        tk = self.tk
+        dlg = tk.Toplevel(self.root)
+        dlg.title(title)
+        dlg.configure(bg=COLORS['canvas'])
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        apply_brand_icon(tk, dlg)
+        card = make_card(tk, dlg, padx=20, pady=18)
+        card.pack(fill='both', expand=True, padx=16, pady=16)
+        tk.Label(card, text=title, font=FONTS['section'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
+        tk.Label(card, text=message, font=FONTS['body'], wraplength=340, justify='left',
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w', pady=(6, 14))
+        make_button(tk, card, 'Đã hiểu', dlg.destroy, variant='primary', padx=18, pady=7).pack(anchor='e')
+        dlg.bind('<Escape>', lambda _e: dlg.destroy())
+
     def report(self, kind, title):
-        window = self.tk.Toplevel(self.root)
+        from tkinter import ttk
+        tk = self.tk
+        window = tk.Toplevel(self.root)
         window.title(f'OpenGuard Kids — {title}')
-        window.configure(bg='#eef7fb')
-        text = self.tk.Text(window, width=82, height=26, wrap='word', font=('Segoe UI', 10),
-                            bg='#ffffff', fg='#132a3e', padx=14, pady=12)
-        text.pack(fill='both', expand=True, padx=12, pady=12)
+        window.geometry('720x460')
+        window.minsize(540, 360)
+        window.configure(bg=COLORS['canvas'])
+        apply_brand_icon(tk, window)
+
+        top = tk.Frame(window, bg=COLORS['surface'], padx=20, pady=12)
+        top.pack(fill='x')
+        tk.Frame(window, bg=COLORS['border'], height=1).pack(fill='x')
+        tk.Label(top, text=title, font=FONTS['title'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(side='left')
+        make_button(tk, top, 'Đóng', window.destroy, variant='outline', padx=12, pady=6).pack(side='right')
+
+        card = make_card(tk, window, padx=12, pady=12)
+        card.pack(fill='both', expand=True, padx=16, pady=14)
+
         rows = self.reports[kind]
         if kind == 'events':
             from zoneinfo import ZoneInfo
             zone = ZoneInfo(self.timezone)
             today = datetime.now(zone).date()
-            rows = [row for row in rows if datetime.fromisoformat(row['ts'].replace('Z', '+00:00')).astimezone(zone).date() == today]
-            rendered = '\n'.join(format_activity_entry(row, self.timezone) for row in reversed(rows))
+            rows = [
+                row for row in rows
+                if datetime.fromisoformat(row['ts'].replace('Z', '+00:00')).astimezone(zone).date() == today
+            ]
+            columns = (
+                ('ts', 'Thời điểm', 135),
+                ('type', 'Hoạt động', 145),
+                ('subject', 'Ứng dụng / Trang web', 240),
+                ('dur', 'Thời lượng', 110),
+            )
+            values = [
+                (
+                    _fmt_local_ts(r.get('ts'), self.timezone),
+                    _ACTIVITY_TYPES.get(r.get('type'), str(r.get('type') or '')),
+                    r.get('subject') or '—',
+                    _fmt_duration(r.get('duration_sec')) if int(r.get('duration_sec') or 0) > 0 else '—',
+                )
+                for r in reversed(rows)
+            ]
         elif kind == 'audit':
-            rendered = '\n\n'.join(format_audit_entry(row, self.timezone) for row in reversed(rows))
+            columns = (
+                ('ts', 'Thời điểm', 135),
+                ('actor', 'Người thực hiện', 115),
+                ('action', 'Thao tác', 155),
+                ('detail', 'Chi tiết', 260),
+            )
+            values = [
+                (
+                    _fmt_local_ts(r.get('ts'), self.timezone),
+                    _ACTOR_ROLES.get((r.get('actor') or {}).get('role'), 'Hệ thống'),
+                    _AUDIT_ACTIONS.get(r.get('action'), str(r.get('action') or '')),
+                    _audit_detail(r, self.timezone),
+                )
+                for r in reversed(rows)
+            ]
         else:
-            rendered = '\n\n'.join(format_request_entry(row, self.timezone) for row in reversed(rows))
-        text.insert('end', rendered or 'Chưa có dữ liệu đã đồng bộ. Dữ liệu ngoại tuyến sẽ được gửi khi kết nối lại với máy chủ.')
-        text.configure(state='disabled')
+            columns = (
+                ('ts', 'Thời điểm', 135),
+                ('status', 'Trạng thái', 110),
+                ('reason', 'Yêu cầu', 210),
+                ('feedback', 'Phản hồi', 210),
+            )
+            values = [
+                (
+                    _fmt_local_ts(r.get('created_at'), self.timezone) if r.get('created_at') else '—',
+                    _REQUEST_STATUSES.get(r.get('status'), 'Đang chờ'),
+                    r.get('reason') or '',
+                    r.get('feedback') or 'Chưa có phản hồi',
+                )
+                for r in reversed(rows)
+            ]
+
+        if not values:
+            tk.Label(card, text='Chưa có dữ liệu.', font=FONTS['body'],
+                     fg=COLORS['text_secondary'], bg=COLORS['surface'], pady=48).pack(expand=True)
+            return
+
+        tree_frame = tk.Frame(card, bg=COLORS['surface'])
+        tree_frame.pack(fill='both', expand=True)
+        tree = ttk.Treeview(
+            tree_frame,
+            columns=[c[0] for c in columns],
+            show='headings',
+            style='OGK.Treeview',
+        )
+        scroll = ttk.Scrollbar(tree_frame, orient='vertical', command=tree.yview, style='OGK.Vertical.TScrollbar')
+        tree.configure(yscrollcommand=scroll.set)
+        for col_id, heading, width in columns:
+            tree.heading(col_id, text=heading, anchor='w')
+            tree.column(col_id, width=width, minwidth=80, anchor='w', stretch=True)
+        for item in values:
+            tree.insert('', 'end', values=item)
+        tree.pack(side='left', fill='both', expand=True)
+        scroll.pack(side='right', fill='y')
+        window.bind('<Escape>', lambda _e: window.destroy())
 
     def poll_network(self):
         headers = {'Authorization': 'Bearer ' + self.session.token.get_secret_value(),
@@ -345,7 +644,7 @@ class ChildTray:
                     response = client.get('/v1/tray/operations')
                     if response.status_code == 200:
                         self.incoming.put(('message', response.json()))
-                    if now - last_report > 15:
+                    if last_report == 0.0 or now - last_report > 15:
                         response = client.get('/v1/tray/context')
                         response.raise_for_status()
                         self.incoming.put(('context', response.json()))
@@ -377,29 +676,78 @@ class ChildTray:
                 else:
                     self.stopped.wait(0.05)
 
+    def _update_quota_display(self, body: dict):
+        self.service_connected = True
+        source = body.get('source')
+        locked = bool(body.get('locked'))
+        rem_sec = max(0, int(body.get('remaining_seconds') or 0))
+        self.online = (source == 'online_shared')
+
+        if source == 'expired_fail_open':
+            self.hero_value.set('Tạm ngưng hạn chế')
+            self.hero_label.configure(fg=COLORS['amber_ink'])
+            self.status.set('Chính sách đã hết hạn ngoại tuyến.')
+            self.conn_pill.set('Hết hạn', 'offline')
+            self.progress.set(0.0, 'warn')
+        else:
+            self.hero_value.set(_fmt_remaining_hero(rem_sec))
+            limit = self.daily_limit_seconds
+            if isinstance(limit, int) and limit > 0:
+                rem_ratio = max(0.0, min(1.0, rem_sec / limit))
+                used_pct = int(round((1.0 - rem_ratio) * 100))
+                level = 'high' if (locked or rem_sec <= 60 or used_pct >= 90) else ('warn' if used_pct >= 75 else 'ok')
+                self.progress.set(rem_ratio, level)
+                limit_mins = max(0, limit // 60)
+                rem_mins = rem_sec // 60
+                detail = f'Còn {rem_mins} / {limit_mins} phút'
+            else:
+                level = 'high' if (locked or rem_sec <= 60) else 'ok'
+                self.progress.set(1.0 if rem_sec > 0 else 0.0, level)
+                detail = f'Còn {rem_sec // 60} phút hôm nay'
+
+            if locked:
+                self.hero_label.configure(fg=COLORS['danger_ink'])
+                self.conn_pill.set('Đang khóa', 'danger')
+                self.status.set(f'{detail} · Thiết bị đang khóa')
+            elif self.online:
+                self.hero_label.configure(fg=COLORS['danger_ink'] if level == 'high' else (COLORS['amber_ink'] if level == 'warn' else COLORS['primary']))
+                self.conn_pill.set('Đang kết nối', 'online')
+                self.status.set(detail)
+            else:
+                self.hero_label.configure(fg=COLORS['amber_ink'] if level != 'high' else COLORS['danger_ink'])
+                self.conn_pill.set('Ngoại tuyến', 'offline')
+                self.status.set(f'{detail} · Chế độ ngoại tuyến')
+
+        self._sync_web_shortcut()
+
     def _process_incoming(self, visible):
-        from tkinter import messagebox
         while True:
             try:
                 kind, body = self.incoming.get_nowait()
             except queue.Empty:
                 return True
             if kind == 'remaining':
-                if body['source'] == 'expired_fail_open':
-                    self.status.set('Chính sách đã hết hạn ngoại tuyến — tạm ngưng hạn chế để đảm bảo an toàn')
-                else:
-                    mins = body['remaining_seconds'] // 60
-                    sync_label = 'Đang kết nối máy chủ' if body['source'] == 'online_shared' else 'Đang dùng chế độ ngoại tuyến'
-                    lock_note = ' · Đang khóa' if body.get('locked') else ''
-                    self.status.set(f'Còn {mins} phút hôm nay ({sync_label}{lock_note})')
+                self._update_quota_display(body)
             elif kind in self.reports:
                 self.reports[kind] = body
             elif kind == 'context':
-                self.timezone = body['timezone']
+                self.timezone = body.get('timezone') or self.timezone
+                url = body.get('child_dashboard_url')
+                self.child_dashboard_url = url if is_safe_child_dashboard_url(url) else None
+                limit = body.get('daily_limit_seconds')
+                self.daily_limit_seconds = int(limit) if isinstance(limit, (int, float)) and limit > 0 else None
+                self._sync_web_shortcut()
             elif kind == 'appeal_queued':
-                messagebox.showinfo('Đã ghi nhận', 'Yêu cầu đang chờ phụ huynh. Quy tắc hiện tại vẫn áp dụng.', parent=self.root)
+                self._show_toast_dialog('Đã gửi yêu cầu', 'Yêu cầu đang chờ bố mẹ phản hồi.')
             elif kind == 'offline':
+                self.service_connected = False
+                self.online = False
+                self.hero_value.set('—')
+                self.hero_label.configure(fg=COLORS['text_secondary'])
+                self.conn_pill.set('Mất kết nối', 'danger')
                 self.status.set('Không kết nối được với dịch vụ. Đang thử lại…')
+                self.progress.set(0.0, 'warn')
+                self._sync_web_shortcut()
             elif kind == 'service_stopped':
                 self.notices.dismiss()
                 self.root.destroy()
@@ -517,7 +865,3 @@ def main():
     elif not args.diagnostic:
         raise OSError('Win32 tray requires Windows; use --diagnostic for a visible test window')
     ChildTray(session, diagnostic=args.diagnostic).run()
-
-
-if __name__ == '__main__':
-    main()

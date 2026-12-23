@@ -1,0 +1,356 @@
+"""Public server trust metadata and LAN child-device download helpers.
+
+Exposes ONLY public verification material (X.509 certificate, SPKI pins,
+Ed25519 public keys, LAN URLs, and staged Windows installer SHA-256).
+Never reads or returns TLS private keys, signing seeds, data encryption keys,
+or server filesystem paths.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_INSTALLER_ZIP = REPO_ROOT / 'dist' / 'OGK-Agent-Windows.zip'
+INSTALLER_DOWNLOAD_NAME = 'OGK-Agent-Windows.zip'
+PUBLIC_TRUST_ZIP_NAME = 'public-trust.zip'
+
+_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def format_fingerprint(hex_digest: str) -> str:
+    """Format a 64-char SHA-256 hex digest into colon-separated uppercase pairs."""
+    cleaned = hex_digest.strip().lower().replace(':', '').replace(' ', '')
+    if len(cleaned) != 64 or any(c not in '0123456789abcdef' for c in cleaned):
+        raise ValueError('Invalid SHA-256 hex digest')
+    upper = cleaned.upper()
+    return ':'.join(upper[i:i + 2] for i in range(0, 64, 2))
+
+
+def _cert_public_summary(cert_bytes: bytes) -> dict[str, Any]:
+    cert = x509.load_pem_x509_certificate(cert_bytes)
+    spki = cert.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    cert_sha256 = cert.fingerprint(hashes.SHA256()).hex()
+    spki_pin = 'sha256/' + base64.b64encode(hashlib.sha256(spki).digest()).decode()
+    san_hosts: list[str] = []
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        for entry in san:
+            val = str(entry.value)
+            if val not in san_hosts:
+                san_hosts.append(val)
+    except x509.ExtensionNotFound:
+        pass
+    return {
+        'certificate_sha256': cert_sha256,
+        'certificate_fingerprint': format_fingerprint(cert_sha256),
+        'spki_pin': spki_pin,
+        'san_hosts': san_hosts,
+    }
+
+
+def _active_public_signing_keys() -> dict[str, str]:
+    """Derive raw base64 Ed25519 public keys from configured server env vars."""
+    from ..crypto import signing_key
+
+    key_ids: list[str] = []
+    if 'MMT_SIGNING_KEYS' in os.environ:
+        raw_map = json.loads(os.environ['MMT_SIGNING_KEYS'])
+        if isinstance(raw_map, dict):
+            key_ids = list(raw_map.keys())
+    else:
+        key_ids = [os.environ.get('MMT_SIGNING_KEY_ID', 'sign-v1')]
+
+    public_keys: dict[str, str] = {}
+    for kid in key_ids:
+        try:
+            priv = signing_key(kid)
+        except (KeyError, RuntimeError):
+            continue
+        pub_raw = priv.public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        )
+        public_keys[kid] = base64.b64encode(pub_raw).decode()
+    return public_keys
+
+
+def _validate_public_signing_keys(mapping: Any) -> dict[str, str]:
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError('trust.json must contain non-empty signing_keys')
+    result: dict[str, str] = {}
+    for kid, value in mapping.items():
+        if not isinstance(kid, str) or not kid or not isinstance(value, str):
+            raise ValueError('Invalid signing_keys entry in trust.json')
+        raw = base64.b64decode(value, validate=True)
+        if len(raw) != 32:
+            raise ValueError(f'Invalid Ed25519 public key length for {kid}')
+        result[kid] = value
+    return result
+
+
+def load_public_trust() -> dict[str, Any] | None:
+    """Load and cross-check public TLS certificate and trust metadata.
+
+    Returns None when neither MMT_PUBLIC_TRUST_DIR nor MMT_TLS_CERT is configured.
+    Raises ValueError if configured files are malformed or internally inconsistent.
+    """
+    trust_dir_env = (os.environ.get('MMT_PUBLIC_TRUST_DIR') or '').strip()
+    cert_env = (os.environ.get('MMT_TLS_CERT') or '').strip()
+
+    if trust_dir_env:
+        trust_dir = Path(trust_dir_env).resolve()
+        cert_path = trust_dir / 'cert.pem'
+        trust_path = trust_dir / 'trust.json'
+        if not cert_path.is_file() or not trust_path.is_file():
+            raise ValueError('MMT_PUBLIC_TRUST_DIR must contain cert.pem and trust.json')
+        cert_bytes = cert_path.read_bytes()
+        summary = _cert_public_summary(cert_bytes)
+        trust_doc = json.loads(trust_path.read_text(encoding='utf-8'))
+        pins = trust_doc.get('tls_pins')
+        if not isinstance(pins, list) or summary['spki_pin'] not in pins:
+            raise ValueError('cert.pem SPKI pin does not match trust.json tls_pins')
+        declared_sha = trust_doc.get('certificate_sha256')
+        if declared_sha and str(declared_sha).strip().lower() != summary['certificate_sha256'].lower():
+            raise ValueError('cert.pem SHA-256 does not match trust.json certificate_sha256')
+        signing_keys = _validate_public_signing_keys(trust_doc.get('signing_keys'))
+        sanitized_trust = {
+            'certificate_sha256': summary['certificate_sha256'],
+            'tls_pins': [str(pin) for pin in pins],
+            'signing_keys': signing_keys,
+        }
+        verif_path = trust_dir / 'VERIFICATION.txt'
+        verification_text = verif_path.read_text(encoding='utf-8') if verif_path.is_file() else None
+        return {
+            'cert_bytes': cert_bytes,
+            'trust_doc': sanitized_trust,
+            'verification_text': verification_text,
+            'certificate_sha256': summary['certificate_sha256'],
+            'certificate_fingerprint': summary['certificate_fingerprint'],
+            'tls_pins': sanitized_trust['tls_pins'],
+            'signing_key_ids': sorted(signing_keys.keys()),
+            'san_hosts': summary['san_hosts'],
+        }
+
+    if cert_env:
+        cert_path = Path(cert_env).resolve()
+        if not cert_path.is_file():
+            raise ValueError('MMT_TLS_CERT does not point to an existing certificate file')
+        cert_bytes = cert_path.read_bytes()
+        summary = _cert_public_summary(cert_bytes)
+        signing_keys = _active_public_signing_keys()
+        if not signing_keys:
+            raise ValueError('No Ed25519 signing keys configured for public trust bundle')
+        sanitized_trust = {
+            'certificate_sha256': summary['certificate_sha256'],
+            'tls_pins': [summary['spki_pin']],
+            'signing_keys': signing_keys,
+        }
+        return {
+            'cert_bytes': cert_bytes,
+            'trust_doc': sanitized_trust,
+            'verification_text': None,
+            'certificate_sha256': summary['certificate_sha256'],
+            'certificate_fingerprint': summary['certificate_fingerprint'],
+            'tls_pins': sanitized_trust['tls_pins'],
+            'signing_key_ids': sorted(signing_keys.keys()),
+            'san_hosts': summary['san_hosts'],
+        }
+
+    return None
+
+
+def _sha256_file(path: Path) -> str:
+    resolved = path.resolve()
+    stat = resolved.stat()
+    cache_key = (str(resolved), stat.st_size, stat.st_mtime_ns)
+    cached = _HASH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256()
+    with resolved.open('rb') as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    result = digest.hexdigest()
+    # Keep cache bounded if files rotate repeatedly in tests.
+    if len(_HASH_CACHE) > 32:
+        _HASH_CACHE.clear()
+    _HASH_CACHE[cache_key] = result
+    return result
+
+
+def load_installer_package() -> dict[str, Any]:
+    """Locate the optional staged Windows installer ZIP and compute its SHA-256."""
+    configured = (os.environ.get('MMT_AGENT_PACKAGE_PATH') or '').strip()
+    candidate = Path(configured) if configured else DEFAULT_INSTALLER_ZIP
+    try:
+        resolved = candidate.resolve()
+        if not resolved.is_file() or resolved.suffix.lower() != '.zip':
+            return {'available': False}
+        size = resolved.stat().st_size
+        if size <= 0:
+            return {'available': False}
+        sha256 = _sha256_file(resolved)
+    except OSError:
+        return {'available': False}
+    return {
+        'available': True,
+        'path': resolved,
+        'filename': INSTALLER_DOWNLOAD_NAME,
+        'size_bytes': size,
+        'sha256': sha256,
+    }
+
+
+def _origin_for(scheme: str, host: str, port: int | None) -> str:
+    host_fmt = f'[{host}]' if ':' in host and not host.startswith('[') else host
+    default_port = 443 if scheme == 'https' else 80
+    if port is None or port == default_port:
+        return f'{scheme}://{host_fmt}'
+    return f'{scheme}://{host_fmt}:{port}'
+
+
+def resolve_lan_urls(request_url, san_hosts: list[str] | None = None) -> dict[str, Any]:
+    """Build LAN-reachable base/kids/API URLs from request origin and certificate SANs."""
+    scheme = request_url.scheme or 'https'
+    req_host = request_url.hostname or '127.0.0.1'
+    port = request_url.port
+
+    hosts: list[str] = []
+    # Prefer the current non-loopback request host first, then certificate SAN non-loopback hosts.
+    if req_host not in {'localhost', '127.0.0.1', '::1', 'testserver'}:
+        hosts.append(req_host)
+    for host in san_hosts or []:
+        if host not in {'localhost', '127.0.0.1', '::1'} and host not in hosts:
+            hosts.append(host)
+    if req_host not in hosts:
+        hosts.append(req_host)
+
+    primary_host = hosts[0]
+    primary_origin = _origin_for(scheme, primary_host, port)
+    lan_origins = [_origin_for(scheme, host, port) for host in hosts]
+    return {
+        'primary_origin': primary_origin,
+        'kids_url': f'{primary_origin}/kids/',
+        'server_api_url': f'{primary_origin}/api/v1',
+        'lan_hosts': hosts,
+        'lan_origins': lan_origins,
+    }
+
+
+def _default_verification_text(trust: dict[str, Any], urls: dict[str, Any]) -> str:
+    signing_ids = ', '.join(trust['signing_key_ids']) or '(none)'
+    lines = [
+        'OGK-Server Public Trust Verification Bundle',
+        '===========================================',
+        'Contains ONLY public material: cert.pem, trust.json, and this file.',
+        'Contains NO private keys, NO data encryption keys, and NO passwords.',
+        '',
+        f"Server API URL (LAN):       {urls['server_api_url']}",
+        f"Child Setup Page (LAN):     {urls['kids_url']}",
+        f"Parent Dashboard (LAN):     {urls['primary_origin']}/parent/",
+        '',
+        f"Certificate SHA-256:        {trust['certificate_fingerprint']}",
+        f"TLS SPKI Pin:               {', '.join(trust['tls_pins'])}",
+        f'Signing Key IDs:            {signing_ids}',
+        '',
+        'Verify the Certificate SHA-256 and TLS SPKI Pin shown in OGK-Agent Setup',
+        'match the Parent Dashboard screen BEFORE entering any pairing code.',
+        '',
+    ]
+    return '\n'.join(lines)
+
+
+def build_public_trust_zip(trust: dict[str, Any], urls: dict[str, Any]) -> bytes:
+    """Create a deterministic in-memory ZIP containing ONLY allowlisted public trust files."""
+    trust_json_bytes = (json.dumps(trust['trust_doc'], indent=2) + '\n').encode('utf-8')
+    verif_text = trust.get('verification_text') or _default_verification_text(trust, urls)
+    verif_bytes = verif_text.encode('utf-8')
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for arcname, data in (
+            ('public-trust/cert.pem', trust['cert_bytes']),
+            ('public-trust/trust.json', trust_json_bytes),
+            ('public-trust/VERIFICATION.txt', verif_bytes),
+        ):
+            info = zipfile.ZipInfo(filename=arcname, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, data)
+    return buf.getvalue()
+
+
+def build_checksums_text(trust: dict[str, Any] | None, installer: dict[str, Any], urls: dict[str, Any]) -> str:
+    """Build a plain-text SHA-256 manifest for out-of-band comparison with the Parent Dashboard."""
+    lines = [
+        '# OpenGuard Kids — Public SHA-256 Verification Manifest',
+        '# IMPORTANT: Cross-check these SHA-256 values against the Parent Dashboard screen',
+        '# (out of band) BEFORE running the installer or entering a pairing code.',
+        '',
+    ]
+    if installer.get('available'):
+        lines.append(f"{installer['sha256']}  {installer['filename']}")
+    if trust is not None:
+        cert_file_sha = hashlib.sha256(trust['cert_bytes']).hexdigest()
+        trust_json_bytes = (json.dumps(trust['trust_doc'], indent=2) + '\n').encode('utf-8')
+        trust_json_sha = hashlib.sha256(trust_json_bytes).hexdigest()
+        zip_sha = hashlib.sha256(build_public_trust_zip(trust, urls)).hexdigest()
+        lines.append(f"{zip_sha}  {PUBLIC_TRUST_ZIP_NAME}")
+        lines.append(f'{cert_file_sha}  public-trust/cert.pem')
+        lines.append(f'{trust_json_sha}  public-trust/trust.json')
+        lines.append('')
+        lines.append(f"# X.509 Certificate DER SHA-256: {trust['certificate_fingerprint']}")
+        lines.append(f"# TLS SPKI Pin: {', '.join(trust['tls_pins'])}")
+        lines.append(f"# Ed25519 Signing Key IDs: {', '.join(trust['signing_key_ids'])}")
+    if not installer.get('available') and trust is None:
+        lines.append('# No TLS trust bundle or staged Windows installer package configured on this server.')
+    lines.append('')
+    return '\n'.join(lines)
+
+
+def build_binding_info(request_url) -> dict[str, Any]:
+    """Assemble parent-facing public binding info (never leaks paths or secrets)."""
+    trust_error: str | None = None
+    try:
+        trust = load_public_trust()
+    except ValueError as exc:
+        trust = None
+        trust_error = str(exc)
+
+    installer = load_installer_package()
+    urls = resolve_lan_urls(request_url, trust['san_hosts'] if trust else None)
+
+    return {
+        'kids_url': urls['kids_url'],
+        'server_api_url': urls['server_api_url'],
+        'lan_hosts': urls['lan_hosts'],
+        'trust_configured': trust is not None,
+        'trust_error': trust_error,
+        'certificate_sha256': trust['certificate_sha256'] if trust else None,
+        'certificate_fingerprint': trust['certificate_fingerprint'] if trust else None,
+        'tls_pins': list(trust['tls_pins']) if trust else [],
+        'signing_key_ids': list(trust['signing_key_ids']) if trust else [],
+        'public_trust_download_path': '/kids/public-trust.zip' if trust else None,
+        'installer_available': bool(installer.get('available')),
+        'installer_filename': installer.get('filename') if installer.get('available') else None,
+        'installer_size_bytes': installer.get('size_bytes') if installer.get('available') else None,
+        'installer_sha256': installer.get('sha256') if installer.get('available') else None,
+        'installer_download_path': '/kids/agent-windows.zip' if installer.get('available') else None,
+        'checksums_path': '/kids/SHA256SUMS.txt',
+    }

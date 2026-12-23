@@ -3,16 +3,26 @@ import {loadTransparency, transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {deviceConnectionState, refreshDeviceStatus} from './device-status.js';
-import {formatCommandAction, renderCommandBadge, renderOnboardingGuide} from './onboarding-guide.js';
+import {formatCommandAction, renderCommandBadge} from './onboarding-guide.js';
+import {BindingViewController} from './binding-wizard.js';
 
 const api = new API(), editor = new PolicyEditor(document.querySelector('#policy'));
 const child = document.querySelector('#child'), device = document.querySelector('#device');
+const authScreen = document.querySelector('#auth-screen');
+const workspace = document.querySelector('#workspace');
+const bindingViewEl = document.querySelector('#binding-view');
+const sidebarEl = document.querySelector('#app-sidebar');
+const sidebarToggle = document.querySelector('#sidebar-toggle');
+const sidebarBackdrop = document.querySelector('#sidebar-backdrop');
+const pageTitleEl = document.querySelector('#page-title');
+const emptyDeviceCta = document.querySelector('#empty-device-cta');
+const emptyDeviceCopy = document.querySelector('#empty-device-copy');
+const emptyStartBinding = document.querySelector('#empty-start-binding');
 const deviceStatus = document.querySelector('#device-status');
 const deviceConnBadge = document.querySelector('#device-conn-badge');
 const copyChildLink = document.querySelector('#copy-child-link');
 const pinSettingsLink = document.querySelector('#pin-settings-link');
 const headerActions = document.querySelector('#header-actions');
-const onboardingGuide = document.querySelector('#onboarding-guide');
 const quotaCards = document.querySelector('#quota-cards');
 const pendingReqBadge = document.querySelector('#pending-req-badge');
 const status = document.querySelector('#status');
@@ -26,16 +36,80 @@ const fmtMinutes = seconds => {
     return hrs > 0 ? `${hrs}g ${mins}p (${Math.round(total / 60)} phút)` : `${Math.round(total / 60)} phút`;
 };
 
-const updateGuide = () => renderOnboardingGuide(onboardingGuide, {
-    childrenCount: child.childNodes.length,
-    devices: latestDevices,
-    selectedDevice: latestSelectedDevice,
-    policyPublished: Boolean(editor.current && editor.current.published),
-});
-
-const message = (text, state = 'info') => { status.textContent = text; status.setAttribute('data-state', state); };
+let statusTimer = null;
+const message = (text, state = 'info') => {
+    status.textContent = text;
+    status.setAttribute('data-state', state);
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (text && state !== 'error') {
+        statusTimer = setTimeout(() => { status.textContent = ''; }, 6000);
+    }
+};
 const run = async action => { try { await action(); } catch (error) { message(error.message, 'error'); } };
 const devicePath = () => { if (!device.value) throw Error('Hãy ghép đôi và chọn thiết bị trước.'); return `devices/${encodeURIComponent(device.value)}`; };
+
+function setSidebarOpen(open) {
+    if (!sidebarEl) return;
+    sidebarEl.classList.toggle('is-open', Boolean(open));
+    if (sidebarBackdrop) sidebarBackdrop.hidden = !open;
+    sidebarToggle?.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+sidebarToggle?.addEventListener('click', () => setSidebarOpen(!sidebarEl?.classList.contains('is-open')));
+sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
+
+const selectedChildName = () => child.options?.[child.selectedIndex]?.textContent || 'trẻ';
+
+const bindingView = new BindingViewController(bindingViewEl, {
+    api,
+    onClose: () => closeBindingView(),
+    onCheckStatus: async () => {
+        const outcome = await syncDevices({loadOnSelectionChange: true});
+        return outcome?.rows || latestDevices;
+    },
+    onOpenPolicy: async deviceId => {
+        closeBindingView();
+        await syncDevices({loadOnSelectionChange: false});
+        if (deviceId && [...device.options].some(opt => opt.value === deviceId)) {
+            device.value = deviceId;
+            await Promise.all([loadPolicy(), commands()]);
+        }
+        activateTab('policy');
+    },
+    onMessage: message,
+});
+
+function closeBindingView({restoreWorkspace = true} = {}) {
+    if (!bindingView.active && bindingViewEl.hidden) return;
+    bindingView.close();
+    bindingViewEl.hidden = true;
+    if (restoreWorkspace && api.csrf) workspace.hidden = false;
+}
+
+async function openBindingView({mode = 'new', repairDeviceId = null, repairBaselineSeen = null, existingPairing = null} = {}) {
+    if (!child.value) throw Error('Hãy tạo và chọn hồ sơ trẻ trước khi ghép đôi.');
+    setSidebarOpen(false);
+    const baselineIds = latestDevices.map(row => row.id);
+    workspace.hidden = true;
+    bindingViewEl.hidden = false;
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+    const pairing = await bindingView.open({
+        childId: child.value,
+        childName: selectedChildName(),
+        mode,
+        repairDeviceId,
+        repairBaselineSeen,
+        baselineIds,
+        existingPairing,
+    });
+    if (pairing && pairing.code) {
+        document.querySelector('#pairing').textContent = mode === 'repair'
+            ? `Mã ghép đôi lại: ${pairing.code} — có hiệu lực 10 phút. Token thiết bị và mã PIN cũ đã bị thu hồi.`
+            : `Mã ghép đôi: ${pairing.code} — có hiệu lực 10 phút. Đối chiếu vân tay SHA-256 chứng chỉ máy chủ trước khi nhập mã trên máy con.`;
+        message(mode === 'repair'
+            ? 'Đã thu hồi phiên cũ và mở màn hình ghép đôi lại (10 phút).'
+            : 'Đã tạo mã ghép đôi 8 ký tự (hết hạn sau 10 phút).', mode === 'repair' ? 'warning' : 'success');
+    }
+}
 
 function choices(input, values, label) {
     input.replaceChildren(...values.map(value => node('option', label(value), {value: value.id})));
@@ -59,6 +133,13 @@ function updateDeviceButtons() {
     document.querySelectorAll('[data-command], #policy button, #exception button, #repair-device, #revoke-device').forEach(button => {
         button.disabled = !device.value;
     });
+    if (emptyDeviceCta) {
+        const showEmpty = Boolean(child.value) && latestDevices.length === 0;
+        emptyDeviceCta.hidden = !showEmpty;
+        if (showEmpty && emptyDeviceCopy) {
+            emptyDeviceCopy.textContent = `Kết nối máy tính của ${selectedChildName()} trong 2 bước.`;
+        }
+    }
     updateConnectionBadge();
 }
 
@@ -67,7 +148,7 @@ function renderQuotaOverview(report) {
     quotaCards.replaceChildren();
     const q = report?.today_quota;
     if (!q) {
-        quotaCards.append(node('p', 'Chưa có chính sách được phát hành cho hồ sơ này. Vào tab "Chính sách & Lịch tuần" để phát hành phiên bản đầu tiên.', {class: 'empty-state'}));
+        quotaCards.append(node('p', 'Chưa phát hành chính sách.', {class: 'empty-state'}));
         return;
     }
     const pct = q.effective_limit_seconds > 0
@@ -94,10 +175,10 @@ function renderQuotaOverview(report) {
     const effCard = node('article', undefined, {class: 'summary-card'});
     const effBody = node('div');
     const grantLine = q.grant_seconds > 0
-        ? `Hạn mức gốc ${Math.round(q.base_limit_seconds / 60)} phút + Thưởng thêm ${Math.round(q.grant_seconds / 60)} phút`
-        : `Hạn mức gốc ${Math.round(q.base_limit_seconds / 60)} phút (chưa cộng thêm giờ hôm nay)`;
+        ? `Gốc ${Math.round(q.base_limit_seconds / 60)} phút + ${Math.round(q.grant_seconds / 60)} phút tặng thêm`
+        : `Hạn mức gốc ${Math.round(q.base_limit_seconds / 60)} phút`;
     effBody.append(
-        node('h3', 'Tổng hạn mức hiệu lực hôm nay'),
+        node('h3', 'Tổng hạn mức hôm nay'),
         node('p', fmtMinutes(q.effective_limit_seconds), {class: 'summary-value'}),
         node('p', grantLine, {class: 'muted'})
     );
@@ -108,15 +189,21 @@ function renderQuotaOverview(report) {
     const blockedCount = report?.blocked_attempts ?? 0;
     syncBody.append(
         node('h3', 'Chính sách & Lượt chặn'),
-        node('p', `Phiên bản v${q.policy_version}`, {class: 'summary-value'}),
-        node('p', `${blockedCount} lượt chặn trong kỳ báo cáo (${report.timezone})`, {class: 'muted'})
+        node('p', `v${q.policy_version}`, {class: 'summary-value'}),
+        node('p', `${blockedCount} lượt chặn`, {class: 'muted'})
     );
     syncCard.append(syncBody);
 
     quotaCards.append(usedCard, effCard, syncCard);
 }
 
-// Accessible tab controller with keyboard navigation.
+// Accessible sidebar tab controller with vertical + horizontal keyboard navigation.
+const TAB_TITLES = {
+    overview: 'Tổng quan',
+    policy: 'Chính sách & Lịch tuần',
+    reports: 'Yêu cầu & Báo cáo',
+    devices: 'Thiết bị & Dữ liệu',
+};
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const panels = [...document.querySelectorAll('[role="tabpanel"]')];
 function activateTab(tabName) {
@@ -126,15 +213,18 @@ function activateTab(tabName) {
         tab.tabIndex = active ? 0 : -1;
     });
     panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tabName; });
+    if (pageTitleEl && TAB_TITLES[tabName]) pageTitleEl.textContent = TAB_TITLES[tabName];
+    setSidebarOpen(false);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
 }
 tabs.forEach((tab, index) => {
     tab.addEventListener('click', () => activateTab(tab.dataset.tab));
     tab.addEventListener('keydown', event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         let next = index;
-        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
         else if (event.key === 'Home') next = 0;
         else if (event.key === 'End') next = tabs.length - 1;
         tabs[next].focus();
@@ -156,7 +246,7 @@ async function syncDevices({loadOnSelectionChange = true} = {}) {
         if (outcome.selected) await Promise.all([loadPolicy(), commands()]);
         else { editor.current = null; document.querySelector('#commands').replaceChildren(); }
     }
-    updateGuide();
+    if (bindingView.active) bindingView.updateDevices(latestDevices);
     return outcome;
 }
 
@@ -171,7 +261,7 @@ async function commands() {
     }
     const ordered = [...rows].reverse();
     holder.replaceChildren(table(
-        ['Lệnh (Command)', 'Thứ tự', 'Hạn giao (Expiry)', 'Trạng thái xác nhận (State)'],
+        ['Lệnh', 'Thứ tự', 'Hạn thực thi', 'Trạng thái xác nhận'],
         ordered.map(row => [
             formatCommandAction(row.command.action),
             String(row.command.sequence),
@@ -219,21 +309,19 @@ async function refreshTransparency({background = false} = {}) {
     for (const request of pending) {
         const form = node('form', undefined, {class: 'request-card'});
         const description = node('p', request.reason, {class: 'request-reason'});
-        const devShort = request.device_id ? `Máy ${String(request.device_id).slice(0, 8)}…` : 'Sử dụng máy đang chọn';
-        const meta = node('p', `Thiết bị gửi: ${devShort}. Duyệt quy tắc tên miền/ứng dụng sẽ phát hành chính sách mới cho thiết bị đang chọn.`, {class: 'muted'});
-        const action = node('select', undefined, {'aria-label': 'Request decision'});
+        const action = node('select', undefined, {'aria-label': 'Quyết định xử lý yêu cầu'});
         for (const [value, label] of [
-            ['reply', 'Chỉ phản hồi văn bản (không đổi quy tắc)'],
-            ['deny', 'Từ chối yêu cầu'],
-            ['add_15m', 'Đồng ý: Cộng thêm 15 phút hôm nay'],
-            ['unlock', 'Đồng ý: Mở khóa thủ công'],
-            ['allow_domain', 'Đồng ý: Mở khóa tên miền cụ thể'],
-            ['allow_app', 'Đồng ý: Cho phép ứng dụng đã kiểm tra SHA-256'],
+            ['reply', 'Phản hồi'],
+            ['deny', 'Từ chối'],
+            ['add_15m', 'Đồng ý: +15 phút'],
+            ['unlock', 'Đồng ý: Mở khóa'],
+            ['allow_domain', 'Đồng ý: Mở tên miền'],
+            ['allow_app', 'Đồng ý: Cho phép ứng dụng'],
         ]) action.append(node('option', label, {value}));
         const extra = node('div', undefined, {class: 'request-extra'});
-        const domain = node('input', undefined, {placeholder: 'Tên miền cho phép, vd: chess.com', 'aria-label': 'Explicit approval domain', hidden: ''});
-        const process = node('input', undefined, {placeholder: 'Tên tiến trình ứng dụng (.exe)', 'aria-label': 'Approved app name', hidden: ''});
-        const hash = node('input', undefined, {placeholder: 'Mã băm SHA-256 (64 ký tự)', 'aria-label': 'Approved executable hash', hidden: ''});
+        const domain = node('input', undefined, {placeholder: 'Tên miền cho phép, vd: chess.com', 'aria-label': 'Tên miền được duyệt', hidden: ''});
+        const process = node('input', undefined, {placeholder: 'Tên tiến trình ứng dụng (.exe)', 'aria-label': 'Tên ứng dụng được duyệt', hidden: ''});
+        const hash = node('input', undefined, {placeholder: 'Mã băm SHA-256 (64 ký tự)', 'aria-label': 'Mã băm tệp thực thi được duyệt', hidden: ''});
         const toggleExtra = () => {
             domain.hidden = action.value !== 'allow_domain';
             process.hidden = action.value !== 'allow_app';
@@ -244,10 +332,10 @@ async function refreshTransparency({background = false} = {}) {
         extra.append(domain, process, hash);
 
         const row = node('div', undefined, {class: 'form-row'});
-        const feedback = node('input', undefined, {required: '', maxlength: '2000', placeholder: 'Giải thích quyết định cho con…', 'aria-label': 'Response'});
+        const feedback = node('input', undefined, {required: '', maxlength: '2000', placeholder: 'Giải thích quyết định cho con…', 'aria-label': 'Phản hồi gửi con'});
         const submit = node('button', 'Gửi quyết định', {type: 'submit'});
         row.append(action, feedback, submit);
-        form.append(description, meta, extra, row);
+        form.append(description, extra, row);
         form.onsubmit = event => {
             event.preventDefault();
             run(async () => {
@@ -292,10 +380,10 @@ async function loadPolicy() {
         const id = device.value, result = await api.call(devicePath() + '/policy');
         if (id === device.value) editor.load(result);
     }
-    updateGuide();
 }
 
 async function loadChild() {
+    closeBindingView({restoreWorkspace: Boolean(api.csrf)});
     generation++; deviceGeneration++;
     document.querySelector('#transparency').replaceChildren();
     document.querySelector('#request-controls').replaceChildren();
@@ -310,7 +398,6 @@ async function loadChild() {
         button.disabled = !child.value;
     });
     updateConnectionBadge();
-    updateGuide();
     await deletions();
     document.querySelector('#pairing').textContent = '';
     if (!child.value) return;
@@ -331,7 +418,8 @@ loginForm.onsubmit = event => {
         message('Đang đăng nhập…', 'info');
         await api.login('auth/login', Object.fromEntries(new FormData(form)));
         form.elements.password.value = '';
-        document.querySelector('#workspace').hidden = false;
+        if (authScreen) authScreen.hidden = true;
+        workspace.hidden = false;
         if (headerActions) headerActions.hidden = false;
         form.hidden = true;
         await children();
@@ -342,9 +430,12 @@ if (loginSubmit) loginSubmit.disabled = false;
 if (scriptWarning) scriptWarning.hidden = true;
 
 document.querySelector('#logout').onclick = () => run(async () => {
+    setSidebarOpen(false);
+    closeBindingView({restoreWorkspace: false});
     await api.logout(); generation++; deviceGeneration++; editor.current = null;
-    document.querySelector('#workspace').hidden = true;
+    workspace.hidden = true;
     if (headerActions) headerActions.hidden = true;
+    if (authScreen) authScreen.hidden = false;
     document.querySelector('#login').hidden = false;
     for (const id of ['transparency', 'request-controls', 'commands', 'schedule', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions']) {
         document.querySelector('#' + id)?.replaceChildren();
@@ -386,7 +477,7 @@ document.querySelectorAll('[data-command]').forEach(button => {
         message('Đang gửi lệnh tới máy chủ…', 'info');
         try {
             await api.call(devicePath() + '/commands', {action: button.dataset.command});
-            message('Lệnh đã được xếp hàng chờ máy con (pending). Theo dõi trạng thái xác nhận "Đã áp dụng" trong bảng bên dưới.', 'warning');
+            message('Lệnh đã được xếp hàng chờ máy con. Theo dõi trạng thái xác nhận "Đã áp dụng" trong bảng bên dưới.', 'warning');
             await commands();
         } finally { button.disabled = false; }
     });
@@ -400,7 +491,7 @@ document.querySelector('#exception').onsubmit = event => {
             action: 'schedule_exception',
             expires_at: new Date(event.target.elements.expires.value).toISOString(),
         });
-        message('Đã xếp hàng ngoại lệ lịch có thời hạn (pending). Chờ máy con xác nhận áp dụng.', 'warning');
+        message('Đã xếp hàng ngoại lệ lịch có thời hạn. Chờ máy con xác nhận áp dụng.', 'warning');
         await Promise.all([commands(), refresh()]);
     });
 };
@@ -432,20 +523,32 @@ document.querySelector('#new-child').onsubmit = event => {
     });
 };
 
+emptyStartBinding?.addEventListener('click', () => run(() => openBindingView({mode: 'new'})));
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+        if (sidebarEl?.classList.contains('is-open')) setSidebarOpen(false);
+        else if (bindingView.active) closeBindingView();
+    }
+});
+
 document.querySelector('#pair').onclick = () => run(async () => {
-    if (!child.value) throw Error('Hãy chọn hồ sơ trẻ trước.');
-    const result = await api.call(`children/${child.value}/pairing`, {});
-    document.querySelector('#pairing').textContent = `Mã ghép đôi: ${result.code} — có hiệu lực 10 phút. Đối chiếu vân tay SHA-256 chứng chỉ máy chủ trước khi nhập mã trên máy con.`;
-    message('Đã tạo mã ghép đôi 8 ký tự (hết hạn sau 10 phút).', 'success');
+    await openBindingView({mode: 'new'});
 });
 
 document.querySelector('#repair-device').onclick = () => run(async () => {
     if (!device.value) throw Error('Hãy chọn thiết bị trước.');
     if (!window.confirm('Thu hồi thông tin xác thực hiện tại của thiết bị này và tạo mã ghép đôi mới (10 phút)?')) return;
+    const targetId = device.value;
+    const baselineSeen = latestSelectedDevice?.last_seen ?? null;
     const result = await api.call(devicePath() + '/pairing', {});
-    document.querySelector('#pairing').textContent = `Mã ghép đôi lại: ${result.code} — có hiệu lực 10 phút. Token thiết bị và mã PIN cũ đã bị thu hồi.`;
-    message('Đã thu hồi phiên cũ và tạo mã ghép đôi lại.', 'warning');
     await refresh();
+    await openBindingView({
+        mode: 'repair',
+        repairDeviceId: targetId,
+        repairBaselineSeen: baselineSeen,
+        existingPairing: result,
+    });
 });
 
 document.querySelector('#revoke-device').onclick = () => run(async () => {
@@ -486,6 +589,6 @@ document.querySelector('#delete-child').onclick = () => run(async () => {
             document.querySelector('#' + id)?.replaceChildren();
         }
         await children();
-        message('Đã xóa dữ liệu trên máy chủ và thu hồi quyền truy cập. Kiểm tra trạng thái chờ xóa (pending wipe) cho từng thiết bị.', 'warning');
+        message('Đã xóa dữ liệu trên máy chủ và thu hồi quyền truy cập. Kiểm tra trạng thái chờ xóa cho từng thiết bị bên dưới.', 'warning');
     } finally { button.disabled = !child.value; }
 });

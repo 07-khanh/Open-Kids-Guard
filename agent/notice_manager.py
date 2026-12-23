@@ -96,6 +96,8 @@ class BlockNoticeManager:
         self._headline_var = None
         self._detail_var = None
         self._history_var = None
+        self._accent_bar = None
+        self._history_box = None
 
     def _window_open(self) -> bool:
         if self.window is None:
@@ -150,30 +152,97 @@ class BlockNoticeManager:
             headline = f'{headline} (×{self.active_count})'
         self._headline_var.set(headline)
         self._detail_var.set(detail)
-        self._history_var.set(self._format_history_text())
+        history_text = self._format_history_text()
+        self._history_var.set(history_text)
+        if self._accent_bar is not None:
+            from agent.ui_theme import COLORS
+            accent = COLORS['amber'] if is_block_notice(self.active_body) else COLORS['primary']
+            try:
+                self._accent_bar.configure(bg=accent)
+            except Exception:
+                pass
+        if self._history_box is not None:
+            try:
+                if history_text:
+                    self._history_box.pack(fill='x', pady=(10, 0))
+                else:
+                    self._history_box.pack_forget()
+            except Exception:
+                pass
 
     def _create_window(self) -> None:
         popup = self.tk.Toplevel(self.root)
-        popup.title('OpenGuard Kids — Giải thích')
-        if hasattr(popup, 'configure'):
-            popup.configure(bg='#f4f9fc')
+        popup.title('OpenGuard Kids — Thông báo')
         popup.attributes('-topmost', True)
         popup.protocol('WM_DELETE_WINDOW', self.dismiss)
         self._headline_var = self.tk.StringVar(value='')
         self._detail_var = self.tk.StringVar(value='')
         self._history_var = self.tk.StringVar(value='')
-        self.tk.Label(popup, textvariable=self._headline_var, wraplength=480,
-                      font=('Segoe UI', 12, 'bold'), fg='#0f4c75', bg='#f4f9fc',
-                      padx=20, pady=12).pack(anchor='w')
-        self.tk.Label(popup, textvariable=self._detail_var, wraplength=480,
-                      font=('Segoe UI', 10), fg='#132a3e', bg='#f4f9fc',
-                      justify='left', padx=20, pady=4).pack(anchor='w')
-        self.tk.Label(popup, textvariable=self._history_var, wraplength=480,
-                      font=('Segoe UI', 9), fg='#4b6478', bg='#f4f9fc',
-                      justify='left', padx=20, pady=8).pack(anchor='w')
-        self.tk.Button(popup, text='Đã hiểu', command=self.dismiss,
-                       font=('Segoe UI', 10, 'bold'), bg='#0d7490', fg='#ffffff',
-                       padx=18, pady=6).pack(pady=12)
+        self._accent_bar = None
+        self._history_box = None
+
+        # Graceful fallback for lightweight unit-test Tk fakes lacking Frame.
+        if not hasattr(self.tk, 'Frame'):
+            if hasattr(popup, 'configure'):
+                popup.configure(bg='#F5F7FA')
+            self.tk.Label(popup, textvariable=self._headline_var, wraplength=480,
+                          font=('Segoe UI', 12, 'bold'), fg='#1E2433', bg='#F5F7FA',
+                          padx=20, pady=12).pack(anchor='w')
+            self.tk.Label(popup, textvariable=self._detail_var, wraplength=480,
+                          font=('Segoe UI', 10), fg='#64748B', bg='#F5F7FA',
+                          justify='left', padx=20, pady=4).pack(anchor='w')
+            self.tk.Label(popup, textvariable=self._history_var, wraplength=480,
+                          font=('Segoe UI', 9), fg='#64748B', bg='#F5F7FA',
+                          justify='left', padx=20, pady=8).pack(anchor='w')
+            self.tk.Button(popup, text='Đã hiểu', command=self.dismiss,
+                           font=('Segoe UI', 10, 'bold'), bg='#3B66F5', fg='#FFFFFF',
+                           padx=18, pady=6).pack(pady=12)
+            self.window = popup
+            return
+
+        from agent.ui_theme import COLORS, FONTS, apply_brand_icon, draw_brand_shield, make_button, make_card
+        popup.configure(bg=COLORS['canvas'])
+        if hasattr(popup, 'resizable'):
+            popup.resizable(False, False)
+        apply_brand_icon(self.tk, popup)
+
+        # Colored top accent strip (amber for block notice, royal blue for system notice)
+        self._accent_bar = self.tk.Frame(popup, bg=COLORS['primary'], height=4)
+        self._accent_bar.pack(fill='x')
+
+        card = make_card(self.tk, popup, padx=20, pady=18)
+        card.pack(fill='both', expand=True, padx=16, pady=16)
+
+        head_row = self.tk.Frame(card, bg=COLORS['surface'])
+        head_row.pack(fill='x', pady=(0, 8))
+        draw_brand_shield(self.tk, head_row, size=26, bg=COLORS['surface']).pack(side='left', padx=(0, 10))
+        self.tk.Label(
+            head_row, textvariable=self._headline_var, wraplength=430,
+            font=FONTS['section'], fg=COLORS['text_primary'], bg=COLORS['surface'],
+            justify='left',
+        ).pack(side='left', fill='x', expand=True)
+
+        self.tk.Label(
+            card, textvariable=self._detail_var, wraplength=460,
+            font=FONTS['body'], fg=COLORS['text_secondary'], bg=COLORS['surface'],
+            justify='left',
+        ).pack(anchor='w', pady=(2, 4))
+
+        self._history_box = self.tk.Frame(
+            card, bg=COLORS['subtle'], padx=12, pady=10,
+            highlightthickness=1, highlightbackground=COLORS['border_subtle'],
+        )
+        self.tk.Label(
+            self._history_box, textvariable=self._history_var, wraplength=436,
+            font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['subtle'],
+            justify='left',
+        ).pack(anchor='w')
+
+        btn_row = self.tk.Frame(card, bg=COLORS['surface'])
+        btn_row.pack(fill='x', pady=(14, 0))
+        make_button(self.tk, btn_row, 'Đã hiểu', self.dismiss, variant='primary', padx=20, pady=8).pack(side='right')
+        if hasattr(popup, 'bind'):
+            popup.bind('<Escape>', lambda _e: self.dismiss())
         self.window = popup
 
     def dismiss(self) -> None:

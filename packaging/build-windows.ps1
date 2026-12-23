@@ -10,4 +10,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Dependency validation failed' }
 & $Python -m PyInstaller --noconfirm --clean packaging/windows-agent.spec
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed' }
 Get-ChildItem dist/OGK-Agent -Recurse -File | Get-FileHash -Algorithm SHA256 | Export-Csv -NoTypeInformation dist/windows-bundle-sha256.csv
-Write-Host 'Bundle built. Perform the Windows acceptance runbook before release.'
+if (Test-Path dist/OGK-Agent-Windows.zip) { Remove-Item dist/OGK-Agent-Windows.zip -Force }
+Compress-Archive -Path dist/OGK-Agent -DestinationPath dist/OGK-Agent-Windows.zip -CompressionLevel Optimal
+$zipHash = (Get-FileHash -Path dist/OGK-Agent-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -Path dist/OGK-Agent-Windows.zip.sha256 -Value "$zipHash  OGK-Agent-Windows.zip" -Encoding Ascii
+Write-Host "Bundle built (OGK-Agent-Windows.zip SHA-256: $zipHash). Perform the Windows acceptance runbook before release."

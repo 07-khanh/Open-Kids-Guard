@@ -28,7 +28,7 @@ def api_surface():
              "methods": sorted(route.methods) if getattr(route, "methods", None) else None,
              "include_in_schema": getattr(route, "include_in_schema", None),
              "status_code": getattr(route, "status_code", None)}
-            for route in flatten(app.routes) if route.path != '/api/v1'
+            for route in flatten(app.routes) if route.path not in {'/api/v1', '/kids'}
         ],
         "middleware": [
             {"class": middleware.cls.__name__, "dispatch": getattr(middleware.kwargs.get("dispatch"), "__name__", None)}
@@ -36,7 +36,7 @@ def api_surface():
         ],
         "mounts": [
             {"path": route.path, "name": route.name, "html": route.app.html}
-            for route in app.routes if isinstance(route, Mount) and route.path != '/api/v1'
+            for route in app.routes if isinstance(route, Mount) and route.path not in {'/api/v1', '/kids'}
         ],
     }
 
@@ -53,10 +53,12 @@ def portal_responses():
 
 
 def test_route_order_methods_mounts_and_middleware_are_unchanged():
-    # The new API is an intentional independent mount; keep the legacy baseline
-    # byte-for-byte and assert the one approved addition explicitly.
-    mount = next(route for route in app.routes if getattr(route, 'path', None) == '/api/v1')
-    assert mount.name == 'server-core-v1'
+    # The new API and LAN child setup page are intentional independent mounts; keep
+    # the legacy baseline byte-for-byte and assert approved additions explicitly.
+    v1_mount = next(route for route in app.routes if getattr(route, 'path', None) == '/api/v1')
+    assert v1_mount.name == 'server-core-v1'
+    kids_mount = next(route for route in app.routes if getattr(route, 'path', None) == '/kids')
+    assert kids_mount.name == 'lan-kids-setup'
     assert api_surface() == json.loads((FIXTURES / "api_surface.json").read_text(encoding="utf-8"))
 
 

@@ -3,56 +3,51 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hôm nay em đã dùng gì — Today on my computer — OpenGuard Kids</title>
+  <title>Góc của con — OpenGuard Kids</title>
   <link rel="stylesheet" href="/assets/v1.css">
 </head>
 <body>
   <header class="app-header">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <svg viewBox="0 0 36 36" width="28" height="28"><path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#E0F2FE" stroke="#0D7490" stroke-width="2.4" stroke-linejoin="round"/><path d="M18 11L24 16V23.5H20V19H16V23.5H12V16L18 11Z" fill="#F6B91E"/></svg>
       </span>
-      <div>
-        <h1>Hôm nay em đã dùng gì · Today on my computer</h1>
-        <p class="brand-sub">Công cụ đồng hành minh bạch: biểu tượng khay luôn hiển thị, đếm giờ và lọc DNS độc lập với trang này. Em và bố mẹ luôn xem cùng một bảng báo cáo và nhật ký thay đổi luật.</p>
-      </div>
+      <h1>Góc của con</h1>
     </div>
     <div class="toolbar" id="child-header-actions" hidden>
-      <button id="connect" type="button" class="btn-secondary">Kết nối tiện ích trình duyệt</button>
+      <button id="connect" type="button" class="btn-secondary">Kết nối tiện ích</button>
       <button id="refresh" type="button" class="btn-secondary">Làm mới</button>
       <button id="logout" type="button" class="btn-secondary">Đăng xuất</button>
     </div>
   </header>
 
   <p role="status" id="status" aria-live="polite"></p>
-  <p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so your Device ID and PIN are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p>
+  <p id="script-warning" class="form-feedback" data-state="error" role="alert">Đang tải tập lệnh. Nếu thông báo này giữ nguyên, hãy tải lại trang (Ctrl+Shift+R).</p>
 
   <form id="login" method="post" action="" class="auth-card">
-    <h2>Đăng nhập góc của con</h2>
-    <p class="muted">Nhập <strong>Mã thiết bị</strong> (hoặc mở liên kết bố mẹ gửi sẵn) và <strong>Mã PIN 6–12 số</strong> để xem thời gian còn lại, báo cáo và gửi yêu cầu cho bố mẹ.</p>
-    <label>Mã thiết bị (Device ID)<input name="device_id" required autocomplete="off" placeholder="Dán mã thiết bị hoặc dùng liên kết bố mẹ gửi"></label>
-    <label>Mã PIN thiết bị (Device PIN)<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off" placeholder="6–12 chữ số"></label>
+    <h2>Đăng nhập</h2>
+    <label>Mã thiết bị<input name="device_id" required autocomplete="off" placeholder="Mã thiết bị"></label>
+    <label>Mã PIN<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off" placeholder="6–12 chữ số"></label>
     <button type="submit" disabled>Đăng nhập</button>
   </form>
 
   <main id="workspace" hidden>
-    <section id="child-hero" aria-label="Tóm tắt hôm nay của con">
-      <h2>Thời gian của em hôm nay</h2>
+    <section id="child-hero" aria-label="Thời gian hôm nay">
+      <h2>Thời gian hôm nay</h2>
       <div id="child-hero-cards" class="summary-cards"></div>
     </section>
 
     <section>
-      <h2>Tiếng nói của em · Your voice matters</h2>
-      <p class="muted">Em có thể xin thêm thời gian học tập hoặc báo cho bố mẹ biết nếu một trang web/ứng dụng bị chặn nhầm. Gửi yêu cầu không tự mở khóa ngay; bố mẹ sẽ xem và phản hồi công khai ở bảng bên dưới.</p>
+      <h2>Gửi yêu cầu cho bố mẹ</h2>
       <div class="quick-requests">
         <button type="button" id="preset-time" class="btn-secondary">Xin thêm giờ</button>
-        <button type="button" id="preset-appeal" class="btn-secondary">Con nghĩ trang này bị chặn nhầm</button>
+        <button type="button" id="preset-appeal" class="btn-secondary">Báo chặn nhầm</button>
       </div>
       <form id="request" method="post" action="">
-        <label class="field-full">Lời nhắn gửi bố mẹ (Your request)<textarea name="reason" required maxlength="2000" placeholder="Ví dụ: Bố mẹ cho con thêm 15 phút để làm xong bài tập Toán nhé…"></textarea></label>
+        <label class="field-full">Lời nhắn<textarea name="reason" required maxlength="2000" placeholder="Ví dụ: Cho con thêm 15 phút làm bài tập…"></textarea></label>
         <div class="action-bar">
-          <button type="submit">Gửi yêu cầu cho bố mẹ</button>
-          <button type="button" id="reauth" class="btn-warning" hidden>Đăng nhập lại (giữ nguyên lời nhắn)</button>
+          <button type="submit">Gửi yêu cầu</button>
+          <button type="button" id="reauth" class="btn-warning" hidden>Đăng nhập lại</button>
         </div>
         <p id="request-feedback" class="form-feedback" role="alert" aria-live="assertive"></p>
       </form>
@@ -60,7 +55,7 @@
 
     <section>
       <div class="form-row">
-        <label>Xem báo cáo trong (Report range)<select id="range"><option value="7">7 ngày gần nhất</option><option value="28">28 ngày gần nhất</option><option value="90">90 ngày gần nhất</option></select></label>
+        <label>Khoảng thời gian<select id="range"><option value="7">7 ngày gần nhất</option><option value="28">28 ngày gần nhất</option><option value="90">90 ngày gần nhất</option></select></label>
       </div>
       <div id="reports"></div>
     </section>

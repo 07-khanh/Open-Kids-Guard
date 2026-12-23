@@ -14,15 +14,15 @@ export function deviceConnectionState(row, nowSeconds = Date.now() / 1000) {
 export function formatDeviceLabel(row, nowSeconds = Date.now() / 1000) {
     const conn = deviceConnectionState(row, nowSeconds);
     const shortId = String(row.id || '').slice(0, 8);
-    const contact = row.last_seen ? `last contact ${new Date(row.last_seen * 1000).toLocaleString()}` : 'no heartbeat yet';
+    const contact = row.last_seen ? `liên hệ lần cuối ${new Date(row.last_seen * 1000).toLocaleString()}` : 'chưa có tín hiệu';
     return `[${conn.label}] Máy ${shortId}… · ${contact}`;
 }
 
 export function formatSelectedStatus(row) {
-    if (!row) return 'No enrolled devices.';
+    if (!row) return 'Chưa có thiết bị nào được ghép đôi.';
     return row.last_seen
-        ? `Selected device last contact: ${new Date(row.last_seen * 1000).toLocaleString()}`
-        : 'Selected device has not sent a heartbeat yet.';
+        ? `Thiết bị đang chọn liên hệ lần cuối: ${new Date(row.last_seen * 1000).toLocaleString()}`
+        : 'Thiết bị đang chọn chưa gửi tín hiệu kết nối.';
 }
 
 export function syncDeviceOptions(select, rows, statusElement = null) {

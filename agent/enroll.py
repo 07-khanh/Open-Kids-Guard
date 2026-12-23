@@ -80,14 +80,21 @@ def _write_protected_json(path: Path, payload: dict) -> None:
         Path(temp_name).unlink(missing_ok=True)
 
 
+def normalize_pairing_code(code: str) -> str:
+    """Normalize grouped/spaced pairing codes (e.g. 'ab3k 9m2q' -> 'AB3K9M2Q')."""
+    cleaned = ''.join(ch for ch in str(code or '').strip().upper() if ch not in {' ', '-', '\t', '\r', '\n'})
+    if not cleaned:
+        raise ValueError('Nonempty pairing code is required')
+    return cleaned
+
+
 def _validate_inputs(*, server_url: str, ca_file: Path, trust_bundle: Path, dns_upstream: str,
                      interface_indexes: list[int], python_executable: Path | None,
-                     code: str) -> tuple[dict, dict]:
+                     code: str) -> tuple[dict, dict, str]:
     parsed = urlsplit(server_url)
     if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('explicit HTTPS server URL required')
-    if not code or not code.strip():
-        raise ValueError('Nonempty pairing code is required')
+    normalized_code = normalize_pairing_code(code)
     ipaddress.ip_address(dns_upstream)
     if not interface_indexes or any(not isinstance(idx, int) or idx <= 0 for idx in interface_indexes):
         raise ValueError('At least one positive interface index is required')
@@ -98,7 +105,7 @@ def _validate_inputs(*, server_url: str, ca_file: Path, trust_bundle: Path, dns_
     keys = validate_trust(bundle)
     if python_executable is not None and not python_executable.is_file():
         raise FileNotFoundError(f'Python interpreter not found: {python_executable}')
-    return bundle, keys
+    return bundle, keys, normalized_code
 
 
 async def enroll(*, server_url: str, ca_file: Path, trust_bundle: Path, code: str,
@@ -114,7 +121,7 @@ async def enroll(*, server_url: str, ca_file: Path, trust_bundle: Path, code: st
     bootstrap_path = (bootstrap_file or (data_resolved / 'bootstrap.json')).resolve()
 
     _ensure_fresh_target(data_resolved, config_path, bootstrap_path)
-    bundle, keys = _validate_inputs(
+    bundle, keys, normalized_code = _validate_inputs(
         server_url=server_url,
         ca_file=ca_resolved,
         trust_bundle=trust_bundle,
@@ -135,7 +142,7 @@ async def enroll(*, server_url: str, ca_file: Path, trust_bundle: Path, code: st
         tokens = await transport.request(
             'POST',
             'enroll',
-            json={'code': code.strip(), 'fingerprint': fingerprint or get_device_hwid()},
+            json={'code': normalized_code, 'fingerprint': fingerprint or get_device_hwid()},
         )
         device_id = str(UUID(tokens['device_id']))
         child_id = str(UUID(tokens['child_id']))

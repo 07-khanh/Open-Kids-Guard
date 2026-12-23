@@ -6,162 +6,283 @@
   <title>OpenGuard Kids — Bảng điều khiển phụ huynh</title>
   <link rel="stylesheet" href="/assets/v1.css">
 </head>
-<body>
-  <header class="app-header">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
-      </span>
-      <div>
-        <h1>OpenGuard Kids · Family computer rules</h1>
-        <p class="brand-sub">Công cụ đồng hành minh bạch trên máy chủ gia đình. Mọi báo cáo và lịch sử thay đổi quy tắc đều hiển thị công khai với trẻ.</p>
-      </div>
-    </div>
-    <div class="toolbar" id="header-actions" hidden>
-      <a class="nav-link" id="pin-settings-link" href="v1-auth.html">Cài đặt mã PIN · Device PIN settings</a>
-      <button id="logout" type="button" class="btn-secondary">Đăng xuất</button>
-    </div>
-  </header>
-
+<body class="parent-shell-body">
   <p id="status" role="status" aria-live="polite"></p>
-  <p id="script-warning" class="form-feedback" data-state="error" role="alert">Dashboard script is loading. If this message stays visible, JavaScript failed to initialize — sign-in stays disabled so credentials are never sent in the URL. Hard-refresh (Ctrl+Shift+R) and check server status.</p>
 
-  <form id="login" method="post" action="" class="auth-card">
-    <h2>Đăng nhập phụ huynh</h2>
-    <p class="muted">Đăng nhập bằng tài khoản phụ huynh cục bộ để quản lý thời gian, lịch học và xem báo cáo minh bạch.</p>
-    <label>Tên đăng nhập (Username)<input name="username" required autocomplete="username" placeholder="parent"></label>
-    <label>Mật khẩu (Password)<input type="password" name="password" required autocomplete="current-password"></label>
-    <button type="submit" disabled>Đăng nhập</button>
-  </form>
+  <!-- Màn hình đăng nhập phụ huynh -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-brand">
+      <svg viewBox="0 0 36 36" width="38" height="38" aria-hidden="true">
+        <path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M18 11L24 16V23.5H20V19H16V23.5H12V16L18 11Z" fill="#F6B91E"/>
+      </svg>
+      <div class="auth-brand-title">OpenGuard Kids</div>
+    </div>
 
-  <main id="workspace" hidden>
-    <section id="onboarding-guide" aria-label="Guided setup"></section>
+    <p id="script-warning" class="form-feedback" data-state="error" role="alert" style="max-width:420px;width:100%;">Đang tải tập lệnh. Nếu thông báo này giữ nguyên, hãy tải lại trang (Ctrl+Shift+R).</p>
 
-    <div class="context-bar">
-      <label>Hồ sơ trẻ (Child)<select id="child"></select></label>
-      <label>Thiết bị (Device)<select id="device"></select></label>
-      <button id="refresh" type="button" class="btn-secondary">Làm mới trạng thái</button>
-      <div class="context-meta">
-        <span id="device-conn-badge" class="badge badge-neutral">Chưa chọn thiết bị</span>
-        <span id="device-status" class="muted" role="status" aria-live="polite"></span>
-        <button id="copy-child-link" type="button" class="btn-secondary" hidden>Sao chép liên kết đăng nhập cho con</button>
+    <form id="login" method="post" action="" class="auth-card">
+      <h2>Đăng nhập phụ huynh</h2>
+      <label>Tên đăng nhập<input name="username" required autocomplete="username" placeholder="parent"></label>
+      <label>Mật khẩu<input type="password" name="password" required autocomplete="current-password"></label>
+      <button type="submit" disabled>Đăng nhập</button>
+    </form>
+  </div>
+
+  <!-- Màn hình ghép đôi 2 bước chuyên biệt -->
+  <section id="binding-view" class="binding-view" hidden aria-label="Ghép đôi thiết bị hai bước"></section>
+
+  <!-- Giao diện chính hai cột sau khi đăng nhập -->
+  <div id="workspace" class="app-shell" hidden>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Điều hướng chính">
+      <div class="sidebar-brand">
+        <svg viewBox="0 0 36 36" width="32" height="32" aria-hidden="true" style="flex:0 0 32px;">
+          <path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M18 11L24 16V23.5H20V19H16V23.5H12V16L18 11Z" fill="#F6B91E"/>
+        </svg>
+        <div class="sidebar-brand-title">OpenGuard Kids</div>
       </div>
-    </div>
 
-    <div class="tab-bar" role="tablist" aria-label="Điều hướng bảng điều khiển phụ huynh">
-      <button type="button" role="tab" class="tab-btn" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview">Tổng quan &amp; Lệnh nhanh</button>
-      <button type="button" role="tab" class="tab-btn" id="tab-policy" aria-selected="false" aria-controls="panel-policy" data-tab="policy">Chính sách &amp; Lịch tuần</button>
-      <button type="button" role="tab" class="tab-btn" id="tab-reports" aria-selected="false" aria-controls="panel-reports" data-tab="reports">Yêu cầu &amp; Báo cáo <span id="pending-req-badge" class="tab-count" hidden>0</span></button>
-      <button type="button" role="tab" class="tab-btn" id="tab-devices" aria-selected="false" aria-controls="panel-devices" data-tab="devices">Thiết bị &amp; Dữ liệu</button>
-    </div>
+      <nav class="sidebar-nav" role="tablist" aria-label="Điều hướng bảng điều khiển phụ huynh">
+        <button type="button" role="tab" class="sidebar-item" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="sidebar-item-label">Tổng quan</span>
+        </button>
+        <button type="button" role="tab" class="sidebar-item" id="tab-policy" aria-selected="false" aria-controls="panel-policy" data-tab="policy">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span class="sidebar-item-label">Chính sách &amp; Lịch tuần</span>
+        </button>
+        <button type="button" role="tab" class="sidebar-item" id="tab-reports" aria-selected="false" aria-controls="panel-reports" data-tab="reports">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20v-4"/></svg>
+          <span class="sidebar-item-label">Yêu cầu &amp; Báo cáo</span>
+          <span id="pending-req-badge" class="tab-count" hidden>0</span>
+        </button>
+        <button type="button" role="tab" class="sidebar-item" id="tab-devices" aria-selected="false" aria-controls="panel-devices" data-tab="devices">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
+          <span class="sidebar-item-label">Thiết bị &amp; Dữ liệu</span>
+        </button>
+      </nav>
 
-    <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" data-panel="overview">
-      <section id="quota-overview" aria-label="Hạn mức hôm nay">
-        <h2>Hạn mức sử dụng hôm nay</h2>
-        <div id="quota-cards" class="summary-cards"></div>
-      </section>
+      <div id="header-actions" class="sidebar-footer" hidden>
+        <a class="sidebar-item" id="pin-settings-link" href="v1-auth.html">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span class="sidebar-item-label">Cài đặt mã PIN</span>
+        </a>
+        <button id="logout" type="button" class="sidebar-item sidebar-logout">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <span class="sidebar-item-label">Đăng xuất</span>
+        </button>
+      </div>
+    </aside>
 
-      <section>
-        <h2>Điều khiển nhanh (Lệnh khẩn ≤5 giây)</h2>
-        <p class="muted">Lệnh được gửi qua WebSocket bảo mật và xác nhận bởi máy con. <strong>Mở khóa</strong> chỉ hủy khóa thủ công; <strong>+15 phút</strong> cộng vào quỹ chung trong ngày (hết hạn lúc 00:00).</p>
-        <div class="action-bar">
-          <button type="button" data-command="add_15m" class="btn-success">+15 phút hôm nay</button>
-          <button type="button" data-command="lock_now" class="btn-warning">Khóa máy ngay</button>
-          <button type="button" data-command="unlock" class="btn-secondary">Mở khóa thủ công</button>
-        </div>
-        <form id="exception" class="form-row">
-          <label>Ngoại lệ ngoài khung giờ cho tới (Allow outside schedule until)<input type="datetime-local" name="expires" required></label>
-          <button type="submit" class="btn-secondary">Cấp ngoại lệ lịch trên máy này</button>
-        </form>
-        <h3>Trạng thái gửi và thực thi lệnh</h3>
-        <p class="muted">Phân biệt rõ lệnh đã xếp hàng chờ máy con (<code>pending</code>), đã thực thi (<code>applied</code>), hết hạn (<code>expired</code>) hoặc thất bại (<code>failed</code>).</p>
-        <div id="commands"></div>
-      </section>
-    </div>
-
-    <div id="panel-policy" role="tabpanel" aria-labelledby="tab-policy" data-panel="policy" hidden>
-      <section>
-        <h2>Chính sách thiết bị (Device policy)</h2>
-        <p id="policy-state" class="muted"></p>
-        <p id="policy-dirty" class="form-feedback" data-state="warning" hidden></p>
-        <form id="policy">
-          <div class="form-row">
-            <label>Ngày thường — phút/ngày (Weekday minutes)<input name="weekday" type="number" min="0" max="1440" required></label>
-            <label>Cuối tuần — phút/ngày (Weekend minutes)<input name="weekend" type="number" min="0" max="1440" required></label>
-            <label>Khóa ký (Signing key ID)<input name="key_id" required></label>
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-toggle" type="button" class="sidebar-toggle" aria-label="Mở menu điều hướng" aria-expanded="false" aria-controls="app-sidebar">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="topbar-title-group">
+            <h1 id="page-title">Tổng quan</h1>
+            <span id="device-conn-badge" class="badge badge-neutral">Chưa chọn thiết bị</span>
           </div>
-          <label class="field-full">Cổng trường học miễn chặn vĩnh viễn — mỗi dòng một tên miền (School safety destinations)<textarea name="schools" required></textarea></label>
-
-          <h3>Lịch tuần (Weekly schedule — 7×48 ô 30 phút)</h3>
-          <p class="muted">Ô đã chọn = cho phép sử dụng. Kéo chuột qua các ô để chọn nhanh. Múi giờ gia đình: <strong id="timezone"></strong>. Phút cuối cùng của hạn mức là thời gian ân hạn lưu bài.</p>
-          <div class="preset-bar">
-            <button type="button" id="preset-school" class="btn-secondary">Lịch đi học (T2–T6 07:00–21:00, T7–CN 08:00–21:30)</button>
-            <button type="button" id="preset-daytime" class="btn-secondary">Ban ngày (07:00–21:00)</button>
-            <button type="button" id="all-slots" class="btn-secondary">Mở tất cả</button>
-            <button type="button" id="no-slots" class="btn-secondary">Khóa tất cả</button>
-          </div>
-          <div id="schedule" class="schedule"></div>
-
-          <h3>Quy tắc ứng dụng (Applications)</h3>
-          <p class="muted">Khớp theo tên tiến trình HOẶC mã băm SHA-256 (64 ký tự) kể cả khi đổi tên tệp. Nhóm ứng dụng dùng chung ngân sách theo nhóm bên dưới.</p>
-          <div id="app-rules"></div>
-
-          <h3>Ngân sách nhóm ứng dụng (Application group budgets)</h3>
-          <p class="muted">Ngân sách dùng chung cho nhiều ứng dụng trong cùng nhóm (ví dụ: học tập <code>study</code> không giới hạn, trò chơi <code>games</code> 45 phút). Nhóm không giới hạn vẫn tuân thủ tổng hạn mức ngày.</p>
-          <div id="app-group-rules"></div>
-
-          <h3>Quy tắc tên miền (Domains)</h3>
-          <p class="muted">Áp dụng cho cả tên miền con. Tên miền chưa phân loại được phép mặc định; danh mục không phù hợp lứa tuổi dùng tên miền mô phỏng <code>.example</code>.</p>
-          <div id="domain-rules"></div>
-
-          <h3>Hạn mức theo 6 nhóm nội dung (Category allowances)</h3>
-          <div id="category-rules"></div>
-
-          <div class="action-bar">
-            <button type="submit">Phát hành phiên bản chính sách đã ký (Publish signed next version)</button>
-          </div>
-        </form>
-      </section>
-    </div>
-
-    <div id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" data-panel="reports" hidden>
-      <section>
-        <h2>Yêu cầu từ con đang chờ duyệt (Request decisions)</h2>
-        <p class="muted">Chỉ phản hồi văn bản sẽ không thay đổi quy tắc. Duyệt tên miền hoặc ứng dụng sẽ phát hành chính sách mới có chữ ký và hiển thị trong nhật ký minh bạch.</p>
-        <div id="request-controls"></div>
-      </section>
-
-      <section>
-        <div class="form-row">
-          <label>Khoảng thời gian báo cáo (Report range)<select id="range"><option value="7">7 ngày gần nhất</option><option value="28">28 ngày gần nhất</option><option value="90">90 ngày gần nhất</option></select></label>
         </div>
-        <div id="transparency"></div>
-      </section>
-    </div>
 
-    <div id="panel-devices" role="tabpanel" aria-labelledby="tab-devices" data-panel="devices" hidden>
-      <section>
-        <h2>Quản lý hồ sơ trẻ &amp; Ghép đôi thiết bị</h2>
-        <form id="new-child" class="form-row">
-          <label>Tên hồ sơ trẻ mới (New child name)<input name="name" required maxlength="100" placeholder="Ví dụ: Bé Minh"></label>
-          <button type="submit">Thêm hồ sơ trẻ</button>
-        </form>
-        <div class="action-bar">
-          <button id="pair" type="button">Tạo mã ghép đôi (10 phút)</button>
-          <button id="repair-device" type="button" class="btn-warning">Ghép đôi lại thiết bị đang chọn</button>
-          <button id="revoke-device" type="button" class="btn-danger">Thu hồi thiết bị đang chọn</button>
+        <div class="topbar-controls">
+          <label class="topbar-select-wrap">Hồ sơ<select id="child" aria-label="Hồ sơ trẻ"></select></label>
+          <label class="topbar-select-wrap">Thiết bị<select id="device" aria-label="Thiết bị"></select></label>
+          <button id="refresh" type="button" class="btn-secondary">Làm mới</button>
+          <button id="copy-child-link" type="button" class="btn-secondary" hidden>Liên kết cổng con</button>
         </div>
-        <p id="pairing" class="pairing-box" role="status" aria-live="polite"></p>
-      </section>
+      </header>
 
-      <section class="danger-zone">
-        <h2>Vùng nguy hiểm — Xóa dữ liệu (Data deletion)</h2>
-        <p>Xóa ngay toàn bộ hồ sơ, lịch sử hoạt động, thiết bị và phiên đăng nhập của trẻ trên máy chủ. Thiết bị đang ngoại tuyến sẽ giữ trạng thái chờ xóa (<code>pending wipe</code>) cho tới khi kết nối lại và xác nhận đã xóa sạch bộ đệm cục bộ.</p>
-        <button id="delete-child" type="button" class="btn-danger">Xóa toàn bộ dữ liệu của con tôi</button>
-        <div id="deletions" role="status" aria-live="polite"></div>
-      </section>
+      <div class="topbar-meta-strip">
+        <span id="device-status" role="status" aria-live="polite"></span>
+      </div>
+
+      <main class="main-content">
+        <!-- MỤC 1: Tổng quan & Điều khiển nhanh -->
+        <div id="panel-overview" class="panel-stack" role="tabpanel" aria-labelledby="tab-overview" data-panel="overview">
+          <section id="empty-device-cta" class="empty-device-cta" hidden aria-label="Chưa có thiết bị nào được ghép đôi">
+            <div class="empty-device-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48" width="40" height="40" fill="none">
+                <rect x="6" y="8" width="36" height="24" rx="5" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.5"/>
+                <path d="M16 40h16M24 32v8" stroke="#3B66F5" stroke-width="2.5" stroke-linecap="round"/>
+                <circle cx="35" cy="14" r="6" fill="#F6B91E"/>
+                <path d="M35 11.5v5M32.5 14h5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <h2>Chưa có thiết bị nào</h2>
+            <p class="muted" id="empty-device-copy">Kết nối máy tính Windows của con trong 2 bước.</p>
+            <div class="empty-device-actions">
+              <button id="empty-start-binding" type="button">Ghép đôi thiết bị</button>
+            </div>
+          </section>
+
+          <section id="quota-overview" aria-label="Hạn mức hôm nay">
+            <h2>Hạn mức hôm nay</h2>
+            <div id="quota-cards" class="summary-cards"></div>
+          </section>
+
+          <section aria-label="Điều khiển nhanh">
+            <h2>Điều khiển nhanh</h2>
+
+            <div class="remote-ops-grid">
+              <article class="feature-op-card">
+                <div class="feature-op-icon green" aria-hidden="true">
+                  <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
+                    <defs>
+                      <linearGradient id="ogk-clock-grad" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#34D399"/>
+                        <stop offset="100%" stop-color="#16A34A"/>
+                      </linearGradient>
+                    </defs>
+                    <circle cx="30" cy="34" r="20" fill="url(#ogk-clock-grad)"/>
+                    <circle cx="30" cy="34" r="15" fill="#FFFFFF" fill-opacity="0.92"/>
+                    <path d="M30 25v9l6 4" stroke="#16A34A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                    <circle cx="48" cy="18" r="9" fill="#3B66F5"/>
+                    <path d="M48 14v8M44 18h8" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+                  </svg>
+                </div>
+                <h3>Thêm 15 phút</h3>
+                <p>Cộng thêm 15 phút vào quỹ hôm nay.</p>
+                <button type="button" data-command="add_15m" class="btn-soft-success">+15 phút</button>
+              </article>
+
+              <article class="feature-op-card">
+                <div class="feature-op-icon amber" aria-hidden="true">
+                  <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
+                    <defs>
+                      <linearGradient id="ogk-lock-grad" x1="14" y1="14" x2="50" y2="56" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#FCD34D"/>
+                        <stop offset="100%" stop-color="#F59E0B"/>
+                      </linearGradient>
+                    </defs>
+                    <path d="M22 28v-6a10 10 0 0 1 20 0v6" stroke="#3B66F5" stroke-width="4.5" stroke-linecap="round"/>
+                    <rect x="14" y="26" width="36" height="26" rx="8" fill="url(#ogk-lock-grad)"/>
+                    <circle cx="32" cy="38" r="3.5" fill="#FFFFFF"/>
+                    <path d="M32 41v4" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+                  </svg>
+                </div>
+                <h3>Khóa máy</h3>
+                <p>Khóa màn hình thiết bị ngay lập tức.</p>
+                <button type="button" data-command="lock_now" class="btn-soft-warning">Khóa ngay</button>
+              </article>
+
+              <article class="feature-op-card">
+                <div class="feature-op-icon" aria-hidden="true">
+                  <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
+                    <defs>
+                      <linearGradient id="ogk-unlock-grad" x1="14" y1="16" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#60A5FA"/>
+                        <stop offset="100%" stop-color="#3B66F5"/>
+                      </linearGradient>
+                    </defs>
+                    <path d="M22 28v-7a10 10 0 0 1 19-4" stroke="#F6B91E" stroke-width="4.5" stroke-linecap="round"/>
+                    <rect x="14" y="26" width="36" height="26" rx="8" fill="url(#ogk-unlock-grad)"/>
+                    <path d="M26 39l4 4 8-8" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </div>
+                <h3>Mở khóa</h3>
+                <p>Hủy trạng thái khóa thủ công hiện tại.</p>
+                <button type="button" data-command="unlock" class="btn-soft">Mở khóa</button>
+              </article>
+            </div>
+
+            <form id="exception" class="form-row">
+              <label>Cho phép dùng ngoài lịch đến<input type="datetime-local" name="expires" required></label>
+              <button type="submit" class="btn-secondary">Cấp ngoại lệ</button>
+            </form>
+
+            <h3>Lịch sử lệnh</h3>
+            <div id="commands"></div>
+          </section>
+        </div>
+
+        <!-- MỤC 2: Chính sách & Lịch tuần -->
+        <div id="panel-policy" class="panel-stack" role="tabpanel" aria-labelledby="tab-policy" data-panel="policy" hidden>
+          <section>
+            <h2>Chính sách thiết bị</h2>
+            <p id="policy-state" class="muted"></p>
+            <p id="policy-dirty" class="form-feedback" data-state="warning" hidden></p>
+            <form id="policy">
+              <div class="form-row">
+                <label>Ngày thường (phút)<input name="weekday" type="number" min="0" max="1440" required></label>
+                <label>Cuối tuần (phút)<input name="weekend" type="number" min="0" max="1440" required></label>
+                <label>Mã khóa ký<input name="key_id" required></label>
+              </div>
+              <label class="field-full">Cổng trường học miễn chặn (mỗi dòng một tên miền)<textarea name="schools" required></textarea></label>
+
+              <h3>Lịch tuần · <span id="timezone" class="muted"></span></h3>
+              <div class="preset-bar">
+                <button type="button" id="preset-school" class="btn-secondary">Lịch đi học</button>
+                <button type="button" id="preset-daytime" class="btn-secondary">Ban ngày</button>
+                <button type="button" id="all-slots" class="btn-secondary">Mở tất cả</button>
+                <button type="button" id="no-slots" class="btn-secondary">Khóa tất cả</button>
+              </div>
+              <div id="schedule" class="schedule"></div>
+
+              <h3>Ứng dụng</h3>
+              <div id="app-rules"></div>
+
+              <h3>Ngân sách nhóm ứng dụng</h3>
+              <div id="app-group-rules"></div>
+
+              <h3>Tên miền</h3>
+              <div id="domain-rules"></div>
+
+              <h3>Nhóm nội dung</h3>
+              <div id="category-rules"></div>
+
+              <div class="action-bar">
+                <button type="submit">Lưu &amp; Phát hành chính sách</button>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <!-- MỤC 3: Yêu cầu & Báo cáo -->
+        <div id="panel-reports" class="panel-stack" role="tabpanel" aria-labelledby="tab-reports" data-panel="reports" hidden>
+          <section>
+            <h2>Yêu cầu đang chờ duyệt</h2>
+            <div id="request-controls"></div>
+          </section>
+
+          <section>
+            <div class="form-row">
+              <label>Khoảng thời gian<select id="range"><option value="7">7 ngày gần nhất</option><option value="28">28 ngày gần nhất</option><option value="90">90 ngày gần nhất</option></select></label>
+            </div>
+            <div id="transparency"></div>
+          </section>
+        </div>
+
+        <!-- MỤC 4: Thiết bị & Dữ liệu -->
+        <div id="panel-devices" class="panel-stack" role="tabpanel" aria-labelledby="tab-devices" data-panel="devices" hidden>
+          <section>
+            <h2>Hồ sơ trẻ &amp; Thiết bị</h2>
+            <form id="new-child" class="form-row">
+              <label>Tên hồ sơ trẻ mới<input name="name" required maxlength="100" placeholder="Ví dụ: Bé Minh"></label>
+              <button type="submit">Thêm hồ sơ</button>
+            </form>
+            <div class="action-bar">
+              <button id="pair" type="button">Ghép đôi thiết bị mới</button>
+              <button id="repair-device" type="button" class="btn-warning">Ghép đôi lại thiết bị</button>
+              <button id="revoke-device" type="button" class="btn-danger">Thu hồi thiết bị</button>
+            </div>
+            <p id="pairing" class="pairing-box" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="danger-zone">
+            <h2>Xóa dữ liệu hồ sơ</h2>
+            <p class="muted">Xóa vĩnh viễn hồ sơ, lịch sử hoạt động và thu hồi toàn bộ thiết bị của trẻ.</p>
+            <button id="delete-child" type="button" class="btn-danger">Xóa toàn bộ dữ liệu của con tôi</button>
+            <div id="deletions" role="status" aria-live="polite"></div>
+          </section>
+        </div>
+      </main>
     </div>
-  </main>
+  </div>
 
   <script type="module" src="script.js"></script>
 </body>

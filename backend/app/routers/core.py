@@ -219,6 +219,13 @@ def deletion_delivery(device_id: UUID, request: Request, response: Response, db=
             'wipe_token': request.headers['authorization'].partition(' ')[2]}
 
 
+@router.get('/server/binding-info')
+def server_binding_info(request: Request, response: Response, account=Depends(auth.parent)):
+    from ..services import binding
+    response.headers['Cache-Control'] = 'no-store'
+    return binding.build_binding_info(request.url)
+
+
 @router.post('/children/{child_id}/pairing')
 def pairing(child_id: UUID, request: Request, account=Depends(auth.parent), db=Depends(auth.transaction)):
     child = auth.owned_child(db, account, child_id, write=True)

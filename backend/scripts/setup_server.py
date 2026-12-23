@@ -235,6 +235,7 @@ def ensure_household_server(
         'MMT_SIGNING_KEY_ID': secret_cfg['MMT_SIGNING_KEY_ID'],
         'MMT_TLS_CERT': str(tls_dir / 'cert.pem'),
         'MMT_TLS_KEY': str(tls_dir / 'key.pem'),
+        'MMT_PUBLIC_TRUST_DIR': str(public_dir),
     }
 
     # Provision or verify clean schema without ever resetting existing data.
@@ -318,6 +319,7 @@ def _print_summary(info: dict) -> None:
     print(f'  Gói tin cậy công khai  : {info["public_trust_dir"]}')
     print(f'  Trang phụ huynh (máy)  : https://localhost:{port}/parent/')
     print(f'  Trang phụ huynh (LAN)  : https://{lan_ip}:{port}/parent/')
+    print(f'  Tải cài đặt máy con    : https://{lan_ip}:{port}/kids/')
     print(f'  Trang của trẻ (LAN)    : https://{lan_ip}:{port}/child/')
     print('')
     print('  [XÁC THỰC CHỨNG CHỈ NGOÀI BĂNG — ĐỐI CHIẾU TRÊN MÁY CON]')

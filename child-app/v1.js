@@ -49,10 +49,10 @@ function describeNextBreak(weeklySchedule, tzName) {
             for (let offset = 1; offset <= 48; offset++) {
                 const idx = (currentSlot + offset) % 336;
                 if (weeklySchedule[idx] === '1') {
-                    return {title: 'Đang trong giờ nghỉ', detail: `Khung giờ được phép tiếp theo bắt đầu lúc ${fmtSlot(idx)}.`};
+                    return {title: 'Đang giờ nghỉ', detail: `Mở lại lúc ${fmtSlot(idx)}`};
                 }
             }
-            return {title: 'Đang trong giờ nghỉ', detail: 'Máy đang tạm khóa theo lịch tuần của bố mẹ.'};
+            return {title: 'Đang giờ nghỉ', detail: 'Theo lịch tuần'};
         }
         for (let offset = 1; offset <= 48; offset++) {
             const idx = (currentSlot + offset) % 336;
@@ -60,11 +60,11 @@ function describeNextBreak(weeklySchedule, tzName) {
                 const sameDay = Math.floor(idx / 48) === day;
                 return {
                     title: `Nghỉ lúc ${fmtSlot(idx)}${sameDay ? ' hôm nay' : ' ngày mai'}`,
-                    detail: 'Hệ thống sẽ nhắc trước 1 phút để em kịp lưu bài.',
+                    detail: 'Nhắc trước 1 phút',
                 };
             }
         }
-        return {title: 'Không có giờ nghỉ sắp tới', detail: 'Khung giờ hôm nay đang mở trong tổng hạn mức ngày.'};
+        return {title: 'Đang mở', detail: 'Trong hạn mức hôm nay'};
     } catch {
         return {title: 'Theo lịch gia đình', detail: `Múi giờ ${tzName || 'Asia/Ho_Chi_Minh'}`};
     }
@@ -96,10 +96,10 @@ function renderChildHero(report) {
     const remCard = node('article', undefined, {class: 'summary-card highlight'});
     const remBody = node('div');
     const grantNote = q.grant_seconds > 0
-        ? `Đã gồm +${Math.round(q.grant_seconds / 60)} phút bố mẹ tặng thêm hôm nay!`
-        : 'Cảnh báo tự động trước 10, 5 và 1 phút để em lưu bài.';
+        ? `Gồm +${Math.round(q.grant_seconds / 60)} phút tặng thêm`
+        : `${pct}% hạn mức hôm nay`;
     remBody.append(
-        node('h3', 'Thời gian còn lại hôm nay'),
+        node('h3', 'Còn lại hôm nay'),
         node('p', fmtMins(q.remaining_seconds), {class: 'summary-value'}),
         node('p', grantNote, {class: 'muted'})
     );
@@ -115,9 +115,9 @@ function renderChildHero(report) {
     const usedCard = node('article', undefined, {class: 'summary-card'});
     const usedBody = node('div');
     usedBody.append(
-        node('h3', 'Hôm nay em đã dùng'),
+        node('h3', 'Đã dùng hôm nay'),
         node('p', fmtMins(q.used_seconds), {class: 'summary-value'}),
-        node('p', `Trên tổng hạn mức ${fmtMins(q.effective_limit_seconds)} (${pct}%)`, {class: 'muted'})
+        node('p', `/ ${fmtMins(q.effective_limit_seconds)}`, {class: 'muted'})
     );
     usedCard.append(usedBody);
 
@@ -192,7 +192,7 @@ loginForm.onsubmit = event => {
         if (reauthButton) reauthButton.hidden = true;
         applyPendingAppeal();
         await refresh();
-        setStatus(`Xin chào ${child.name}! Dưới đây là thời gian sử dụng, yêu cầu và nhật ký quy tắc của em.`, 'success');
+        setStatus(`Xin chào ${child.name}!`, 'success');
     });
 };
 if (loginSubmit) loginSubmit.disabled = false;
@@ -238,7 +238,7 @@ document.querySelector('#logout').onclick = () => run(async () => {
     document.querySelector('#workspace').hidden = true;
     if (headerActions) headerActions.hidden = true;
     document.querySelector('#login').hidden = false;
-    setStatus('Đã đăng xuất. Biểu tượng OGK-Agent vẫn tiếp tục đếm giờ và bảo vệ như bình thường.', 'info');
+    setStatus('Đã đăng xuất.', 'info');
 });
 
 requestForm.onsubmit = event => {

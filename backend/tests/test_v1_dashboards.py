@@ -103,8 +103,8 @@ def test_reports_household_zone_and_dst_interval_split(server):
 
 def test_dashboard_routes_templates_policy_controls_csrf_and_owned_devices(server):
     client, sessions, ids = server
-    for path, marker in [('/parent/', 'Family computer rules'), ('/child/', 'Today on my computer'),
-                         ('/child/v1.html', 'Your voice matters'), ('/parent/v1-auth.html', 'Device PIN settings')]:
+    for path, marker in [('/parent/', 'OpenGuard Kids'), ('/child/', 'Góc của con'),
+                         ('/child/v1.html', 'Gửi yêu cầu cho bố mẹ'), ('/parent/v1-auth.html', 'Cài đặt mã PIN thiết bị')]:
         response = client.get(path)
         assert response.status_code == 200 and marker in response.text
         assert 'no-store' in response.headers.get('cache-control', '')
@@ -112,8 +112,8 @@ def test_dashboard_routes_templates_policy_controls_csrf_and_owned_devices(serve
         assert 'type="submit" disabled' in response.text
         assert 'id="script-warning"' in response.text
     for path in (
-        '/assets/v1-api.js', '/assets/v1-reports.js', '/assets/v1.css',
-        '/parent/policy-editor.js', '/parent/device-status.js', '/parent/script.js', '/parent/v1-auth.js',
+        '/assets/v1-api.js', '/assets/v1-reports.js', '/assets/v1.css', '/assets/qr-svg.js',
+        '/parent/policy-editor.js', '/parent/device-status.js', '/parent/binding-wizard.js', '/parent/script.js', '/parent/v1-auth.js',
         '/child/v1.js', '/child/request-submit.js', '/child/extension-connect.js',
     ):
         asset = client.get(path)

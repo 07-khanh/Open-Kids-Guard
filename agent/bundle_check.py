@@ -39,6 +39,7 @@ CORE_MODULES = (
     'agent.child_tray',
     'agent.notice_manager',
     'agent.setup_wizard',
+    'agent.ui_theme',
     'agent.enroll',
     'agent.trust',
     'agent.local_recovery',

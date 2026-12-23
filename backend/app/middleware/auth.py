@@ -20,7 +20,7 @@ async def authorize_request(request: Request, call_next):
     if path == '/api/v1' or path.startswith('/api/v1/'):
         return await call_next(request)
     if security.core_provisioned():
-        if path in {'/', '/parent', '/child'} or path.startswith(('/assets/', '/parent/', '/child/')):
+        if path in {'/', '/parent', '/child', '/kids'} or path.startswith(('/assets/', '/parent/', '/child/', '/kids/')):
             if method in {'GET', 'HEAD'}:
                 return await call_next(request)
         return JSONResponse({'detail': 'Legacy API retired; use /api/v1'}, status_code=410)
@@ -42,8 +42,8 @@ async def authorize_request(request: Request, call_next):
     if method not in {"GET", "HEAD"} and not security.same_origin(request):
         return JSONResponse({"detail": "Nguồn yêu cầu không hợp lệ."}, status_code=403)
     if (method in {"GET", "HEAD"} and (
-        path in {"/", "/favicon.ico"} or path == "/child" or
-        path.startswith(("/child/", "/assets/"))
+        path in {"/", "/favicon.ico", "/child", "/kids"} or
+        path.startswith(("/child/", "/kids/", "/assets/"))
     )) or (method, path) == ("POST", "/devices/pair"):
         return await call_next(request)
     if (method, path) in {("GET", "/children/assigned"), ("POST", "/children/login")}:

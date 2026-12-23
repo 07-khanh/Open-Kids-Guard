@@ -5,17 +5,17 @@ export const friendlyDuration = seconds => {
     const total = Math.max(0, Math.round(seconds || 0));
     const hrs = Math.floor(total / 3600);
     const mins = Math.floor((total % 3600) / 60);
-    return hrs > 0 ? `${hrs}g ${mins}p (${minutes(total)} min)` : `${minutes(total)} min`;
+    return hrs > 0 ? `${hrs}g ${mins}p (${minutes(total)} phút)` : `${minutes(total)} phút`;
 };
 const when = value => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString() : 'Chưa ghi nhận';
 
 const CATEGORY_LABELS = {
-    education: 'Giáo dục (education)',
-    entertainment: 'Giải trí phù hợp (entertainment)',
-    social: 'Mạng xã hội (social)',
-    games: 'Trò chơi (games)',
-    age_inappropriate: 'Không phù hợp lứa tuổi (age_inappropriate)',
-    unclassified: 'Chưa phân loại (unclassified)',
+    education: 'Giáo dục',
+    entertainment: 'Giải trí phù hợp',
+    social: 'Mạng xã hội',
+    games: 'Trò chơi',
+    age_inappropriate: 'Không phù hợp lứa tuổi',
+    unclassified: 'Chưa phân loại',
 };
 
 const REQUEST_STATUS = {
@@ -150,28 +150,26 @@ export async function loadTransparency(api, childId, container, days = 7) {
 
     const cards = node('div', undefined, {class: 'summary-cards'});
     cards.append(
-        summaryCard('clock', 'Hôm nay · Today', friendlyDuration(todaySeconds), latestDay ? `Ngày ${latestDay.day} (${report.timezone})` : `Múi giờ ${report.timezone}`),
-        summaryCard('shield', 'Lần bị chặn · Blocked attempts', String(report.blocked_attempts), 'Gửi yêu cầu nếu thấy trang bị chặn nhầm.'),
-        summaryCard('chat', 'Yêu cầu · Requests', `${requests.length} (${pendingCount} đang chờ)`, 'Phụ huynh và em xem chung lịch sử phản hồi.')
+        summaryCard('clock', 'Hôm nay', friendlyDuration(todaySeconds), latestDay ? `Ngày ${latestDay.day}` : report.timezone),
+        summaryCard('shield', 'Lần bị chặn', String(report.blocked_attempts), report.timezone),
+        summaryCard('chat', 'Yêu cầu', `${requests.length}`, `${pendingCount} đang chờ`)
     );
 
     container.append(
-        node('h2', 'Today and this week — Hôm nay và tuần này'),
-        cards,
-        node('p', `Múi giờ gia đình: ${report.timezone}. Tổng cộng ${report.blocked_attempts} lượt chặn trong khoảng thời gian này.`, {class: 'muted'}),
-        node('p', 'Thời gian tổng phản ánh thời gian dùng máy thực tế trên tất cả thiết bị. Thời gian từng ứng dụng và website chỉ giúp giải thích chi tiết, không cộng dồn thêm vào tổng thời gian.', {class: 'muted'})
+        node('h2', 'Hôm nay và tuần này'),
+        cards
     );
 
     const charts = node('div', undefined, {class: 'charts'});
-    for (const [key, label] of [['daily', 'Biểu đồ theo ngày (Daily minutes)'], ['weekly', 'Biểu đồ theo tuần (Weekly minutes)']]) {
+    for (const [key, label] of [['daily', 'Biểu đồ theo ngày (phút)'], ['weekly', 'Biểu đồ theo tuần (phút)']]) {
         const section = node('section');
         section.append(node('h3', label));
         const max = Math.max(1, ...report[key].map(row => row.overall_seconds));
         report[key].forEach(row => {
             const line = node('div', undefined, {class: 'bar-row'});
             const bar = node('meter', undefined, {min: '0', max: String(max), value: String(row.overall_seconds)});
-            bar.setAttribute('aria-label', `${row.day || row.week_start}: ${minutes(row.overall_seconds)} minutes`);
-            line.append(node('span', row.day || row.week_start), bar, node('span', `${minutes(row.overall_seconds)} p`));
+            bar.setAttribute('aria-label', `${row.day || row.week_start}: ${minutes(row.overall_seconds)} phút`);
+            line.append(node('span', row.day || row.week_start), bar, node('span', `${minutes(row.overall_seconds)} phút`));
             section.append(line);
         });
         charts.append(section);
@@ -187,21 +185,21 @@ export async function loadTransparency(api, childId, container, days = 7) {
     );
 
     for (const [key, label, emptyMsg] of [
-        ['top_apps', 'Top 10 ứng dụng · Top 10 applications', 'Chưa có dữ liệu sử dụng ứng dụng trong khoảng thời gian này.'],
-        ['top_domains', 'Top 10 trang web · Top 10 websites', 'Chưa có dữ liệu truy cập trang web trong khoảng thời gian này.'],
+        ['top_apps', 'Top 10 ứng dụng', 'Chưa có dữ liệu sử dụng ứng dụng trong khoảng thời gian này.'],
+        ['top_domains', 'Top 10 trang web', 'Chưa có dữ liệu truy cập trang web trong khoảng thời gian này.'],
     ]) {
         container.append(node('h3', label));
         if (report[key] && report[key].length) {
-            container.append(table(['Tên (Name)', 'Thời lượng (phút)'], report[key].map(row => [row.subject, minutes(row.duration_sec)])));
+            container.append(table(['Tên', 'Thời lượng (phút)'], report[key].map(row => [row.subject, minutes(row.duration_sec)])));
         } else {
             container.append(node('p', emptyMsg, {class: 'empty-state'}));
         }
     }
 
-    container.append(node('h3', 'Nhóm nội dung trang web · Website categories'));
+    container.append(node('h3', 'Nhóm nội dung trang web'));
     const catEntries = Object.entries(report.category_seconds || {});
     if (catEntries.length) {
-        container.append(table(['Nhóm (Category)', 'Thời lượng (phút)'], catEntries.map(([key, value]) => [CATEGORY_LABELS[key] || key, minutes(value)])));
+        container.append(table(['Nhóm', 'Thời lượng (phút)'], catEntries.map(([key, value]) => [CATEGORY_LABELS[key] || key, minutes(value)])));
     } else {
         container.append(node('p', 'Chưa có dữ liệu phân loại trang web trong khoảng thời gian này.', {class: 'empty-state'}));
     }
@@ -225,27 +223,16 @@ export async function loadTransparency(api, childId, container, days = 7) {
         container.append(node('p', 'Chưa có yêu cầu nào được gửi.', {class: 'empty-state'}));
     }
 
-    container.append(
-        node('h3', 'Nhật ký thay đổi quy tắc · Who changed the rules'),
-        node('p', 'Cả phụ huynh và trẻ đều xem cùng một nhật ký này. Mở từng mục để xem chi tiết giá trị cũ và mới.', {class: 'muted'})
-    );
+    container.append(node('h3', 'Nhật ký thay đổi quy tắc'));
     if (audit.length) {
         const recentAudit = [...audit].reverse();
         container.append(table(
-            ['Thời điểm', 'Người thực hiện', 'Địa chỉ IP', 'Thao tác', 'Nội dung thay đổi'],
+            ['Thời điểm', 'Người thực hiện', 'Thao tác', 'Nội dung thay đổi'],
             recentAudit.map(row => {
                 const actorRole = ROLE_LABELS[row.actor?.role] || row.actor?.role || 'Hệ thống';
                 const actionLabel = ACTION_LABELS[row.action] || row.action;
                 const summary = summarizeAuditChange(row);
-                const cell = node('div');
-                cell.append(node('div', summary));
-                const details = node('details');
-                details.append(
-                    node('summary', 'Xem chi tiết kỹ thuật (Cũ → Mới)'),
-                    node('pre', JSON.stringify({old: row.before, new: row.after}, null, 2))
-                );
-                cell.append(details);
-                return [when(row.ts), actorRole, row.source_ip || '—', actionLabel, cell];
+                return [when(row.ts), actorRole, actionLabel, summary];
             })
         ));
     } else {
