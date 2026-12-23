@@ -1637,3 +1637,32 @@ def test_windows_acceptance_dns_script_requires_noerror_answers_and_ascii():
     assert "safesearch_bing_aaaa" in text
     for group in ("education", "child_entertainment", "social_media", "games", "doh", "simulated_blocked_10"):
         assert f"'{group}'" in text
+
+
+def test_expired_policy_concurrent_dns_queries_emit_single_notice_without_storm():
+    """Concurrent DNS queries while policy is expired must notify exactly once, never (xN)."""
+    import time as _time
+
+    async def check():
+        slow_calls = []
+
+        class SlowTray(Tray):
+            def notice(self, decision):
+                slow_calls.append(decision)
+                _time.sleep(0.05)
+                super().notice(decision)
+
+        proxy = make_proxy(
+            tray=SlowTray(),
+            trusted_now=lambda: NOW + timedelta(days=8),
+            notice_cooldown_seconds=5.0,
+        )
+        queries = [proxy.resolve(query(f"site-{i}.example", "A")) for i in range(12)]
+        responses = await asyncio.gather(*queries)
+        assert all(r.rcode() == dns.rcode.NOERROR for r in responses)
+        assert proxy.faults == ["dns_policy_expired_filtering_suspended"]
+        assert len(slow_calls) == 1
+        assert len(proxy.tray.notices) == 1
+
+    asyncio.run(check())
+

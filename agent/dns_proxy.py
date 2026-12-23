@@ -157,6 +157,8 @@ class DNSProxy:
         self._recent_notices = {}
         self._recent_query_events = OrderedDict()
         self._notice_inflight = {}
+        self._recent_fault_notices = {}
+        self._fault_notice_inflight = {}
 
     def _log_event(self, event, **fields):
         if self.diagnostic_log is None:
@@ -172,8 +174,11 @@ class DNSProxy:
         self.cache.clear()
         self._recent_notices.clear()
         self._recent_query_events.clear()
-        self._expiry_notified = False
-        version = getattr(getattr(domain_filter, "policy", None), "policy_version", None)
+        self._recent_fault_notices.clear()
+        new_policy = getattr(domain_filter, "policy", None)
+        if new_policy is None or self.trusted_now() < new_policy.expires_at:
+            self._expiry_notified = False
+        version = getattr(new_policy, "policy_version", None)
         self._log_event("dns_filter_reloaded", policy_version=version)
 
     def expire_cache(self):
@@ -185,7 +190,28 @@ class DNSProxy:
     async def fault(self, code):
         # Codes only: never copy upstream exception strings/full queried names.
         await self.fault_sink(code)
-        await asyncio.to_thread(self.tray.notice, AppDecision("mmt-agent.exe", FAULT_TEXT[code], "Cài đặt DNS"))
+        now = self.monotonic()
+        if self.notice_cooldown_seconds > 0 and code in {
+            "dns_policy_expired_filtering_suspended",
+            "dns_upstream_unavailable",
+            "safesearch_unavailable",
+        }:
+            last = self._recent_fault_notices.get(code)
+            if last is not None and now - last < self.notice_cooldown_seconds:
+                return
+        if inflight := self._fault_notice_inflight.get(code):
+            await asyncio.shield(inflight)
+            return
+        task = asyncio.create_task(asyncio.to_thread(
+            self.tray.notice, AppDecision("mmt-agent.exe", FAULT_TEXT[code], "Cài đặt DNS")
+        ))
+        self._fault_notice_inflight[code] = task
+        try:
+            await task
+            if self.notice_cooldown_seconds > 0:
+                self._recent_fault_notices[code] = self.monotonic()
+        finally:
+            self._fault_notice_inflight.pop(code, None)
 
     async def emit(self, kind, name):
         if subject := self.filter.table.registrable(name):
@@ -312,8 +338,12 @@ class DNSProxy:
         else:
             decision = None
             if not self._expiry_notified:
-                await self.fault("dns_policy_expired_filtering_suspended")
                 self._expiry_notified = True
+                try:
+                    await self.fault("dns_policy_expired_filtering_suspended")
+                except Exception:
+                    self._expiry_notified = False
+                    raise
         target = self.filter.search.get(name) if active and not decision.exempt else None
         try:
             if target:
