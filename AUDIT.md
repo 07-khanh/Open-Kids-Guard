@@ -44,6 +44,21 @@ However, inspecting the full codebase end-to-end — including the large recent 
 
 ## 3. Automated Test Results
 
+### Post-Wave 2 Verification Snapshot (2026-12-24)
+After completing **Wave 1** (`F-P0-01`–`F-P0-04`, `F-P1-01`–`F-P1-03`, `F-P1-07`, `F-P1-08`) and **Wave 2** (`F-P1-04`–`F-P1-06`, `F-P1-09`–`F-P1-16`):
+
+| Suite | Command | Passed | Failed | Skipped | Notes |
+| --- | --- | ---: | ---: | ---: | --- |
+| Dependency lock check | `.venv/bin/python -m pip check` | 1 | 0 | 0 | `No broken requirements found.` |
+| Design system sync check | `.venv/bin/python design-system/generate.py --check` | 1 | 0 | 0 | `Design system assets are up to date (13 files checked).` |
+| Python sandboxed suite | `.venv/bin/python -m pytest -v -k "not (<7 loopback/TLS tests>)"` | 445 | 0 | 1* | *1 skipped (`test_update_windows_ps1_parses_with_powershell`, no `pwsh` on macOS). 40 deprecation warnings (`F-P3-05`). |
+| Python loopback/TLS subset (unsandboxed) | `.venv/bin/python -m pytest -v -k "<7 loopback/TLS tests>"` | 7 | 0 | 0 | All 7 real-socket TLS pin / UDP+TCP IPv4+IPv6 DNS / pin-rotation tests pass (8 warnings). |
+| **Combined macOS Python Total** | *(453 collected)* | **452** | **0** | **1** | **+23 new Wave 1+2 regression tests; 0 failures.** |
+| Node frontend + extension unit tests | `node --test frontend-tests/v1.test.cjs browser-extension/tests/v1.test.cjs browser-extension/tests/worker.test.cjs` | 33 | 0 | 0 | All 33 pass (`287 ms`). |
+| Node real-browser Chrome test (unsandboxed) | `node --test frontend-tests/browser_child_login.test.cjs` | 2 | 0 | 0 | All 2 pass (`3.23 s`), covering ES modules, `/child/` CSRF/login, parent/child views, command badges, and `0 px` horizontal overflow across `360–1440 px`. |
+| **Combined macOS Node Total** | *(35 collected)* | **35** | **0** | **0** | **+3 new Wave 1+2 regression test groups; 0 failures.** |
+
+### Original Pre-Remediation Baseline (`d927092`)
 Executed live on `HEAD` (`d927092`) on **2026-12-24**, macOS (Darwin), CPython `3.13.7` (`.venv`), `pytest 9.2.0`, Node.js (with macOS Chrome available outside sandbox):
 
 | Suite | Command | Passed | Failed | Skipped | Notes |
@@ -529,12 +544,12 @@ The following items **must** be resolved and verified before tagging a release:
 - [x] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history. *(Resolved in Wave 1)*
 - [x] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices. *(Resolved in Wave 1)*
 - [x] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race. *(Resolved in Wave 1)*
-- [ ] **`F-P1-04`**: Stop holding SQLite `BEGIN IMMEDIATE` across Argon2id, ZIP hashing, and read-only `GET` endpoints.
+- [x] **`F-P1-04`, `F-P1-05`, `F-P1-06`**: Eliminate SQLite `BEGIN IMMEDIATE` contention across Argon2id/read-only `GET`s/extension pulses, prune expired `v1_device_tokens` & bound `delivery_digests`, and sync report timezone/period state. *(Resolved in Wave 2)*
 - [x] **`F-P1-07`**: Restore green `pytest` on `HEAD` and use child-friendly request status labels in `child_tray.py`. *(Resolved in Wave 1)*
-- [ ] **`F-P1-08` (resolved in Wave 1) & `F-P1-09` (Wave 2)**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs *(done)* and `backend/serve.py` unconditional legacy password prompt *(pending Wave 2)*.
-- [ ] **`F-P1-10` & `F-P1-12` (Phase 2B); `F-P1-11` & `F-P1-16` (resolved in Phase 2A)**: Fix `DNSProxy` crashes/underscore CNAMEs and `503`/outbox starvation *(pending Phase 2B)*; `SvcShutdown`, `refresh_pending` offline degradation, Tk thread safety, and logoff/relogon session rotation *(done in Wave 1–Phase 2A)*.
-- [ ] **`F-P1-13`, `F-P1-14`, `F-P1-15`**: Fix companion `+15m` limit display, child missing-telemetry hero, extension popup timestamps/offline queue/appeal `device_id`, and parent dashboard polling/report-422/logout defects.
-- [ ] **`F-P0-05`**: Execute and record native Windows 10/11 x64 (`AMD64`), Chrome + Edge, 1-hour stopwatch, and Two-Device Demo acceptance evidence.
+- [x] **`F-P1-08` & `F-P1-09`**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs *(Wave 1)* and `backend/serve.py` unconditional legacy password prompt + `setup_server.py` DHCP SAN mismatch warnings *(Wave 2)*.
+- [x] **`F-P1-10`, `F-P1-11`, `F-P1-12`, `F-P1-16`**: Harden `DNSProxy` TCP/UDP `OSError` & underscore CNAMEs, add `SvcShutdown` & `refresh_pending` offline degradation, fix tray `503` heartbeat starvation & outbox `conflict` quarantine, and fix user-logoff session rotation / offline-reboot reconnect recovery. *(Resolved in Wave 1–2; native Windows confirmation in `F-P0-05`)*
+- [x] **`F-P1-13`, `F-P1-14`, `F-P1-15`**: Fix companion `+15m` limit display, child missing-telemetry hero, extension popup timestamps/offline queue/appeal `device_id`, and parent dashboard polling/report-422/logout defects. *(Resolved in Wave 2)*
+- [ ] **`F-P0-05`**: Execute and record native Windows 10/11 x64 (`AMD64`), Chrome + Edge, 1-hour stopwatch, and Two-Device Demo acceptance evidence. *(**OPEN — Release Blocker**)*
 
 ---
 

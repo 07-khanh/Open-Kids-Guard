@@ -762,8 +762,7 @@ async function refreshTransparency({background = false} = {}) {
 async function refresh({includeDevices = true} = {}) {
     await Promise.all(includeDevices ? [deletions(), syncDevices()] : [deletions()]);
     if (!child.value) return;
-    await refreshTransparency({background: false});
-    await commands();
+    await Promise.all([refreshTransparency({background: false}), commands()]);
 }
 
 async function loadPolicy() {
@@ -787,6 +786,7 @@ async function loadChild() {
     latestDevices = []; latestSelectedDevice = null; latestPolicyEnvelope = null;
     latestReport = null; latestFilteredReport = null; latestAudit = []; latestRequests = []; latestCommands = [];
     lastTransparencySig = ''; lastPendingRequestKey = ''; lastHeartbeatKey = '';
+    lastDevicesRenderKey = ''; lastFilteredReportError = '';
     editor.current = null; editor.setDirty(false);
     if (requestControlsEl) requestControlsEl.replaceChildren();
     if (auditHistoryEl) auditHistoryEl.replaceChildren();
