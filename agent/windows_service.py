@@ -9,6 +9,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def request_service_stop(loop, task, stop_requested):
+    """Thread-safely signal service cancellation without failing on closed loops."""
+    stop_requested.set()
+    if loop is not None and task is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(task.cancel)
+        except RuntimeError:
+            pass
+
+
 def report_service_failure(exc, tracker, *, data_dir, log_error):
     """Write protected startup diagnostics and emit a safe Event Log message."""
     try:
@@ -40,9 +50,12 @@ if os.name == 'nt':
 
         def SvcStop(self):
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-            self.stop_requested.set()
-            if self.loop and self.task:
-                self.loop.call_soon_threadsafe(self.task.cancel)
+            request_service_stop(self.loop, self.task, self.stop_requested)
+
+        def SvcShutdown(self):
+            # Register SERVICE_ACCEPT_SHUTDOWN so Windows OS reboot/shutdown flushes
+            # counters/intervals and restores DNS settings cleanly before exit.
+            self.SvcStop()
 
         def SvcDoRun(self):
             from agent.startup_diagnostics import StartupTracker

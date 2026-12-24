@@ -1706,3 +1706,213 @@ def test_sync_engine_applies_post_heartbeat_policy_under_2s_via_ws_wakeup_and_us
                 pass
 
     asyncio.run(exercise())
+
+
+def test_windows_service_defines_svc_shutdown_and_safely_stops_closed_loop():
+    """F-P1-11 regression: OGKAgentService must define SvcShutdown (registering
+    SERVICE_ACCEPT_SHUTDOWN for clean DNS restore / flush on OS reboot) and
+    request_service_stop() must tolerate closed event loops without RuntimeError."""
+    import ast
+    import threading
+    from pathlib import Path
+    from agent import windows_service
+
+    src = (Path(__file__).resolve().parents[2] / 'agent' / 'windows_service.py').read_text(encoding='utf-8')
+    tree = ast.parse(src)
+    svc_cls = next(
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.ClassDef) and n.name == 'OGKAgentService'
+    )
+    methods = {n.name for n in svc_cls.body if isinstance(n, ast.FunctionDef)}
+    assert 'SvcStop' in methods
+    assert 'SvcShutdown' in methods, 'OGKAgentService must define SvcShutdown for clean Windows reboot/shutdown'
+
+    # Helper cancels active task safely and ignores already-closed loops.
+    stopped = threading.Event()
+    loop = asyncio.new_event_loop()
+    loop.close()
+    fake_task = SimpleNamespace(cancel=lambda: None)
+    windows_service.request_service_stop(loop, fake_task, stopped)
+    assert stopped.is_set()
+
+
+def test_refresh_pending_degrades_to_offline_instead_of_crashing_service_and_connect_error_does_not_lock_out(cache):
+    """F-P1-11 regression: ConnectError before refresh transmission must clear refresh_pending,
+    and a genuinely persisted refresh_pending=True must degrade heartbeat/outbox loops to
+    offline mode with visible diagnostics instead of crashing AgentService with RuntimeError."""
+    engine, _, _, _ = setup_engine(cache)
+    cache.put('tokens', {'access_token': 'expired', 'refresh_token': 'ref-1',
+                         'device_id': engine.identity['device_id'], 'child_id': engine.identity['child_id']})
+    diag = []
+    engine._diagnostic_log = lambda ev, **kw: diag.append((ev, kw))
+    engine.retry_seconds = 0.05
+
+    req = httpx.Request('POST', 'https://testserver/api/v1/heartbeat')
+    unauth = httpx.HTTPStatusError('401', request=req, response=httpx.Response(401, request=req))
+
+    # 1. ConnectError on POST auth/refresh (never sent) clears refresh_pending so later reconnect works.
+    class ConnectFailOnRefresh:
+        async def request(self, method, path, token=None, json=None):
+            if path == 'auth/refresh':
+                raise httpx.ConnectError('LAN temporarily down')
+            if path.startswith('agent/deletion/'):
+                raise unauth
+            raise unauth
+
+    engine.transport = ConnectFailOnRefresh()
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(engine.request('GET', 'agent/status'))
+    assert cache.get('refresh_pending') is False
+
+    # 2. Genuinely ambiguous refresh_pending=True must NOT crash heartbeat_loop or outbox_loop.
+    cache.put('refresh_pending', True)
+
+    async def exercise_loops():
+        hb = asyncio.create_task(engine.heartbeat_loop())
+        try:
+            await asyncio.sleep(0.12)
+            assert not hb.done(), 'heartbeat_loop crashed on refresh_pending instead of degrading offline'
+            assert engine.online is False
+            assert any(ev == 'heartbeat_failed' for ev, _ in diag)
+        finally:
+            hb.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await hb
+
+    asyncio.run(exercise_loops())
+
+
+def test_service_cli_rotates_session_across_logoff_and_relogon_while_still_stopping_on_visibility_loss(tmp_path, monkeypatch):
+    """F-P1-16 regression: interactive user logoff / fast user switching must tear down the old
+    session cleanly, rotate IPC credentials, and wait for the next logon without killing the
+    Windows service — while VisibilityUnavailable during an active session MUST still stop."""
+    from pathlib import Path
+    from agent import service_cli
+    from agent.enforcement_worker import VisibilityUnavailable
+    from agent.service_runtime import SessionChanged
+    DevelopmentProtection = service_cli.DevelopmentProtection
+    from agent.time_enforcer import SessionObservation, TimeEnforcer, TimePolicy
+    from backend.scripts.lab_tls import generate as generate_lab_tls
+    import base64
+
+    data_dir = tmp_path / 'data'
+    data_dir.mkdir()
+    tls_dir = tmp_path / 'tls'
+    trust = generate_lab_tls(tls_dir, ['localhost', '127.0.0.1'])
+    key = Ed25519PrivateKey.generate()
+    trust['signing_keys'] = {'lab': base64.b64encode(key.public_key().public_bytes_raw()).decode()}
+    trust_path = tls_dir / 'trust.json'
+    trust_path.write_text(json.dumps(trust))
+    config = {
+        'server_url': 'https://127.0.0.1:8008/api/v1',
+        'ca_file': str(tls_dir / 'cert.pem'),
+        'tls_pins': trust['tls_pins'],
+        'signing_keys': trust['signing_keys'],
+        'identity': {'parent_id': str(uuid4()), 'child_id': str(uuid4()), 'device_id': str(uuid4())},
+        'dns_upstream': '192.168.1.1',
+        'interface_indexes': [12],
+        'provision_file': str(data_dir / 'bootstrap.json'),
+    }
+    config_path = data_dir / 'service.json'
+    config_path.write_text(json.dumps(config))
+
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+    # Pre-populate minimal cached policy + counter so provision() is skipped.
+    c = LocalCache(data_dir, DevelopmentProtection(data_dir))
+    c.put('policy', {'cached': True})
+    c.close()
+
+    sessions_seq = iter([
+        (1, 'S-1-5-21-1001'),  # Session 1 active
+        RuntimeError('no interactive session'),  # Logged off (pre-login gap)
+        (2, 'S-1-5-21-1002'),  # Session 2 logged on
+    ])
+    issued_tokens = []
+    closed_handoffs = []
+    stopped_procs = []
+    run_count = [0]
+
+    def fake_active_session():
+        val = next(sessions_seq)
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+    class FakeHandoff:
+        def __init__(self, directory, session):
+            self.path = Path(directory) / 'session.json'
+            self.session = session
+            issued_tokens.append((session.windows_session_id, session.session_id, session.token.get_secret_value()))
+        def pickup(self):
+            pass
+        def close(self):
+            closed_handoffs.append(self.session.session_id)
+
+    class FakeService:
+        def __init__(self, **kwargs):
+            self.stop_event = asyncio.Event()
+        async def run(self):
+            run_count[0] += 1
+            if run_count[0] == 1:
+                raise SessionChanged('user logged off')
+            # Second session loses tray visibility -> MUST terminate service without looping.
+            raise VisibilityUnavailable('tray icon missing 15s')
+
+    monkeypatch.setattr(service_cli, '_is_windows', lambda: True)
+    monkeypatch.setattr(service_cli, '_is_frozen', lambda: True)
+    monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: DevelopmentProtection(d))
+    monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
+    monkeypatch.setattr(service_cli, 'active_session', fake_active_session)
+    monkeypatch.setattr(service_cli, 'WindowsHandoff', FakeHandoff)
+    monkeypatch.setattr(service_cli, 'WindowsProcesses', lambda sid: (lambda: []))
+    monkeypatch.setattr(service_cli, 'WindowsDNSDriver', lambda idxs: SimpleNamespace())
+    monkeypatch.setattr(service_cli, 'SettingsTransaction', lambda driver, journal: SimpleNamespace())
+    monkeypatch.setattr(service_cli, 'AgentService', FakeService)
+    monkeypatch.setattr(service_cli, 'launch_companion', lambda sid, h, **kw: SimpleNamespace(sid=sid))
+    monkeypatch.setattr(service_cli, 'stop_companion', lambda proc: stopped_procs.append(proc.sid))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(service_cli.asyncio, 'sleep', lambda _s: real_sleep(0))
+
+    with pytest.raises(VisibilityUnavailable, match='tray icon missing'):
+        asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True))
+
+    assert run_count[0] == 2
+    assert len(issued_tokens) == 2
+    assert issued_tokens[0][0] == 1 and issued_tokens[1][0] == 2
+    assert issued_tokens[0][1] != issued_tokens[1][1]  # rotated session_id
+    assert issued_tokens[0][2] != issued_tokens[1][2]  # rotated bearer token
+    assert len(closed_handoffs) == 2
+    assert stopped_procs == [1, 2]
+
+
+def test_offline_reboot_reconciles_and_resumes_enforcement_automatically_on_reconnect(server, cache):
+    """F-P1-16 regression: after an offline reboot (new boot_id -> uncertain clock), consumed
+    quota is retained without resetting, fail-open suspends enforcement per Decision #18, and
+    reconnecting automatically reconciles TrustedClock and resumes active() without restart."""
+    client, _, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+    engine.counter.state.used_seconds = 1200
+    cache.put('counter', engine.counter.state.dump())
+    engine.clock.save()
+
+    # Simulate offline reboot (new boot_id -> uncertain clock -> Decision #18 fail-open).
+    rebooted_clock = TrustedClock(cache, elapsed=lambda: 5.0, boot_id='rebooted-boot-id')
+    assert rebooted_clock.uncertain is True
+    svc = AgentService(
+        cache=cache, clock=rebooted_clock, transport=engine.transport,
+        identity=engine.identity, keys=engine.keys, bridge=engine.bridge,
+        processes=lambda: [], dns_upstream=None, dns_port=0,
+    )
+    assert svc.active() is False  # fail-open while uncertain
+    assert svc.counter.state.used_seconds == 1200  # consumed quota preserved, no reset
+
+    # Server comes back online -> heartbeat cycle reconciles clock and resumes enforcement automatically.
+    asyncio.run(svc.engine.cycle(include_uploads=False))
+    assert svc.clock.uncertain is False
+    assert svc.active() is True
+    assert svc.counter.state.used_seconds >= 1200
+
+

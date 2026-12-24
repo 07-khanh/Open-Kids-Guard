@@ -20,6 +20,14 @@ from shared.contracts.policy import SignedPolicyEnvelope
 from shared.contracts.events import ActivityEvent, SecurityEvent
 
 
+class SessionChanged(RuntimeError):
+    """Raised when the interactive Windows user session logs off or switches users.
+
+    Distinct from VisibilityUnavailable: the Windows service should rotate IPC
+    credentials and return to pre-login standby rather than permanently exiting.
+    """
+
+
 def create_ipc_server_config(ipc_app, *, host='127.0.0.1', port=8765, log_dir=None):
     """Build a console-less loopback Uvicorn config safe when stdio is None.
 
@@ -290,7 +298,7 @@ class AgentService:
         while not self.stopping:
             now = time.monotonic()
             if not await asyncio.to_thread(self.session_check):
-                raise VisibilityUnavailable('interactive session changed; rotate credentials on restart')
+                raise SessionChanged('interactive session changed; rotate credentials for next session')
             if not self.bridge.visible():
                 missing_since = missing_since if missing_since is not None else now
                 if now - missing_since >= self.recovery_seconds:

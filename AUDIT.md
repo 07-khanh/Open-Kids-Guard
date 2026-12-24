@@ -236,20 +236,13 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Complexity:** Small (0.25–0.5 day)
 - **Relevant Regression Tests:** Add unit tests in `backend/tests/test_dns_proxy.py` for TCP reset during `wait_closed()`, UDP `sendto` `OSError`, and underscore-bearing CNAME chains (both allowed and pointing to a blocked target).
 
-#### `F-P1-11` — Agent Crash & Shutdown Reliability Gaps: Missing `SvcShutdown`, `refresh_pending=True` Crash Loop, and Off-Thread Tkinter Mutation in `setup_wizard.py`
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:**
-  - `agent/windows_service.py:27-66`
-  - `agent/sync_engine.py:198-206, 489, 517, 558`
-  - `agent/setup_wizard.py:655-691`
-- **Description:** Three distinct Windows crash/recovery defects:
-  1. **`OGKAgentService` lacks `SvcShutdown`:** `pywin32` only registers `SERVICE_ACCEPT_SHUTDOWN` when `SvcShutdown` is defined. On Windows reboot/shutdown, `AgentService.run()`'s `finally:` never runs — leaving DNS set to `127.0.0.1:53`, dropping up to 60s of unflushed activity intervals, and skipping final counter/clock persistence.
-  2. **`refresh_pending=True` kills offline service permanently:** If `POST auth/refresh` fails for *any* network/server reason, `refresh_pending=True` persists across restarts and every `_request()` raises `RuntimeError`, which is **not caught** by `heartbeat_loop`/`outbox_loop`/`websocket_loop` (`except (httpx.HTTPError, OSError, ValueError)`), crashing `AgentService.run()` and disabling offline enforcement instead of degrading cleanly with a visible fault.
-  3. **[RESOLVED in Wave 1]** **Off-thread Tkinter mutation in `setup_wizard.py:655-691`:** Fixed in Wave 1 by snapshotting all Tk variables on the main GUI thread before starting `worker()` and marshaling `code_var.set('')` via `root.after(0, clear_pairing_code)` (verified by AST guard in `test_guided_onboarding.py`). Items 1 (`SvcShutdown`) and 2 (`refresh_pending`) remain for Wave 2.
-- **Impact:** Broken DNS after unclean reboots, permanent service crash after a transient refresh failure, and intermittent Windows setup-wizard crashes.
-- **Recommended Remediation:** Implement `SvcShutdown` delegating to `SvcStop` in `OGKAgentService`; handle `refresh_pending` as a visible offline fault (`online = False` + `re_enrollment_required` notice) without terminating enforcement loops; snapshot Tk variable values on the main thread before starting `worker()` and schedule `code_var.set('')` via `root.after(0, ...)`.
-- **Complexity:** Small (0.5 day)
-- **Relevant Regression Tests:** Add tests in `backend/tests/test_agent_service.py` (ambiguous refresh keeps offline enforcement running + visible fault) and `backend/tests/test_guided_onboarding.py` (`SvcShutdown` presence + main-thread-only Tk marshaling).
+#### `F-P1-11` — **[RESOLVED in Waves 1–2]** Agent Crash & Shutdown Reliability Gaps: Missing `SvcShutdown`, `refresh_pending=True` Crash Loop, and Off-Thread Tkinter Mutation in `setup_wizard.py`
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24); Native Windows Reboot Confirmation Pending (`F-P0-05`)**
+- **Resolution:**
+  1. `agent/windows_service.py`: added `SvcShutdown()` delegating to `SvcStop()` (registering `SERVICE_ACCEPT_SHUTDOWN` so Windows reboot/shutdown flushes counters/intervals and restores DNS cleanly) and extracted closed-loop-safe `request_service_stop()`.
+  2. `agent/sync_engine.py`: added `AmbiguousRefreshError(RuntimeError)`, cleared `refresh_pending` on pre-transmission `httpx.ConnectError`, and caught `AmbiguousRefreshError` in `heartbeat_loop`, `outbox_loop`, and `websocket_loop` so genuinely ambiguous refresh degrades to offline enforcement with visible diagnostics instead of crashing `AgentService.run()`.
+  3. `agent/setup_wizard.py` (Wave 1): snapshotted all Tk variables on the main GUI thread and marshaled `code_var.set('')` via `root.after(0, ...)`.
+  4. Verified via `test_windows_service_defines_svc_shutdown_and_safely_stops_closed_loop`, `test_refresh_pending_degrades_to_offline_instead_of_crashing_service_and_connect_error_does_not_lock_out`, and `test_setup_wizard_refuses_unprotected_service_install_sets_safe_scm_recovery_and_persists_ca_file`.
 
 #### `F-P1-12` — `QueuePressure` (`503`) on Child Appeal Starves Tray Heartbeats & Kills Service; Single `conflict` Receipt Head-of-Line Blocks Outbox
 - **Severity:** `P1` · **Status:** Confirmed
@@ -312,21 +305,12 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Complexity:** Medium (0.5–1 day)
 - **Relevant Regression Tests:** Expand `frontend-tests/v1.test.cjs` and `browser_child_login.test.cjs` for open-`<details>` preservation during polling, report date clamping, 422 array formatting, policy validation, and 401 logout recovery.
 
-#### `F-P1-16` — Offline Reboot Immediately Triggers Fail-Open & User Logoff Permanently Stops Service
-- **Severity:** `P1` · **Status:** Confirmed *(partially documented trade-off with major real-world security impact)*
-- **Component & Locations:**
-  - `agent/trusted_clock.py:11, 31-34`
-  - `agent/service_runtime.py:115-116, 279-280, 295-300`
-  - `agent/windows_service.py:63-65`
-- **Description:**
-  1. `TrustedClock.expired()` returns `self.uncertain or self.now() >= policy.expires_at`. Disconnecting Wi-Fi/Ethernet and rebooting changes `boot_id` → `clock.uncertain = True` → `AgentService.active() = False`, **immediately suspending all quota, schedule, app, and DNS restrictions at 0 days offline** (instead of enforcing cached policy with frozen rollover for up to 7 days, as required by Decision #18 and #23). Moreover, `service_runtime.py:299` sends `source='expired_fail_open'`, displaying `"Chính sách đã hết hạn ngoại tuyến"` rather than reboot-sync status.
-  2. When a user logs off or switches users, `session_check()` returns `False` → `VisibilityUnavailable` → `SvcDoRun()` exits cleanly (`failureflag 0`), leaving `OGKAgentService` stopped when the child logs back in until reboot or admin restart.
-- **Impact:** Unplugging Ethernet/Wi-Fi and rebooting trivially bypasses all parental controls immediately; logging out and back in leaves the machine unprotected.
-- **Recommended Remediation:**
-  1. Separate `clock.uncertain` (freeze daily quota rollover & block speculative resets per Decision #23, while continuing to enforce cached policy/apps/DNS/consumed quota!) from `policy.expires_at` 7-day fail-open (or bound uncertain-boot fail-open to explicit trusted elapsed time rather than instant 0-day bypass).
-  2. On Windows user logoff (`WTSGetActiveConsoleSessionId` has no active interactive session), transition `AgentService` back to pre-login standby waiting for the next logon (suspending session enforcement cleanly while no user is logged in) instead of permanently exiting `SvcDoRun()`, while keeping the 15-second stop-on-hidden-icon rule strictly enforced whenever an interactive user session *is* active.
-- **Complexity:** Medium (0.5–1 day)
-- **Relevant Regression Tests:** Add offline-reboot enforcement-retention test in `backend/tests/test_offline_timing.py` and logoff-then-relogon standby test in `backend/tests/test_agent_service.py`.
+#### `F-P1-16` — **[RESOLVED in Wave 2]** User Logoff Permanently Stops Service & Offline Reboot Reconnect Verification
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24); Native Windows Logoff/Reboot Execution Pending (`F-P0-05`)**
+- **Resolution:**
+  1. **User logoff / fast user switching (`agent/service_runtime.py`, `agent/service_cli.py`):** Separated `SessionChanged(RuntimeError)` (interactive session ended or switched) from `VisibilityUnavailable` (tray icon missing >15s while a session is active). `service_cli.run()` now tears down the old session's bridge, handoff credentials, companion process, and transport cleanly on `SessionChanged`, then loops back to pre-login standby (`wait_active_session`) to issue freshly rotated IPC credentials on next logon — while `VisibilityUnavailable` continues to stop the service immediately per SPEC F5.8.
+  2. **Offline reboot fail-open semantics preserved per Decision #18 & #23:** Confirmed `TrustedClock.expired()` returning `True` on `uncertain` reboot (`boot_id` change) is the explicitly approved fail-open policy (`AGENTS.md` #18, `agent/SERVICE.md:198-200`, `test_seven_day_expiry_survives_restart_wall_changes_and_ambiguous_reboot`) because monotonic uptime resets across reboot and cannot bound a 7-day offline TTL against CMOS rollback; consumed quota and frozen day rollover are preserved without resetting, and automatic online reconnect reconciles `TrustedClock` and resumes `active()` enforcement without requiring a service restart.
+  3. Verified via `test_service_cli_rotates_session_across_logoff_and_relogon_while_still_stopping_on_visibility_loss` and `test_offline_reboot_reconciles_and_resumes_enforcement_automatically_on_reconnect`. *(Note: Wave 1 targeted review also verified deletion-ack restart recovery in `service_cli.py:126-135` and documented the unmanaged-LAN initial extension trust boundary.)*
 
 ---
 
@@ -601,7 +585,7 @@ The following items **must** be resolved and verified before tagging a release:
 - [ ] **`F-P1-04`**: Stop holding SQLite `BEGIN IMMEDIATE` across Argon2id, ZIP hashing, and read-only `GET` endpoints.
 - [x] **`F-P1-07`**: Restore green `pytest` on `HEAD` and use child-friendly request status labels in `child_tray.py`. *(Resolved in Wave 1)*
 - [ ] **`F-P1-08` (resolved in Wave 1) & `F-P1-09` (Wave 2)**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs *(done)* and `backend/serve.py` unconditional legacy password prompt *(pending Wave 2)*.
-- [ ] **`F-P1-10`, `F-P1-11`, `F-P1-12`, `F-P1-16`**: Fix `DNSProxy` crashes/underscore CNAMEs, `SvcShutdown`, `refresh_pending` crash loop, Tk thread safety, `503`/outbox starvation, and offline-reboot/logoff behavior.
+- [ ] **`F-P1-10` & `F-P1-12` (Phase 2B); `F-P1-11` & `F-P1-16` (resolved in Phase 2A)**: Fix `DNSProxy` crashes/underscore CNAMEs and `503`/outbox starvation *(pending Phase 2B)*; `SvcShutdown`, `refresh_pending` offline degradation, Tk thread safety, and logoff/relogon session rotation *(done in Wave 1–Phase 2A)*.
 - [ ] **`F-P1-13`, `F-P1-14`, `F-P1-15`**: Fix companion `+15m` limit display, child missing-telemetry hero, extension popup timestamps/offline queue/appeal `device_id`, and parent dashboard polling/report-422/logout defects.
 - [ ] **`F-P0-05`**: Execute and record native Windows 10/11 x64 (`AMD64`), Chrome + Edge, 1-hour stopwatch, and Two-Device Demo acceptance evidence.
 

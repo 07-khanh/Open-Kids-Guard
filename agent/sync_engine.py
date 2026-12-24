@@ -22,6 +22,10 @@ from shared.contracts.policy import SignedPolicyEnvelope, verify_policy, policy_
 COMMAND_TIME_SKEW_TOLERANCE = timedelta(seconds=5)
 
 
+class AmbiguousRefreshError(RuntimeError):
+    """Raised when a rotating refresh token had an ambiguous network outcome."""
+
+
 class CommandProcessor:
     def __init__(self, cache, clock, *, device_id, child_id, period_id, changed, visible):
         self.cache, self.clock = cache, clock
@@ -199,10 +203,15 @@ class SyncEngine:
             # Never retry a rotating refresh automatically after an ambiguous
             # network response: family reuse would revoke the replacement token.
             if self.cache.get('refresh_pending'):
-                raise RuntimeError('ambiguous refresh requires parent re-enrollment')
+                raise AmbiguousRefreshError('ambiguous refresh requires parent re-enrollment')
             self.cache.put('refresh_pending', True)
-            replacement = await self.transport.request('POST', 'auth/refresh',
-                json={'refresh_token': tokens['refresh_token']})
+            try:
+                replacement = await self.transport.request('POST', 'auth/refresh',
+                    json={'refresh_token': tokens['refresh_token']})
+            except httpx.ConnectError:
+                # Connection was never established; refresh token was not sent to server.
+                self.cache.put('refresh_pending', False)
+                raise
             if any(str(replacement[k]) != self.identity[k] for k in ('device_id', 'child_id')):
                 raise ValueError('refresh binding mismatch')
             self.cache.put_many({'tokens': replacement, 'refresh_pending': False})
@@ -494,7 +503,7 @@ class SyncEngine:
             failed = False
             try:
                 await self.cycle(include_uploads=False)
-            except (httpx.HTTPError, OSError, ValueError) as exc:
+            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError) as exc:
                 self.online = False
                 failed = True
                 if self._diagnostic_log is not None:
@@ -522,7 +531,7 @@ class SyncEngine:
         while not self.wiped:
             try:
                 await self.sync_outbox_and_views(force_views=False)
-            except (httpx.HTTPError, OSError, ValueError):
+            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError):
                 self.online = False
             await asyncio.sleep(60)
 
@@ -563,7 +572,7 @@ class SyncEngine:
                 if was_connected or self.online:
                     self.wakeup.set()
                 await asyncio.sleep(1)
-            except (OSError, ValueError, httpx.HTTPError, WebSocketException):
+            except (OSError, ValueError, httpx.HTTPError, WebSocketException, AmbiguousRefreshError):
                 was_connected = self.ws_connected
                 self.ws_connected = False
                 had_disconnect = True

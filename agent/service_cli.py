@@ -21,7 +21,7 @@ from agent.platform_adapters import WindowsProtectedFiles, WindowsProcesses
 from agent.secure_transport import SecureTransport
 from agent.service_platform import (active_session, boot_clock, data_directory,
     issue_session, WindowsHandoff, launch_companion, stop_companion)
-from agent.service_runtime import AgentService
+from agent.service_runtime import AgentService, SessionChanged
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from agent.trusted_clock import TrustedClock
 from shared.contracts.policy import SignedPolicyEnvelope, verify_policy
@@ -119,8 +119,6 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
         recover(cache, clock, config, keys, json.loads(recovery_path.read_text(encoding='utf-8')))
         recovery_path.unlink()
     mark('init_secure_transport')
-    transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
-    handoff = process = bridge = None
     try:
         mark('check_wipe_tombstone')
         if cache.get('wiped'):
@@ -129,77 +127,97 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
                                         SQLiteJournal(cache)).restore)
             tombstone = cache.get('wiped')
             if tombstone.get('wipe_token'):
-                await transport.request('POST', 'commands/wipe-ack', token=tombstone['wipe_token'], json=tombstone['ack'])
-                tombstone.pop('wipe_token')
-                cache.put('wiped', tombstone)
+                wipe_transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
+                try:
+                    await wipe_transport.request('POST', 'commands/wipe-ack', token=tombstone['wipe_token'], json=tombstone['ack'])
+                    tombstone.pop('wipe_token')
+                    cache.put('wiped', tombstone)
+                finally:
+                    await wipe_transport.close()
             return
         if not cache.get('policy'):
             mark('provision_bootstrap')
             # SCM provisioning runs as SYSTEM, binding DPAPI to the service
             # account rather than to the installing administrator.
             provision(cache, clock, config, keys, Path(config['provision_file']))
-        if diagnostic:
-            mark('init_diagnostic_session')
-            session = issue_session(1, 'S-1-5-21-1')
-            path = directory / 'diagnostic-session.json'
-            path.write_text(json.dumps({**session.model_dump(mode='json'), 'token': session.token.get_secret_value()}))
-            path.chmod(0o600)
-            print(f'Diagnostic companion: python -m agent.child_tray --diagnostic --handoff {path}')
-            check, processes, settings = lambda: True, lambda: [], None
-        else:
-            mark('resolve_companion_interpreter')
-            interpreter = companion_interpreter(config)
-            mark('wait_active_session')
-            while True:
-                try:
-                    session_id, sid = await asyncio.to_thread(active_session)
-                    break
-                except RuntimeError:
-                    await asyncio.sleep(1)  # pre-login: no observation/enforcement
-            mark('create_session_handoff')
-            session = issue_session(session_id, sid)
-            handoff = WindowsHandoff(directory.parent / 'OGK-Agent-IPC' / str(session_id), session)
-            mark('launch_companion')
-            process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
-                working_directory=companion_working_directory(), python_executable=interpreter)
-            mark('init_windows_adapters')
-            def check():
-                try:
-                    return active_session() == (session_id, sid)
-                except RuntimeError:
-                    return False
-            processes = WindowsProcesses(session_id)
-            settings = SettingsTransaction(WindowsDNSDriver(config['interface_indexes']), SQLiteJournal(cache))
-        mark('init_companion_bridge')
-        bridge = CompanionBridge(session)
-        if handoff:
-            bridge.on_pickup = handoff.pickup
-        mark('init_dns_upstream')
-        upstream = Upstream(config['dns_upstream'])
-        mark('init_agent_service')
-        service = AgentService(cache=cache, clock=clock, transport=transport, identity=config['identity'], keys=keys,
-            bridge=bridge, processes=processes, dns_upstream=upstream,
-            settings=settings, dns_port=0 if diagnostic else 53, session_check=check,
-            startup_tracker=tracker)
-        if not service_mode:
-            loop = asyncio.get_running_loop()
-            for signum in (signal.SIGINT, signal.SIGTERM):
-                try:
-                    loop.add_signal_handler(signum, service.stop_event.set)
-                except NotImplementedError:
-                    pass
-        mark('run_agent_service')
-        await service.run()
+
+        while True:
+            if cache.get('wiped'):
+                return
+            handoff = process = bridge = transport = None
+            try:
+                transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
+                if diagnostic:
+                    mark('init_diagnostic_session')
+                    session = issue_session(1, 'S-1-5-21-1')
+                    path = directory / 'diagnostic-session.json'
+                    path.write_text(json.dumps({**session.model_dump(mode='json'), 'token': session.token.get_secret_value()}))
+                    path.chmod(0o600)
+                    print(f'Diagnostic companion: python -m agent.child_tray --diagnostic --handoff {path}')
+                    check, processes, settings = lambda: True, lambda: [], None
+                else:
+                    mark('resolve_companion_interpreter')
+                    interpreter = companion_interpreter(config)
+                    mark('wait_active_session')
+                    while True:
+                        try:
+                            session_id, sid = await asyncio.to_thread(active_session)
+                            break
+                        except RuntimeError:
+                            await asyncio.sleep(1)  # pre-login: no observation/enforcement
+                    mark('create_session_handoff')
+                    session = issue_session(session_id, sid)
+                    handoff = WindowsHandoff(directory.parent / 'OGK-Agent-IPC' / str(session_id), session)
+                    mark('launch_companion')
+                    process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
+                        working_directory=companion_working_directory(), python_executable=interpreter)
+                    mark('init_windows_adapters')
+                    def check(expected_sid=sid, expected_session=session_id):
+                        try:
+                            return active_session() == (expected_session, expected_sid)
+                        except RuntimeError:
+                            return False
+                    processes = WindowsProcesses(session_id)
+                    settings = SettingsTransaction(WindowsDNSDriver(config['interface_indexes']), SQLiteJournal(cache))
+                mark('init_companion_bridge')
+                bridge = CompanionBridge(session)
+                if handoff:
+                    bridge.on_pickup = handoff.pickup
+                mark('init_dns_upstream')
+                upstream = Upstream(config['dns_upstream'])
+                mark('init_agent_service')
+                service = AgentService(cache=cache, clock=clock, transport=transport, identity=config['identity'], keys=keys,
+                    bridge=bridge, processes=processes, dns_upstream=upstream,
+                    settings=settings, dns_port=0 if diagnostic else 53, session_check=check,
+                    startup_tracker=tracker)
+                if not service_mode:
+                    loop = asyncio.get_running_loop()
+                    for signum in (signal.SIGINT, signal.SIGTERM):
+                        try:
+                            loop.add_signal_handler(signum, service.stop_event.set)
+                        except NotImplementedError:
+                            pass
+                mark('run_agent_service')
+                await service.run()
+                return
+            except SessionChanged:
+                if diagnostic:
+                    return
+                # Interactive user logged off or switched users: clean up old session
+                # credentials/companion in finally and return to pre-login standby.
+                continue
+            finally:
+                if bridge:
+                    bridge.stop()
+                if handoff:
+                    handoff.close()
+                if process:
+                    await asyncio.to_thread(stop_companion, process)
+                if diagnostic:
+                    (directory / 'diagnostic-session.json').unlink(missing_ok=True)
+                if transport:
+                    await transport.close()
     finally:
-        if bridge:
-            bridge.stop()
-        if handoff:
-            handoff.close()
-        if process:
-            await asyncio.to_thread(stop_companion, process)
-        if diagnostic:
-            (directory / 'diagnostic-session.json').unlink(missing_ok=True)
-        await transport.close()
         cache.close()
 
 
