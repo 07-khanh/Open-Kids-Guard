@@ -48,7 +48,7 @@ _ACTIVITY_TYPES = {
     'override_granted': 'Thêm giờ / Mở khóa',
 }
 
-_REQUEST_STATUSES = dict(_TERMS['requests']['statuses'])
+_REQUEST_STATUSES = dict(_TERMS['requests']['childStatuses'])
 _CMD_ACTIONS = dict(_TERMS['commands']['actions'])
 
 
@@ -155,7 +155,7 @@ def format_audit_entry(row, tz_name='Asia/Ho_Chi_Minh'):
 
 def format_request_entry(row, tz_name='Asia/Ho_Chi_Minh'):
     """Format one child request + parent reply row in plain Vietnamese."""
-    status = _REQUEST_STATUSES.get(row.get('status'), 'Đang chờ')
+    status = _REQUEST_STATUSES.get(row.get('status'), _REQUEST_STATUSES.get('pending', 'Đang chờ bố mẹ'))
     sent = _fmt_local_ts(row.get('created_at'), tz_name) if row.get('created_at') else ''
     header = f'[{sent}] {status}' if sent else status
     feedback = row.get('feedback') or 'Chưa có phản hồi'

@@ -283,21 +283,9 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Complexity:** Small (0.25 day)
 - **Relevant Regression Tests:** Add non-default timezone report/quota parity test in `backend/tests/test_v1_dashboards.py`.
 
-#### `F-P1-07` — Broken Automated Test on `HEAD` (`test_legacy_safety.py`) & Parent Wording Leak in Child Tray Companion
-- **Severity:** `P1` · **Status:** Confirmed (reproduced live)
-- **Component & Locations:**
-  - `backend/tests/test_legacy_safety.py:213, 226, 229`
-  - `agent/child_tray.py:44, 51, 117`
-  - `agent/design_tokens.py:174-185`
-- **Description:** Running `pytest` on `HEAD` (`d927092`) fails `test_tray_companion_formatters_hide_raw_json_and_explain_blocks_in_vietnamese` on 3 assertions:
-  1. `child_tray.py:117` outputs Unicode arrow `v1 → v2` while `test_legacy_safety.py:213` asserts `v1 -> v2`.
-  2. `child_tray.py:44` maps `blocked_domain` to `'Chặn trang web'` while `test_legacy_safety.py:226` asserts `'Bị chặn tên miền'`.
-  3. **Real child-UX defect (`child_tray.py:51`):** `_REQUEST_STATUSES = dict(_TERMS['requests']['statuses'])` uses parent administrative wording (`'Đã duyệt'`) instead of `_TERMS['requests']['childStatuses']` (`'Bố mẹ đã đồng ý'`, defined in `design-system/terminology.json`).
-- **Concrete Evidence:** Live pytest failure output: `AssertionError: assert 'v1 -> v2' in '[09:00 22/12/2026] Cập nhật quy tắc sử dụng\nNgười thực hiện: Phụ huynh\nChi tiết: Chính sách v1 → v2 ...'`.
-- **Impact:** Automated test suite is red on `HEAD`; child desktop companion shows parent-facing request status copy instead of child-friendly copy (NT3/DESIGN.md).
-- **Recommended Remediation:** Update `agent/child_tray.py:51` to use `_TERMS['requests']['childStatuses']`, and reconcile `test_legacy_safety.py:213, 226` with canonical `design-system/terminology.json` wording (consistent with `test_companion_ui.py:156`).
-- **Complexity:** Small (<1 hour)
-- **Relevant Regression Tests:** `backend/tests/test_legacy_safety.py` and `backend/tests/test_companion_ui.py`.
+#### `F-P1-07` — **[RESOLVED in Wave 1]** Broken Automated Test on `HEAD` (`test_legacy_safety.py`) & Parent Wording Leak in Child Tray Companion
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Updated `agent/child_tray.py:51,158` to bind `_REQUEST_STATUSES` to `_TERMS['requests']['childStatuses']` (`Bố mẹ đã đồng ý` / `Đang chờ bố mẹ` / `Bố mẹ chưa đồng ý`) instead of parent administrative `statuses`. Updated outdated pre-design-system string literals in `backend/tests/test_legacy_safety.py:213,226` (`v1 → v2`, `Chặn trang web`) while preserving full behavioral coverage and adding assertions for `pending` and `denied` child statuses. Verified: `48/48` tests pass across `test_legacy_safety.py`, `test_companion_ui.py`, and `test_design_system.py`.
 
 #### `F-P1-08` — `packaging/CaiDat_MayCon.bat` Fails After UAC Elevation (CWD Reset) and Double-Launches Setup Wizard
 - **Severity:** `P1` · **Status:** Confirmed
@@ -693,7 +681,7 @@ The following items **must** be resolved and verified before tagging a release:
 - [ ] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices.
 - [ ] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race.
 - [ ] **`F-P1-04`**: Stop holding SQLite `BEGIN IMMEDIATE` across Argon2id, ZIP hashing, and read-only `GET` endpoints.
-- [ ] **`F-P1-07`**: Restore green `pytest` on `HEAD` and use child-friendly request status labels in `child_tray.py`.
+- [x] **`F-P1-07`**: Restore green `pytest` on `HEAD` and use child-friendly request status labels in `child_tray.py`. *(Resolved in Wave 1)*
 - [ ] **`F-P1-08` & `F-P1-09`**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs and `backend/serve.py` unconditional legacy password prompt.
 - [ ] **`F-P1-10`, `F-P1-11`, `F-P1-12`, `F-P1-16`**: Fix `DNSProxy` crashes/underscore CNAMEs, `SvcShutdown`, `refresh_pending` crash loop, Tk thread safety, `503`/outbox starvation, and offline-reboot/logoff behavior.
 - [ ] **`F-P1-13`, `F-P1-14`, `F-P1-15`**: Fix companion `+15m` limit display, child missing-telemetry hero, extension popup timestamps/offline queue/appeal `device_id`, and parent dashboard polling/report-422/logout defects.

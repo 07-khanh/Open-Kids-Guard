@@ -210,7 +210,8 @@ def test_tray_companion_formatters_hide_raw_json_and_explain_blocks_in_vietnames
         'after': {'policy': {'policy_version': 2, 'daily_quotas': {'weekday_seconds': 5400, 'weekend_seconds': 7200}}},
     })
     assert 'Phụ huynh' in audit_text
-    assert 'v1 -> v2' in audit_text
+    # Canonical design-system arrow ('→') replaced ASCII '->' in d927092.
+    assert 'v1 → v2' in audit_text
     assert '90 phút' in audit_text and '120 phút' in audit_text
     assert '{' not in audit_text and '99999999-9999' not in audit_text
 
@@ -222,11 +223,16 @@ def test_tray_companion_formatters_hide_raw_json_and_explain_blocks_in_vietnames
     })
     assert '+15 phút' in grant_text
 
+    # Canonical child-friendly label ('Chặn trang web') replaced jargon 'tên miền' in d927092.
     act_text = format_activity_entry({'ts': '2026-12-22T02:00:00Z', 'type': 'blocked_domain', 'subject': 'example.com', 'duration_sec': 0})
-    assert 'Bị chặn tên miền' in act_text and 'example.com' in act_text
+    assert 'Chặn trang web' in act_text and 'example.com' in act_text
 
     req_text = format_request_entry({'created_at': 1766368800, 'status': 'approved', 'reason': 'Xin thêm giờ học', 'feedback': 'Đồng ý'})
     assert 'Bố mẹ đã đồng ý' in req_text and 'Phản hồi: Đồng ý' in req_text
+    pending_text = format_request_entry({'created_at': 1766368800, 'status': 'pending', 'reason': 'Xin thêm 15 phút'})
+    assert 'Đang chờ bố mẹ' in pending_text
+    denied_text = format_request_entry({'created_at': 1766368800, 'status': 'denied', 'reason': 'Xin mở game', 'feedback': 'Học xong đã nhé'})
+    assert 'Bố mẹ chưa đồng ý' in denied_text
 
     headline, detail = format_notice_copy({
         'name': 'game.exe',
