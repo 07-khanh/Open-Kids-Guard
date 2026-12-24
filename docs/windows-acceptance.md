@@ -503,6 +503,88 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
   10/11 x64 (`AMD64`) checklist items above, physical 1-hour accuracy check,
   two-device demo, and Chrome browser checks remain **pending**.
 
+### Wave 4 Stage 1 — Preliminary Windows ARM64 Verification (`546fad2`, 2026-12-24)
+
+> **Status:** **Preliminary Windows ARM64 verification only** (UTM VM,
+> `Microsoft Windows 11 Home Build 26300`, `Arch=ARM64`, x64 Python `3.13.17`
+> under Prism emulation, Node `v26.14.0`, Edge `159.0.4402.78`, `Chrome=not-found`).
+> **`F-P0-05` remains OPEN** until Stage 2 executes on native Intel/AMD `AMD64`
+> Windows 10/11 hardware/VMs.
+
+- **Architecture-independent defect caught & fixed in Stage 1 (`546fad2`):**
+  `design-system/generate.py --check` failed on Windows checkouts with Git CRLF
+  line endings and emitted backslash paths (`\`) instead of POSIX paths (`/`).
+  Fixed by normalizing `\r\n` → `\n` on text outputs during `--check` and
+  printing `.as_posix()` paths, with a CRLF regression assertion in
+  `backend/tests/test_design_system.py`.
+- **Automated results executed over authorized OpenSSH (`ogk-utm`, `192.168.64.2`):**
+  - `packaging/run-windows-acceptance.ps1 -Stage Preflight -SkipTkCheck`: **PASS**
+    (`exit 0`, `[WARN-NON-X64]` banner confirmed, all 5 PowerShell scripts
+    `install/update/build/run-windows-acceptance/run-windows-block2.ps1` passed
+    AST parsing with `0` errors).
+  - `packaging/run-windows-acceptance.ps1 -Stage Tests -SkipTkCheck` (after `546fad2`):
+    - `pip check`: **PASS** (`No broken requirements found.`)
+    - Native Windows `pytest`: **460/460 passed, 0 failed, 0 skipped**
+      (including `test_update_windows_ps1_parses_with_powershell` natively on Windows).
+    - Native Windows Node suites: **36/36 passed, 0 failed** (`3.70 s`).
+  - `packaging/run-windows-acceptance.ps1 -Stage Service,Retention`: **PASS**
+    (`exit 0`; `OGKAgentService` `LocalSystem=True; Running=True`,
+    `bootstrap.json=False`, `LocalSystem DPAPI Isolation` rejected interactive
+    account, disposable 90-day retention CLI verified).
+  - `packaging/build-windows.ps1`: **PASS** (`exit 0`, `OGK-Agent-Windows.zip`
+    SHA-256 `4a829c7675d96d6e51123174f81d06428e24aaad04608db37bf778447e5e1a97`,
+    built with `win_amd64` wheels under Prism emulation; native `AMD64` build
+    still required for Stage 2 release sign-off).
+  - `packaging/install-windows.ps1 -Mode Update -UseVersionedRelease -SkipWizard -SkipTkCheck`:
+    **PASS** (`exit 0`, `2000/2000` files updated with `0` failures, source and
+    installed `self-check --no-tk` passed, `C:\ProgramData\OGK-Agent` preserved,
+    Session 0 service + Session 1 companion restarted cleanly).
+  - `packaging/run-windows-acceptance.ps1 -Stage DNS`: Confirmed `dns_proxy_started
+    port=53 ipv6_listening=True udp_connreset_disabled=True` and verified
+    expected **7-day offline fail-open** behavior (`REFUSED=0/50`, `tongdai111.vn`
+    `NOERROR` + 1 answer) while the enrolled macOS server was offline (>7 days
+    since `2026-12-01`). Connected online DNS 3-corpus + SafeSearch + `RapidAdd15m`
+    + `AppBlock` + `ClockTamper` require the backend server running (`Stage 2` /
+    optional live Stage 1 re-run).
+  - `packaging/run-windows-block2.ps1 -Stage Acls,DnsRollback,Visibility`:
+    - `Acls`: `child-test` `InAdministrators=False` **PASS** (Session 0 child
+      probe `exit=-1073741502` warning expected over non-interactive SSH; verify
+      interactively in Stage 2).
+    - `DnsRollback`: **PASS** (`adapters=8=192.168.64.1; EdgeDoH=(absent/restored);
+      ChromeDoH=(absent/restored)`, service restored).
+    - `Visibility`: Explorer restart recovery **PASS** (`OGKProcesses=2`), SCM
+      recovery did not defeat stop **PASS** (`stayed_stopped_after_10s=True`),
+      DNS restored after visibility stop **PASS** (`8=192.168.64.1`); stop
+      latency measured **`22.0 s`** under Prism emulation (2 s over the 20 s
+      harness threshold; re-measure on native `AMD64` in Stage 2).
+
+### Wave 4 Stage 2 — Reproducible Native `AMD64` Teammate Handoff Procedure (`F-P0-05`)
+
+Run on a **native Intel/AMD x64 (`AMD64`) Windows 10/11** computer (plus a
+second x64 Windows PC/VM for the Two-Device Demo) using synthetic test data only:
+
+1. **Prerequisites (Elevated PowerShell on native `AMD64` Windows 10/11):**
+   - Install x64 Python 3.13 (with Tk), Node.js LTS, Google Chrome, and Microsoft Edge.
+   - Clone/checkout the exact release-candidate commit (`git checkout main` at `>= 546fad2`).
+   - Create `.venv`: `py -3.13 -m venv .venv`, then install locked sets:
+     `.\.venv\Scripts\python.exe -m pip install -r requirements\backend.txt -r requirements\windows-agent.txt -r requirements\dev.txt`.
+2. **Build the real `AMD64` release artifact:**
+   - `powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1`
+   - Verify `exit 0`, `dist\OGK-Agent\OGK-Agent.exe self-check`, `dist\windows-bundle-sha256.csv`, and `dist\OGK-Agent-Windows.zip`.
+3. **Start the trusted-LAN HTTPS server (parent host or separate disposable DB):**
+   - Run `KhoiDong_ChaMe.bat` (or `.\.venv\Scripts\python.exe -m backend.scripts.setup_server --launch`) with a fresh disposable test DB and export `public-trust\`.
+4. **Clean Guided Install & Enrollment (Child Device #1 + #2):**
+   - Create non-Admin local account `child-test`.
+   - Test `packaging\CaiDat_MayCon.bat` (non-elevated double-click → UAC) and `/kids/` download flow; complete enrollment and publish policy `v1` in `/parent/`.
+   - Verify `install-windows.ps1 -Mode Update` (and `-UseVersionedRelease`) preserves `%ProgramData%\OGK-Agent`.
+5. **Run Automated Native `AMD64` Harnesses (with `child-test` logged in & unlocked):**
+   - `powershell -ExecutionPolicy Bypass -File packaging\run-windows-acceptance.ps1 -Stage All` (confirm **no** `[WARN-NON-X64]` banner, `0` failures, `exit 0`: Preflight, Service/DPAPI, 3-corpus DNS + SafeSearch + NT6, Retention, 460/460 `pytest`, 36/36 Node).
+   - `powershell -ExecutionPolicy Bypass -File packaging\run-windows-block2.ps1 -Stage All` (confirm `0` failures, `exit 0`: `RapidAdd15m` ≤5s, `Acls`, `AppBlock` SHA-256 rename & cache invalidation ≤60s, `Visibility` ≤20s & no SCM loop, `ClockTamper` `-3h`, `DnsRollback`).
+6. **Execute Manual Observations & Measurements:**
+   - Chrome + Edge unpacked extension (`blocked.html` disk/memory/BFCache, SafeSearch, no duplicate companion popups, pinned origin rejection).
+   - Physical 1-hour timing stopwatch (`≤ ±30 s/hr` incl. >5 min idle & lock exclusion), 3-min quota + `+15m` warning re-arm, schedule boundary lock (`≤5 s`), offline reboot recovery, and Two-Device Demo (shared quota, offline overspend reconciliation, online+offline deletion wipe, clean uninstall DNS restoration).
+7. **Record Evidence:** Paste all measured timings, OS/browser versions, `OGK-Agent-Windows.zip` SHA-256, and harness `summary.md` results into this file and close `F-P0-05` in `AUDIT.md`.
+
 ## Manual two-device demo and sign-off
 
 1. Record consent, versions and installation/trust evidence. Show both genuine

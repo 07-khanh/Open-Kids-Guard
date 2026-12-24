@@ -438,7 +438,7 @@ The following items **must** be resolved and verified before tagging a release:
 - [x] **`F-P1-08` & `F-P1-09`**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs *(Wave 1)* and `backend/serve.py` unconditional legacy password prompt + `setup_server.py` DHCP SAN mismatch warnings *(Wave 2)*.
 - [x] **`F-P1-10`, `F-P1-11`, `F-P1-12`, `F-P1-16`**: Harden `DNSProxy` TCP/UDP `OSError` & underscore CNAMEs, add `SvcShutdown` & `refresh_pending` offline degradation, fix tray `503` heartbeat starvation & outbox `conflict` quarantine, and fix user-logoff session rotation / offline-reboot reconnect recovery. *(Resolved in Wave 1–2; native Windows confirmation in `F-P0-05`)*
 - [x] **`F-P1-13`, `F-P1-14`, `F-P1-15`**: Fix companion `+15m` limit display, child missing-telemetry hero, extension popup timestamps/offline queue/appeal `device_id`, and parent dashboard polling/report-422/logout defects. *(Resolved in Wave 2)*
-- [ ] **`F-P0-05`**: Execute and record native Windows 10/11 x64 (`AMD64`), Chrome + Edge, 1-hour stopwatch, and Two-Device Demo acceptance evidence. *(**OPEN — Release Blocker**)*
+- [ ] **`F-P0-05`**: Execute and record native Windows 10/11 x64 (`AMD64`), Chrome + Edge, 1-hour stopwatch, and Two-Device Demo acceptance evidence. *(**OPEN — Release Blocker**; Wave 4 Stage 1 preliminary Windows ARM64 verification completed on `546fad2` with 460/460 Windows `pytest`, 36/36 Node, build, update, Service/DPAPI, Retention, and DnsRollback passing — see `docs/windows-acceptance.md` for Stage 1 results and Stage 2 native `AMD64` handoff procedure.)*
 
 ---
 
