@@ -511,52 +511,38 @@ Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
 > **`F-P0-05` remains OPEN** until Stage 2 executes on native Intel/AMD `AMD64`
 > Windows 10/11 hardware/VMs.
 
-- **Architecture-independent defect caught & fixed in Stage 1 (`546fad2`):**
-  `design-system/generate.py --check` failed on Windows checkouts with Git CRLF
-  line endings and emitted backslash paths (`\`) instead of POSIX paths (`/`).
-  Fixed by normalizing `\r\n` → `\n` on text outputs during `--check` and
-  printing `.as_posix()` paths, with a CRLF regression assertion in
-  `backend/tests/test_design_system.py`.
-- **Automated results executed over authorized OpenSSH (`ogk-utm`, `192.168.64.2`):**
-  - `packaging/run-windows-acceptance.ps1 -Stage Preflight -SkipTkCheck`: **PASS**
-    (`exit 0`, `[WARN-NON-X64]` banner confirmed, all 5 PowerShell scripts
-    `install/update/build/run-windows-acceptance/run-windows-block2.ps1` passed
-    AST parsing with `0` errors).
-  - `packaging/run-windows-acceptance.ps1 -Stage Tests -SkipTkCheck` (after `546fad2`):
-    - `pip check`: **PASS** (`No broken requirements found.`)
-    - Native Windows `pytest`: **460/460 passed, 0 failed, 0 skipped**
-      (including `test_update_windows_ps1_parses_with_powershell` natively on Windows).
-    - Native Windows Node suites: **36/36 passed, 0 failed** (`3.70 s`).
-  - `packaging/run-windows-acceptance.ps1 -Stage Service,Retention`: **PASS**
-    (`exit 0`; `OGKAgentService` `LocalSystem=True; Running=True`,
-    `bootstrap.json=False`, `LocalSystem DPAPI Isolation` rejected interactive
-    account, disposable 90-day retention CLI verified).
-  - `packaging/build-windows.ps1`: **PASS** (`exit 0`, `OGK-Agent-Windows.zip`
-    SHA-256 `4a829c7675d96d6e51123174f81d06428e24aaad04608db37bf778447e5e1a97`,
-    built with `win_amd64` wheels under Prism emulation; native `AMD64` build
-    still required for Stage 2 release sign-off).
-  - `packaging/install-windows.ps1 -Mode Update -UseVersionedRelease -SkipWizard -SkipTkCheck`:
-    **PASS** (`exit 0`, `2000/2000` files updated with `0` failures, source and
-    installed `self-check --no-tk` passed, `C:\ProgramData\OGK-Agent` preserved,
-    Session 0 service + Session 1 companion restarted cleanly).
-  - `packaging/run-windows-acceptance.ps1 -Stage DNS`: Confirmed `dns_proxy_started
-    port=53 ipv6_listening=True udp_connreset_disabled=True` and verified
-    expected **7-day offline fail-open** behavior (`REFUSED=0/50`, `tongdai111.vn`
-    `NOERROR` + 1 answer) while the enrolled macOS server was offline (>7 days
-    since `2026-12-01`). Connected online DNS 3-corpus + SafeSearch + `RapidAdd15m`
-    + `AppBlock` + `ClockTamper` require the backend server running (`Stage 2` /
-    optional live Stage 1 re-run).
-  - `packaging/run-windows-block2.ps1 -Stage Acls,DnsRollback,Visibility`:
-    - `Acls`: `child-test` `InAdministrators=False` **PASS** (Session 0 child
-      probe `exit=-1073741502` warning expected over non-interactive SSH; verify
-      interactively in Stage 2).
-    - `DnsRollback`: **PASS** (`adapters=8=192.168.64.1; EdgeDoH=(absent/restored);
-      ChromeDoH=(absent/restored)`, service restored).
-    - `Visibility`: Explorer restart recovery **PASS** (`OGKProcesses=2`), SCM
-      recovery did not defeat stop **PASS** (`stayed_stopped_after_10s=True`),
-      DNS restored after visibility stop **PASS** (`8=192.168.64.1`); stop
-      latency measured **`22.0 s`** under Prism emulation (2 s over the 20 s
-      harness threshold; re-measure on native `AMD64` in Stage 2).
+- **Architecture-independent defects caught & fixed in Stage 1:**
+  1. `546fad2`: `design-system/generate.py --check` failed on Windows Git CRLF
+     checkouts and emitted backslash paths (`\`). Fixed with `\r\n` → `\n`
+     normalization on text checks and `.as_posix()` output + CRLF regression test.
+  2. `5cc9af2`: `backend/app/bootstrap.py:113` raised `NameError: name 'os' is
+     not defined` on real provisioned v1 HTTPS server startup (`MMT_ENABLE_LEGACY_DISCOVERY`
+     check). Fixed by importing `os` + provisioned-startup regression test.
+  3. `88afa4d`: `packaging/run-windows-block2.ps1` now accepts an optional
+     `OGK_TEST_PARENT_PW` environment override (still cleared in `finally`) so
+     authorized non-interactive SSH runs do not hang on `Read-Host -AsSecureString`.
+  4. `8dca802`: Investigated the `22.0 s` visibility-stop latency (not emulation):
+     `CompanionBridge.visible()` stayed `True` for `6 s` after `last_seen`, and
+     `AgentService.supervise()` only began its `15 s` `recovery_seconds` timer
+     *after* `visible()` flipped `False` (`6 s + 15 s + ~1 s teardown = ~22 s`),
+     causing deterministic failure against the `<= 20 s` harness threshold.
+     Fixed `supervise()` to anchor `missing_since` at `bridge.last_seen` when
+     `icon_visible` was `True` and heartbeats ceased (while preserving the full
+     `15 s` recovery window during Explorer restarts), with a unit regression test.
+- **Connected & Offline Stage 1 ARM64 Matrix (`ogk-utm`, `192.168.64.2`, isolated test DB):**
+  - `Preflight` (`run-windows-acceptance.ps1`): **PASS** (`exit 0`, `[WARN-NON-X64]` banner, all 5 `.ps1` AST checks `0` errors).
+  - `Tests` (`pip check`, `pytest`, `Node`): **PASS** (`460/460` Windows `pytest`, `0` skipped; `36/36` Node).
+  - `Service` & `Retention`: **PASS** (`LocalSystem=True; Running=True`, `bootstrap.json=False`, `LocalSystem` DPAPI isolation, disposable 90-day retention).
+  - `build-windows.ps1` & `install-windows.ps1 -Mode Update -UseVersionedRelease`: **PASS** (`exit 0`, `OGK-Agent-Windows.zip` SHA-256 `4a829c76...`, `2000/2000` files updated, `self-check` passed, `C:\ProgramData\OGK-Agent` preserved; built with x64 wheels under Prism emulation — native `AMD64` build still required in Stage 2).
+  - **Connected DNS 3-corpus, SafeSearch & NT6 (`v52`):** **PASS (0% FP)** — `blocked_50` **50/50 `REFUSED`**, `education_20` **20/20 `NOERROR`+answers** (`0` `REFUSED`), Appendix `education` **20/20**, `social_media` **8/8**, `games` **7/7**, `doh` **5/5**, `simulated_blocked_10` **10/10**, Google & Bing SafeSearch `CNAME/A/AAAA` **PASS**, NT6 `tongdai111.vn` `NOERROR`+1 answer **PASS**, `0` diagnostics errors. *(Note: 1 external domain per run saw transient upstream `SERVFAIL` from the LAN resolver, never `REFUSED`.)*
+  - **Emergency Command Latency & Additional-Time Grants (`RapidAdd15m`):** **PASS** (`6/6 applied`, `0` failures, **`min=87 ms, max=2935 ms`** ≤ 5 s).
+  - **Policy Publish → In-Place Sync (`AppBlock`):** **PASS** (`v53` synced in `21.1 s` ≤ 60 s).
+  - **App Filtering & SHA-256 Matching (`AppBlock`):** **PARTIAL** — Baseline (`game.exe` allowed) **PASS**, hash-cache invalidation (`v2` allowed) **PASS**; `C3 Renamed SHA-256 Termination` returned `FAIL` over SSH Session 0 because `Start-Process` launched `game.exe` in Session 0 while `WindowsProcesses` intentionally monitors interactive Session 1 only. Must be executed from an interactive desktop PowerShell window in Stage 2.
+  - **Clock Rollback (`ClockTamper`, `-3h`):** **PASS** (`used_before=303s == used_after=303s`, clock restored, `clock_rollback` `SecurityEvent` verified in server `v1_security`).
+  - **Offline Caching, 7-Day Fail-Open, & Reconnect Recovery:** **PASS** — Verified 7-day fail-open on expired `2026-12-01` cache; verified offline cached DNS enforcement (`facebook.com`/`roblox.com` `REFUSED`, `tongdai111.vn`/`khanacademy.org` `NOERROR`) while backend was stopped; verified automatic `401` → `POST /api/v1/auth/refresh` (`200 OK`) → heartbeat + WSS `/api/v1/commands` reconnect when backend returned.
+  - **Visibility & DNS Rollback (`DnsRollback`, `Visibility`):** **PASS (with fix `8dca802` pending bundle rebuild in Stage 2)** — Explorer restart recovery **PASS**, SCM non-loop **PASS** (`stayed_stopped_after_10s=True`), orderly & visibility-stop DNS/DoH rollback **PASS** (`8=192.168.64.1`), stop latency observed `22.0 s` before `8dca802` (`8.2 s` on rerun overlapping Explorer recovery); `8dca802` eliminates the 6 s + 15 s double-wait.
+  - **Standard-User ACL Probe (`Acls`):** **PARTIAL** — `child-test` `InAdministrators=False` **PASS**; Session 0 child probe exited `-1073741502` over non-interactive SSH (must run interactively in Stage 2).
+  - **Clean Install (`CaiDat_MayCon.bat` / `/kids/`), Chrome + Edge Extension Live Checks, 1-Hour Stopwatch, Native `AMD64` Build, Two-Device Demo:** **NOT RUN** in Stage 1 (`Chrome=not-found` on VM; requires interactive desktop & native `AMD64` hardware in Stage 2).
 
 ### Wave 4 Stage 2 — Reproducible Native `AMD64` Teammate Handoff Procedure (`F-P0-05`)
 
