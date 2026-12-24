@@ -2113,6 +2113,51 @@ def test_p2_agent_deliver_ack_resilience_pre_lock_recheck_and_bootstrap_cleanup(
     assert not boot.exists()
 
 
+def test_supervise_visibility_stop_anchors_at_last_heartbeat_avoiding_6s_plus_15s_double_wait(monkeypatch):
+    """Regression: when companion dies silently (icon_visible=True, heartbeats cease),
+    supervise() must count the 15s bounded recovery from bridge.last_seen rather than
+    waiting 6s staleness + 15s recovery (=21s+)."""
+    from agent import service_runtime
+    from agent.enforcement_worker import VisibilityUnavailable
+    from agent.loopback import CompanionBridge
+    from agent.service_platform import issue_session
+    from agent.service_runtime import AgentService
+
+    clock_val = [100.0]
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'), monotonic=lambda: clock_val[0])
+    bridge.last_seen = 100.0
+    bridge.icon_visible = True
+
+    svc = AgentService.__new__(AgentService)
+    svc.stopping = False
+    svc.recovery_seconds = 15
+    svc.session_check = lambda: True
+    svc.bridge = bridge
+    svc.cache = SimpleNamespace(get=lambda k, d=None: d, maintain=lambda _now: None)
+    svc.clock = SimpleNamespace(uncertain=True, expired=lambda _p: False, save=lambda: None)
+    svc.engine = SimpleNamespace(policy=None, identity={'child_id': str(uuid4())}, remaining=lambda: 60, online=True)
+    svc._current_daily_limit_seconds = lambda: 60
+
+    monkeypatch.setattr(service_runtime, 'time', SimpleNamespace(monotonic=lambda: clock_val[0]))
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(sec):
+        clock_val[0] += sec
+        await real_sleep(0)
+
+    monkeypatch.setattr(service_runtime, 'asyncio', SimpleNamespace(to_thread=asyncio.to_thread, sleep=fast_sleep))
+
+    # Advance past the 6s heartbeat staleness window -> visible() turns False at t=106.5.
+    clock_val[0] = 106.5
+    assert bridge.visible() is False
+    with pytest.raises(VisibilityUnavailable, match='fifteen seconds'):
+        asyncio.run(svc.supervise())
+
+    # Must stop at ~15s after last_seen (t=115.0), NOT 6s + 15s = 21.5s (t=121.5)!
+    assert clock_val[0] <= 116.0, f'Expected stop by t<=116.0s (15s after last_seen), got t={clock_val[0]}s'
+
+
+
 
 
 

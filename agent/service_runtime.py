@@ -314,7 +314,13 @@ class AgentService:
             if not await asyncio.to_thread(self.session_check):
                 raise SessionChanged('interactive session changed; rotate credentials for next session')
             if not self.bridge.visible():
-                missing_since = missing_since if missing_since is not None else now
+                if missing_since is None:
+                    last_seen = getattr(self.bridge, 'last_seen', None)
+                    icon_visible = getattr(self.bridge, 'icon_visible', False)
+                    if icon_visible and isinstance(last_seen, (int, float)) and last_seen <= now:
+                        missing_since = last_seen
+                    else:
+                        missing_since = now
                 if now - missing_since >= self.recovery_seconds:
                     raise VisibilityUnavailable('companion heartbeat missing for fifteen seconds')
             else:
