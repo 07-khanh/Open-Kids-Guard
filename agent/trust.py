@@ -51,7 +51,9 @@ def main(argv=None):
     value = update(config, bundle, replace=args.replace)
     if args.ca_file:
         ssl.create_default_context(cafile=str(args.ca_file))
-        value['ca_file'] = str(args.ca_file.resolve())
+        from agent.enroll import _persist_ca_certificate
+        persisted_ca = _persist_ca_certificate(args.ca_file.resolve(), args.config.parent.resolve())
+        value['ca_file'] = str(persisted_ca)
     descriptor, name = tempfile.mkstemp(dir=args.config.parent, prefix='.trust-')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:

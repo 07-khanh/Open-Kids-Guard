@@ -62,6 +62,32 @@ def _protect_directory(directory: Path) -> None:
         directory.chmod(0o700)
 
 
+def _persist_ca_certificate(ca_source: Path, data_dir: Path) -> Path:
+    """Copy verified CA certificate into the protected agent data directory so service.json
+    never depends on transient USB/Downloads paths after enrollment."""
+    trust_dir = data_dir / 'trust'
+    _protect_directory(trust_dir)
+    dest = trust_dir / 'ca.pem'
+    if ca_source.resolve() == dest.resolve():
+        return dest.resolve()
+    raw = ca_source.read_bytes()
+    descriptor, temp_name = tempfile.mkstemp(dir=trust_dir, prefix='.ogk-ca-')
+    try:
+        if os.name != 'nt':
+            os.chmod(temp_name, 0o600)
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, dest)
+        if os.name != 'nt':
+            dest.chmod(0o600)
+        return dest.resolve()
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+
+
 def _write_protected_json(path: Path, payload: dict) -> None:
     _protect_directory(path.parent)
     if path.exists():
@@ -215,6 +241,8 @@ async def enroll(*, server_url: str, ca_file: Path, trust_bundle: Path, code: st
         service_payload['python_executable'] = str(python_executable.resolve())
 
     _ensure_fresh_target(data_resolved, config_path, bootstrap_path)
+    persisted_ca = _persist_ca_certificate(ca_resolved, data_resolved)
+    service_payload['ca_file'] = str(persisted_ca)
     _write_protected_json(bootstrap_path, bootstrap_payload)
     try:
         _write_protected_json(config_path, service_payload)

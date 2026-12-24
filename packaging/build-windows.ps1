@@ -13,7 +13,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Design system generated assets are stale. Run 
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed' }
 Get-ChildItem dist/OGK-Agent -Recurse -File | Get-FileHash -Algorithm SHA256 | Export-Csv -NoTypeInformation dist/windows-bundle-sha256.csv
 if (Test-Path dist/OGK-Agent-Windows.zip) { Remove-Item dist/OGK-Agent-Windows.zip -Force }
-Compress-Archive -Path dist/OGK-Agent -DestinationPath dist/OGK-Agent-Windows.zip -CompressionLevel Optimal
+Compress-Archive -Path @('dist/OGK-Agent', 'packaging/CaiDat_MayCon.bat', 'packaging/install-windows.ps1') -DestinationPath dist/OGK-Agent-Windows.zip -CompressionLevel Optimal
 $zipHash = (Get-FileHash -Path dist/OGK-Agent-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -Path dist/OGK-Agent-Windows.zip.sha256 -Value "$zipHash  OGK-Agent-Windows.zip" -Encoding Ascii
 Write-Host "Bundle built (OGK-Agent-Windows.zip SHA-256: $zipHash). Perform the Windows acceptance runbook before release."

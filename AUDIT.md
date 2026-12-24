@@ -119,26 +119,13 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 
 ### P0 — Critical (Security, Data Loss, or Mandatory Requirement Failure)
 
-#### `F-P0-01` — `/kids/` + `OGK-Agent.exe setup` Installs `LocalSystem` Service From a User-Writable Directory (Local Privilege Escalation & SPEC F5 Violation)
-- **Severity:** `P0` · **Status:** Confirmed
-- **Component & Locations:**
-  - `packaging/build-windows.ps1:16`
-  - `backend/app/kids_app.py:118-124`
-  - `agent/setup_wizard.py:208-209, 312-328, 378-395, 509-535`
-  - `agent/enroll.py:202`
-- **Description:** The newly introduced 2-step LAN setup flow (`/kids/`) packages only `dist/OGK-Agent` into `OGK-Agent-Windows.zip` (omitting `install-windows.ps1` and `CaiDat_MayCon.bat`) and instructs parents to unzip it (typically into `Downloads\`) and run `OGK-Agent.exe setup` as Administrator. `setup_wizard.py` registers `OGKAgentService` (`LocalSystem`) directly pointing to `sys.executable` inside that user-writable directory, applies no NTFS ACLs to the install directory or extracted `public-trust/`, omits `sc.exe failureflag OGKAgentService 0`, passes broken quote escaping in `sc.exe failure`, and writes transient USB/`Downloads` paths into `service.json`'s `ca_file`.
-- **Concrete Evidence:**
-  - `kids_app.py:121`: `"Chạy OGK-Agent.exe setup bằng quyền Quản trị viên"` — never copies to `C:\Program Files\OGK-Agent`.
-  - `setup_wizard.py:381-385`: `target_exe = service_exe or (Path(sys.executable) if getattr(sys, 'frozen', False) else None)` → `install_and_start_windows_service(target_exe)` runs `[exe, '--startup', 'auto', 'install']`.
-  - `setup_wizard.py:324`: passes `'restart/5000/restart/15000/""/0'` in a `subprocess.run` list (`list2cmdline` escapes `""` to `\"\"`, breaking `sc.exe`), and omits `sc.exe failureflag OGKAgentService 0` (unlike `install-windows.ps1:135`).
-  - `setup_wizard.py:529`: creates `target_data_dir / 'public-trust'` without calling `WindowsProtectedFiles`, and `enroll.py:202` writes `'ca_file': str(ca_resolved)` verbatim from whatever folder/USB was selected.
-- **Impact:** Any unprivileged child user with write access to `Downloads\` can replace `OGK-Agent.exe` or `_internal\*.pyd` and execute arbitrary code as `NT AUTHORITY\SYSTEM`, violating SPEC F5. Unplugging a USB drive or cleaning `Downloads\` breaks `ca_file` on future restarts.
-- **Recommended Remediation:**
-  1. Include `install-windows.ps1` and `CaiDat_MayCon.bat` inside `OGK-Agent-Windows.zip` (or have `setup_wizard.py` refuse to install a `LocalSystem` service from outside `C:\Program Files\OGK-Agent` unless it first copies the bundle there and applies `SYSTEM`/`Administrators` Full Control + `Users` Read/Execute NTFS ACLs).
-  2. Always copy `cert.pem` into `%ProgramData%\OGK-Agent\trust\ca.pem` (under `WindowsProtectedFiles` ACLs) before writing `service.json`.
-  3. Fix `sc.exe failure` actions string (`restart/5000/restart/15000//0`) and run `sc.exe failureflag OGKAgentService 0` with `check=True`.
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** New tests in `backend/tests/test_binding_flow.py` and `test_guided_onboarding.py` asserting refusal/relocation when `service_exe` is user-writable, `ca_file` staged inside `data_dir`, and `sc.exe` command arguments.
+#### `F-P0-01` — **[RESOLVED in Wave 1 — Native Windows x64 Execution Pending in `F-P0-05`]** `/kids/` + `OGK-Agent.exe setup` Installs `LocalSystem` Service From a User-Writable Directory
+- **Severity:** `P0` · **Status:** **Code & Automated Tests Resolved (2026-12-24); Native Windows x64 Verification Pending (`F-P0-05`)**
+- **Resolution:**
+  1. `agent/setup_wizard.py`: added `is_protected_install_location()` so `install_and_start_windows_service()` fails closed (`PermissionError`) if `exe_path` is outside `%ProgramFiles%\OGK-Agent`; re-applies `icacls.exe` (`SYSTEM:(OI)(CI)F`, `Administrators:(OI)(CI)F`, `Users:(OI)(CI)RX`), fixes `sc.exe failure` actions syntax (`restart/5000/restart/15000//0`), runs `sc.exe failureflag OGKAgentService 0` (`check=True`), applies `WindowsProtectedFiles` + bounded reads in `extract_public_trust_zip()`, and snapshots all Tk variables on the main GUI thread before spawning `worker()`.
+  2. `agent/enroll.py` & `agent/trust.py`: added `_persist_ca_certificate()` so both initial enrollment and CA rotation copy `cert.pem` into `data_dir/trust/ca.pem` (protected ACLs), preventing broken restarts after USB/Downloads cleanup.
+  3. `packaging/build-windows.ps1` & `backend/app/kids_app.py`: bundled `CaiDat_MayCon.bat` and `install-windows.ps1` inside `OGK-Agent-Windows.zip` and updated `/kids/` Step 3 to instruct running `CaiDat_MayCon.bat` (protected `C:\Program Files\OGK-Agent` install).
+  4. Verified via `test_setup_wizard_refuses_unprotected_service_install_sets_safe_scm_recovery_and_persists_ca_file` and `test_kids_package_and_caidat_launcher_enforce_protected_install_and_single_wizard` (`73/73` onboarding/binding/provisioning/safety/trust tests pass). Native Windows x64 execution remains part of `F-P0-05`.
 
 #### `F-P0-02` — **[RESOLVED in Wave 1]** Unprivileged Child Can Bypass SHA-256 App Blocking and Permanently Kill `OGKAgentService` via `.exe` Filename Characters
 - **Severity:** `P0` · **Status:** **Resolved & Verified (2026-12-24)**
@@ -254,14 +241,9 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
 - **Resolution:** Updated `agent/child_tray.py:51,158` to bind `_REQUEST_STATUSES` to `_TERMS['requests']['childStatuses']` (`Bố mẹ đã đồng ý` / `Đang chờ bố mẹ` / `Bố mẹ chưa đồng ý`) instead of parent administrative `statuses`. Updated outdated pre-design-system string literals in `backend/tests/test_legacy_safety.py:213,226` (`v1 → v2`, `Chặn trang web`) while preserving full behavioral coverage and adding assertions for `pending` and `denied` child statuses. Verified: `48/48` tests pass across `test_legacy_safety.py`, `test_companion_ui.py`, and `test_design_system.py`.
 
-#### `F-P1-08` — `packaging/CaiDat_MayCon.bat` Fails After UAC Elevation (CWD Reset) and Double-Launches Setup Wizard
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `packaging/CaiDat_MayCon.bat:17-22, 68, 76-91, 101`, `packaging/install-windows.ps1:223, 276-284`
-- **Description:** When a parent double-clicks `CaiDat_MayCon.bat`, UAC elevation (`Start-Process -Verb RunAs`) starts the elevated `cmd.exe` with `CWD = C:\Windows\System32`. The script never runs `cd /d "%REPO_ROOT%"` and invokes `install-windows.ps1` without `-Source "%REPO_ROOT%\dist\OGK-Agent"`. Because `install-windows.ps1:223` resolves relative `$Source = 'dist\OGK-Agent'` against CWD, it immediately fails (`C:\Windows\System32\dist\OGK-Agent\OGK-Agent.exe not found`). Additionally, line 68 invokes `install-windows.ps1 -Mode Install` without `-SkipWizard` (which runs `OGK-Agent.exe setup`), and lines 76–91 immediately prompt to run `OGK-Agent.exe setup` a second time (which fails against already-written `service.json`).
-- **Impact:** Primary double-click Windows parent installer fails out of the box.
-- **Recommended Remediation:** Add `cd /d "%REPO_ROOT%"`, pass `-Source "%REPO_ROOT%\dist\OGK-Agent"` (and resolve relative `$Source` against `$repoRoot` in `install-windows.ps1`, matching `update-windows.ps1`), and pass `-SkipWizard` on line 68 (or remove the duplicate lines 76–91 prompt).
-- **Complexity:** Small (1 hour)
-- **Relevant Regression Tests:** Add script assertions in `backend/tests/test_guided_onboarding.py` and test double-click UAC elevation on native Windows x64.
+#### `F-P1-08` — **[RESOLVED in Wave 1 — Native Windows UAC Verification Pending in `F-P0-05`]** `packaging/CaiDat_MayCon.bat` Fails After UAC Elevation (CWD Reset) and Double-Launches Setup Wizard
+- **Severity:** `P1` · **Status:** **Code & Static Tests Resolved (2026-12-24); Native Windows Verification Pending (`F-P0-05`)**
+- **Resolution:** Updated `packaging/CaiDat_MayCon.bat` (pure ASCII) to detect both extracted-ZIP (`OGK-Agent\`) and repo (`dist\OGK-Agent\`) bundle layouts, reset working directory via `cd /d "%WORK_DIR%"` after UAC elevation, pass explicit `-Source "%BUNDLE_DIR%" -SkipWizard` on Install (eliminating double wizard launch) and `-Source "%BUNDLE_DIR%"` on Update. Updated `packaging/install-windows.ps1` to resolve relative `$Source` against `$PSScriptRoot`/repo root (`IsPathRooted`) and use clean `restart/5000/restart/15000//0` recovery syntax. Verified in `test_kids_package_and_caidat_launcher_enforce_protected_install_and_single_wizard` and `test_windows_double_click_launcher_is_pure_ascii_uac_safe_and_secret_free`.
 
 #### `F-P1-09` — `setup_server.py --launch` and `KhoiDong_ChaMe.{bat,sh}` Clash with `backend/serve.py`'s Unconditional Legacy Password Prompt (Plus DHCP IP SAN Drift)
 - **Severity:** `P1` · **Status:** Confirmed
@@ -294,7 +276,7 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Description:** Three distinct Windows crash/recovery defects:
   1. **`OGKAgentService` lacks `SvcShutdown`:** `pywin32` only registers `SERVICE_ACCEPT_SHUTDOWN` when `SvcShutdown` is defined. On Windows reboot/shutdown, `AgentService.run()`'s `finally:` never runs — leaving DNS set to `127.0.0.1:53`, dropping up to 60s of unflushed activity intervals, and skipping final counter/clock persistence.
   2. **`refresh_pending=True` kills offline service permanently:** If `POST auth/refresh` fails for *any* network/server reason, `refresh_pending=True` persists across restarts and every `_request()` raises `RuntimeError`, which is **not caught** by `heartbeat_loop`/`outbox_loop`/`websocket_loop` (`except (httpx.HTTPError, OSError, ValueError)`), crashing `AgentService.run()` and disabling offline enforcement instead of degrading cleanly with a visible fault.
-  3. **Off-thread Tkinter mutation in `setup_wizard.py:655-675`:** Background `threading.Thread` directly calls `.get()` on Tk variables and `code_var.set('')` (line 675) instead of marshaling via `root.after(0, ...)`, risking Windows Tcl/Tk crashes right upon enrollment success.
+  3. **[RESOLVED in Wave 1]** **Off-thread Tkinter mutation in `setup_wizard.py:655-691`:** Fixed in Wave 1 by snapshotting all Tk variables on the main GUI thread before starting `worker()` and marshaling `code_var.set('')` via `root.after(0, clear_pairing_code)` (verified by AST guard in `test_guided_onboarding.py`). Items 1 (`SvcShutdown`) and 2 (`refresh_pending`) remain for Wave 2.
 - **Impact:** Broken DNS after unclean reboots, permanent service crash after a transient refresh failure, and intermittent Windows setup-wizard crashes.
 - **Recommended Remediation:** Implement `SvcShutdown` delegating to `SvcStop` in `OGKAgentService`; handle `refresh_pending` as a visible offline fault (`online = False` + `re_enrollment_required` notice) without terminating enforcement loops; snapshot Tk variable values on the main thread before starting `worker()` and schedule `code_var.set('')` via `root.after(0, ...)`.
 - **Complexity:** Small (0.5 day)
@@ -641,7 +623,7 @@ The smallest, highest-value ordered plan to reach release readiness without unne
 
 The following items **must** be resolved and verified before tagging a release:
 
-- [ ] **`F-P0-01`**: Eliminate `LocalSystem` installation from user-writable folders in `/kids/` + `setup_wizard.py`; fix `sc.exe failure` + `failureflag 0` + `ca_file` staging.
+- [x] **`F-P0-01`**: Eliminate `LocalSystem` installation from user-writable folders in `/kids/` + `setup_wizard.py`; fix `sc.exe failure` + `failureflag 0` + `ca_file` staging. *(Code resolved in Wave 1; live Windows confirmation in `F-P0-05`)*
 - [x] **`F-P0-02`**: Fix `AppEnforcer` `ValidationError` bypass/crash on renamed executables with special/Unicode characters. *(Resolved in Wave 1; live Windows confirmation in `F-P0-05`)*
 - [x] **`F-P0-03`**: Fix `TimeEnforcer` overwriting `self._lock` on every tick and unsynchronized `SyncEngine` counter mutations. *(Resolved in Wave 1)*
 - [ ] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history.
@@ -649,7 +631,7 @@ The following items **must** be resolved and verified before tagging a release:
 - [ ] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race.
 - [ ] **`F-P1-04`**: Stop holding SQLite `BEGIN IMMEDIATE` across Argon2id, ZIP hashing, and read-only `GET` endpoints.
 - [x] **`F-P1-07`**: Restore green `pytest` on `HEAD` and use child-friendly request status labels in `child_tray.py`. *(Resolved in Wave 1)*
-- [ ] **`F-P1-08` & `F-P1-09`**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs and `backend/serve.py` unconditional legacy password prompt.
+- [ ] **`F-P1-08` (resolved in Wave 1) & `F-P1-09` (Wave 2)**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs *(done)* and `backend/serve.py` unconditional legacy password prompt *(pending Wave 2)*.
 - [ ] **`F-P1-10`, `F-P1-11`, `F-P1-12`, `F-P1-16`**: Fix `DNSProxy` crashes/underscore CNAMEs, `SvcShutdown`, `refresh_pending` crash loop, Tk thread safety, `503`/outbox starvation, and offline-reboot/logoff behavior.
 - [ ] **`F-P1-13`, `F-P1-14`, `F-P1-15`**: Fix companion `+15m` limit display, child missing-telemetry hero, extension popup timestamps/offline queue/appeal `device_id`, and parent dashboard polling/report-422/logout defects.
 - [ ] **`F-P0-05`**: Execute and record native Windows 10/11 x64 (`AMD64`), Chrome + Edge, 1-hour stopwatch, and Two-Device Demo acceptance evidence.

@@ -131,7 +131,7 @@ function Set-SafeScmRecovery {
     param([Parameter(Mandatory = $true)][string]$Name)
     # Configure restart ONLY for unhandled crashes (no failureflag=1), so clean
     # exit on visibility-failure stop is never defeated by an SCM restart loop.
-    & sc.exe failure $Name reset= 86400 actions= restart/5000/restart/15000/""/0 | Out-Null
+    & sc.exe failure $Name reset= 86400 actions= restart/5000/restart/15000//0 | Out-Null
     & sc.exe failureflag $Name 0 | Out-Null
 }
 
@@ -220,7 +220,17 @@ if (-not (Test-IsAdministrator)) {
     exit 1
 }
 
-$sourceFull = Get-NormalizedDirPath -Path $Source
+$resolvedSource = $Source
+if (-not [System.IO.Path]::IsPathRooted($resolvedSource)) {
+    $zipSibling = Join-Path $PSScriptRoot 'OGK-Agent'
+    $repoCandidate = Join-Path (Split-Path $PSScriptRoot -Parent) $resolvedSource
+    if ($resolvedSource -eq 'dist\OGK-Agent' -and (Test-Path -LiteralPath (Join-Path $zipSibling 'OGK-Agent.exe') -PathType Leaf)) {
+        $resolvedSource = $zipSibling
+    } elseif (Test-Path -LiteralPath (Join-Path $repoCandidate 'OGK-Agent.exe') -PathType Leaf) {
+        $resolvedSource = $repoCandidate
+    }
+}
+$sourceFull = Get-NormalizedDirPath -Path $resolvedSource
 $rootFull = Get-NormalizedDirPath -Path $InstallRoot
 $sourceExe = Join-Path $sourceFull 'OGK-Agent.exe'
 

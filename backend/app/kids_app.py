@@ -118,8 +118,9 @@ def _render_kids_html(info: dict) -> str:
     <section class="kids-step-card">
       <div class="kids-step-head">
         <span class="step-badge" aria-hidden="true">3</span>
-        <h2>Chạy <code>OGK-Agent.exe setup</code> bằng quyền Quản trị viên</h2>
+        <h2>Giải nén và chạy <code>CaiDat_MayCon.bat</code> bằng quyền Quản trị viên</h2>
       </div>
+      <p class="kids-hash-line">Trình cài đặt sẽ sao chép an toàn vào <code>C:\\Program Files\\OGK-Agent</code> với quyền hệ thống rồi mở <code>OGK-Agent.exe setup</code>.</p>
       <p class="kids-hash-line">Máy chủ: <code>{api_url}</code></p>
     </section>
   </main>

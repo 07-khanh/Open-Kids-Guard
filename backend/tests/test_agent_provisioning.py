@@ -240,7 +240,11 @@ def test_enroll_helper_stages_protected_files_waits_for_policy_and_provisions_ca
     bootstrap_cfg = json.loads(bootstrap_path.read_text(encoding='utf-8'))
     assert 'python_executable' not in service_cfg
     assert service_cfg['provision_file'] == str(bootstrap_path.resolve())
-    assert service_cfg['ca_file'] == str(ca_file.resolve())
+    # F-P0-01: enrollment persists a protected copy of cert.pem inside data_dir so
+    # service.json never breaks if the external USB/Downloads trust folder is removed.
+    persisted_ca = (data_dir / 'trust' / 'ca.pem').resolve()
+    assert service_cfg['ca_file'] == str(persisted_ca)
+    assert persisted_ca.read_bytes() == ca_file.read_bytes()
     assert service_cfg['identity'] == {
         'parent_id': ids['parent'],
         'child_id': ids['child'],

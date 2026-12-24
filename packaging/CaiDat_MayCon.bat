@@ -11,7 +11,14 @@ set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "REPO_ROOT=%%~fI"
 set "INSTALL_PS1=%SCRIPT_DIR%install-windows.ps1"
 set "INSTALLED_EXE=C:\Program Files\OGK-Agent\OGK-Agent.exe"
-set "LOCAL_BUNDLE_EXE=%REPO_ROOT%\dist\OGK-Agent\OGK-Agent.exe"
+if exist "%SCRIPT_DIR%OGK-Agent\OGK-Agent.exe" (
+    set "BUNDLE_DIR=%SCRIPT_DIR%OGK-Agent"
+    set "WORK_DIR=%SCRIPT_DIR%"
+) else (
+    set "BUNDLE_DIR=%REPO_ROOT%\dist\OGK-Agent"
+    set "WORK_DIR=%REPO_ROOT%"
+)
+set "LOCAL_BUNDLE_EXE=%BUNDLE_DIR%\OGK-Agent.exe"
 
 rem 1. Verify Administrator privileges (standard Windows UAC prompt if needed)
 net session >nul 2>&1
@@ -20,6 +27,7 @@ if not "%errorlevel%"=="0" (
     powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
     exit /b %errorlevel%
 )
+cd /d "%WORK_DIR%"
 
 :MENU
 cls
@@ -65,7 +73,7 @@ if not exist "%INSTALL_PS1%" (
     pause
     goto MENU
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Install
+powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Install -Source "%BUNDLE_DIR%" -SkipWizard
 if not "%errorlevel%"=="0" (
     echo.
     echo [LOI] Qua trinh cai dat khong thanh cong (exit code %errorlevel%).
@@ -98,7 +106,7 @@ echo.
 echo ------------------------------------------------------------------------
 echo  Cap nhat OGK-Agent an toan (giu nguyen C:\ProgramData\OGK-Agent)
 echo ------------------------------------------------------------------------
-powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Update
+powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Update -Source "%BUNDLE_DIR%"
 if not "%errorlevel%"=="0" (
     echo [LOI] Cap nhat that bai (exit code %errorlevel%).
 ) else (

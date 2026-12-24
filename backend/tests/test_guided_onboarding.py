@@ -341,3 +341,143 @@ def test_windows_prelogin_error_1008_and_no_console_window_flags(monkeypatch):
     driver = dns_settings.WindowsDNSDriver([12], run=sp.run)
     assert driver.command(['ipconfig.exe', '/flushdns']) == 'ok'
     assert recorded[0].get('creationflags') == 0x08000000
+
+
+def test_setup_wizard_refuses_unprotected_service_install_sets_safe_scm_recovery_and_persists_ca_file(tmp_path, monkeypatch):
+    """F-P0-01 regression: LocalSystem service installation must fail closed outside the
+    protected Program Files root, apply NTFS ACLs + clean sc.exe recovery + failureflag 0,
+    persist cert.pem inside data_dir so USB/Downloads cleanup cannot break restarts, and
+    avoid off-thread Tkinter mutations."""
+    import ast
+    import base64
+    import subprocess as sp
+
+    # 1. Refuse user-writable Downloads path before invoking any subprocess.
+    protected_root = tmp_path / 'Program Files' / 'OGK-Agent'
+    protected_root.mkdir(parents=True)
+    protected_exe = protected_root / 'OGK-Agent.exe'
+    protected_exe.write_bytes(b'MZ-protected')
+
+    downloads_exe = tmp_path / 'Users' / 'child' / 'Downloads' / 'OGK-Agent' / 'OGK-Agent.exe'
+    downloads_exe.parent.mkdir(parents=True)
+    downloads_exe.write_bytes(b'MZ-unprotected')
+
+    calls = []
+    monkeypatch.setattr(setup_wizard, '_is_windows', lambda: True)
+    monkeypatch.setattr(sp, 'run', lambda cmd, **kw: calls.append((cmd, kw)))
+
+    with pytest.raises(PermissionError, match='Program Files'):
+        setup_wizard.install_and_start_windows_service(downloads_exe, protected_root=protected_root)
+    assert calls == [], 'No subprocess may run when rejecting an unprotected executable path'
+
+    # 2. Protected install applies ACLs, installs service, sets clean sc.exe failure + failureflag 0, and starts.
+    setup_wizard.install_and_start_windows_service(protected_exe, protected_root=protected_root)
+    cmds = [c[0] for c in calls]
+    assert any(cmd[0].lower() == 'icacls.exe' and 'Users:(OI)(CI)RX' in cmd for cmd in cmds), cmds
+    assert [str(protected_exe.resolve()), '--startup', 'auto', 'install'] in cmds
+    assert ['sc.exe', 'failure', 'OGKAgentService', 'reset=', '86400', 'actions=', 'restart/5000/restart/15000//0'] in cmds
+    assert ('sc.exe', 'failureflag', 'OGKAgentService', '0') in [tuple(c) for c in cmds]
+    failureflag_kw = next(kw for cmd, kw in calls if cmd[:2] == ['sc.exe', 'failureflag'])
+    assert failureflag_kw.get('check') is True
+    assert [str(protected_exe.resolve()), 'start'] in cmds
+
+    # 3. Enrollment copies cert.pem into data_dir/trust/ca.pem so removing transient USB/Downloads copy is safe.
+    monkeypatch.setattr(setup_wizard, '_is_windows', lambda: os.name == 'nt')
+    state_dir = tmp_path / 'server'
+    info = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.50.30'],
+        port=8008,
+        password_provider=lambda: 'StrongParentPass2026',
+    )
+    usb_dir = tmp_path / 'usb-public-trust'
+    usb_dir.mkdir()
+    for fname in ('cert.pem', 'trust.json'):
+        (usb_dir / fname).write_bytes((Path(info['public_trust_dir']) / fname).read_bytes())
+
+    secrets_cfg = json.loads((state_dir / 'secrets.json').read_text(encoding='utf-8'))
+    signing_priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(secrets_cfg['MMT_SIGNING_KEY']))
+    parent_id, child_id, device_id = uuid4(), uuid4(), uuid4()
+    now = datetime.now(timezone.utc)
+    from agent.domain_filter import defaults_6_11
+    pol = Policy(
+        policy_id=uuid4(), parent_id=parent_id, child_id=child_id, device_id=device_id,
+        policy_version=1, key_id='sign-v1', issued_at=now, expires_at=now + timedelta(days=7),
+        timezone='Asia/Ho_Chi_Minh', daily_quotas={'weekday_seconds': 5400, 'weekend_seconds': 7200},
+        weekly_schedule='1' * 336, category_rules=defaults_6_11(),
+        nt6_allowlist={'school_portals': ['moet.gov.vn']},
+        safesearch=[
+            {'provider': 'google', 'query_domains': ['google.com'], 'cname': 'forcesafesearch.google.com'},
+            {'provider': 'bing', 'query_domains': ['bing.com'], 'cname': 'strict.bing.com'},
+        ],
+    )
+    envelope = sign_policy(pol, signing_priv).model_dump(mode='json')
+
+    class FakeTransport:
+        async def request(self, method, path, token=None, json=None):
+            if (method, path) == ('POST', 'enroll'):
+                return {'device_id': str(device_id), 'child_id': str(child_id), 'access_token': 'a' * 40, 'refresh_token': 'r' * 40}
+            if (method, path) == ('GET', 'policy'):
+                return envelope
+            if (method, path) == ('GET', 'agent/status'):
+                return {'device_id': str(device_id), 'child_id': str(child_id), 'server_time': now.isoformat()}
+            raise AssertionError(f'Unexpected {method} {path}')
+        async def close(self):
+            return None
+
+    agent_dir = tmp_path / 'agent-data-persist'
+    setup_wizard.run_guided_enrollment(
+        server_url='https://192.168.50.30:8008/api/v1',
+        ca_file=usb_dir / 'cert.pem',
+        trust_bundle=usb_dir / 'trust.json',
+        code='ABCD1234',
+        dns_upstream='192.168.50.1',
+        interface_indexes=[12],
+        data_dir=agent_dir,
+        consent_confirmed=True,
+        fingerprint_confirmed=True,
+        transport_factory=lambda *a, **kw: FakeTransport(),
+    )
+    cfg = json.loads((agent_dir / 'service.json').read_text(encoding='utf-8'))
+    ca_saved = Path(cfg['ca_file']).resolve()
+    assert agent_dir.resolve() in ca_saved.parents, f'ca_file must persist inside data_dir, got {ca_saved}'
+    # Delete transient USB copy; persisted CA file must remain intact.
+    (usb_dir / 'cert.pem').unlink()
+    assert ca_saved.is_file() and 'BEGIN CERTIFICATE' in ca_saved.read_text(encoding='utf-8')
+
+    # 4. Static AST guard: worker() inside launch_tk_wizard must not call Tk var .get()/.set() directly off main thread.
+    wizard_src = (ROOT / 'agent' / 'setup_wizard.py').read_text(encoding='utf-8')
+    tree = ast.parse(wizard_src)
+    worker_fn = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == 'worker':
+            worker_fn = node
+            break
+    assert worker_fn is not None
+    for call in ast.walk(worker_fn):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+            if call.func.value.id.endswith('_var') and call.func.attr in {'get', 'set'}:
+                # Only allowed inside root.after(0, lambda: ...)
+                raise AssertionError(f'Direct off-thread Tk variable call in worker(): {call.func.value.id}.{call.func.attr}()')
+
+
+def test_kids_package_and_caidat_launcher_enforce_protected_install_and_single_wizard():
+    """F-P0-01 + F-P1-08 regression: OGK-Agent-Windows.zip bundles the protected installer,
+    /kids/ directs parents to CaiDat_MayCon.bat, CaiDat_MayCon.bat resets CWD & avoids
+    double-launching setup, and install-windows.ps1 resolves relative Source safely."""
+    build_ps1 = (ROOT / 'packaging' / 'build-windows.ps1').read_text(encoding='utf-8')
+    assert 'install-windows.ps1' in build_ps1 and 'CaiDat_MayCon.bat' in build_ps1
+
+    kids_src = (ROOT / 'backend' / 'app' / 'kids_app.py').read_text(encoding='utf-8')
+    assert 'CaiDat_MayCon.bat' in kids_src
+    assert 'Program Files' in kids_src
+
+    bat = (ROOT / 'packaging' / 'CaiDat_MayCon.bat').read_text(encoding='ascii')
+    assert 'cd /d' in bat.lower()
+    assert '-Source' in bat
+    assert '-SkipWizard' in bat
+
+    install_ps1 = (ROOT / 'packaging' / 'install-windows.ps1').read_text(encoding='ascii')
+    assert 'restart/5000/restart/15000//0' in install_ps1
+    assert 'IsPathRooted' in install_ps1
+

@@ -195,7 +195,8 @@ def extract_public_trust_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, Path
                 raise ValueError(f'Disallowed file in public-trust.zip: {filename}')
             if info.file_size > _MAX_TRUST_ENTRY_BYTES:
                 raise ValueError(f'Oversized file in public-trust.zip: {filename}')
-            data = archive.read(info)
+            with archive.open(info, 'r') as stream:
+                data = stream.read(_MAX_TRUST_ENTRY_BYTES + 1)
             if len(data) > _MAX_TRUST_ENTRY_BYTES:
                 raise ValueError(f'Oversized decompressed file in public-trust.zip: {filename}')
             extracted[filename] = data
@@ -204,8 +205,11 @@ def extract_public_trust_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, Path
         raise ValueError('public-trust.zip must contain both cert.pem and trust.json')
 
     out_dir = Path(dest_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if os.name != 'nt':
+    if os.name == 'nt':
+        from agent.platform_adapters import WindowsProtectedFiles
+        WindowsProtectedFiles(out_dir)
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
         out_dir.chmod(0o700)
 
     written: list[Path] = []
@@ -309,22 +313,59 @@ def verify_and_cleanup_bootstrap(
         time.sleep(poll_interval)
 
 
-def install_and_start_windows_service(exe_path: Path) -> None:
-    """Install OGKAgentService under LocalSystem, configure safe SCM recovery, and start it."""
-    if os.name != 'nt':
+def _is_windows() -> bool:
+    return os.name == 'nt'
+
+
+def default_protected_install_root() -> Path:
+    program_files = os.environ.get('ProgramFiles') or r'C:\Program Files'
+    return (Path(program_files) / 'OGK-Agent').resolve()
+
+
+def is_protected_install_location(exe_path: Path, *, protected_root: Path | None = None) -> bool:
+    """Ensure LocalSystem service executables reside strictly inside the protected Program Files root."""
+    root = (protected_root or default_protected_install_root()).resolve()
+    resolved_exe = Path(exe_path).resolve()
+    try:
+        resolved_exe.relative_to(root)
+    except ValueError:
+        return False
+    return resolved_exe.is_file()
+
+
+def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | None = None) -> None:
+    """Install OGKAgentService under LocalSystem from a protected Program Files path only,
+    verify/apply restrictive NTFS ACLs, configure safe SCM recovery, and start it."""
+    if not _is_windows():
         raise OSError('Windows SCM service installation requires Windows')
-    exe = str(Path(exe_path).resolve())
+    root = (protected_root or default_protected_install_root()).resolve()
+    resolved_exe = Path(exe_path).resolve()
+    if not is_protected_install_location(resolved_exe, protected_root=root):
+        raise PermissionError(
+            f'Refusing to install LocalSystem service from unprotected path ({resolved_exe}). '
+            f'Install OGK-Agent into {root} (Program Files) via CaiDat_MayCon.bat or install-windows.ps1 first.'
+        )
+    # Re-apply SYSTEM + Administrators Full Control and Users Read & Execute on install root.
+    subprocess.run(
+        [
+            'icacls.exe', str(root), '/inheritance:r', '/grant:r',
+            'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F', 'Users:(OI)(CI)RX',
+        ],
+        check=True,
+    )
+    exe = str(resolved_exe)
     subprocess.run([exe, '--startup', 'auto', 'install'], check=True)
-    # Configure SCM recovery ONLY for unhandled crashes (no failureflag=1), so
+    # Configure SCM recovery ONLY for unhandled crashes (failureflag 0), so
     # clean exit on visibility-failure stop cannot be defeated by SCM restarts.
     subprocess.run(
         [
             'sc.exe', 'failure', 'OGKAgentService',
             'reset=', '86400',
-            'actions=', 'restart/5000/restart/15000/""/0',
+            'actions=', 'restart/5000/restart/15000//0',
         ],
-        check=False,
+        check=True,
     )
+    subprocess.run(['sc.exe', 'failureflag', 'OGKAgentService', '0'], check=True)
     subprocess.run([exe, 'start'], check=True)
 
 
@@ -649,6 +690,22 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
             messagebox.showerror('Thiếu thông tin', str(exc))
             return
 
+        # Snapshot all Tk variables on the main GUI thread before spawning worker thread.
+        submitted = {
+            'server_url': url_var.get(),
+            'ca_file': Path(ca_var.get()),
+            'trust_bundle': Path(trust_var.get()),
+            'code': code_var.get(),
+            'dns_upstream': dns_var.get(),
+            'consent_confirmed': consent_var.get(),
+            'fingerprint_confirmed': fp_confirm_var.get(),
+            'entered_prefix': prefix_var.get(),
+            'install_service': install_svc_var.get(),
+        }
+
+        def clear_pairing_code() -> None:
+            code_var.set('')
+
         set_button_enabled(run_btn, False)
         set_status('Đang ghép đôi qua HTTPS…', 'info')
 
@@ -658,29 +715,29 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
 
             try:
                 res = run_guided_enrollment(
-                    server_url=url_var.get(),
-                    ca_file=Path(ca_var.get()),
-                    trust_bundle=Path(trust_var.get()),
-                    code=code_var.get(),
-                    dns_upstream=dns_var.get(),
+                    server_url=submitted['server_url'],
+                    ca_file=submitted['ca_file'],
+                    trust_bundle=submitted['trust_bundle'],
+                    code=submitted['code'],
+                    dns_upstream=submitted['dns_upstream'],
                     interface_indexes=indexes,
                     data_dir=target_data_dir,
-                    consent_confirmed=consent_var.get(),
-                    fingerprint_confirmed=fp_confirm_var.get(),
-                    entered_prefix=prefix_var.get(),
+                    consent_confirmed=submitted['consent_confirmed'],
+                    fingerprint_confirmed=submitted['fingerprint_confirmed'],
+                    entered_prefix=submitted['entered_prefix'],
                     python_executable=None if getattr(sys, 'frozen', False) else Path(sys.executable),
-                    install_service=install_svc_var.get(),
+                    install_service=submitted['install_service'],
                     status_output=report,
                 )
-                code_var.set('')
+                root.after(0, clear_pairing_code)
                 root.after(0, lambda: set_status('Ghép đôi và thiết lập thành công.', 'success'))
                 root.after(
                     0,
-                    lambda: messagebox.showinfo(
+                    lambda r=res: messagebox.showinfo(
                         'Thiết lập thành công',
-                        f"Mã thiết bị: {res['device_id']}\n"
-                        f"Chính sách v{res['policy_version']} đã xác thực.\n"
-                        f"Dọn bootstrap: {'Có' if res['bootstrap_cleaned'] else 'Chưa (khởi động dịch vụ LocalSystem)'}",
+                        f"Mã thiết bị: {r['device_id']}\n"
+                        f"Chính sách v{r['policy_version']} đã xác thực.\n"
+                        f"Dọn bootstrap: {'Có' if r['bootstrap_cleaned'] else 'Chưa (khởi động dịch vụ LocalSystem)'}",
                     ),
                 )
             except Exception as exc:
