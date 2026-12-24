@@ -105,12 +105,16 @@ def auto_migrate_db():
 
 def initialize_backend():
     models.Base.metadata.create_all(bind=database.engine)
-    if not security.core_provisioned():
+    provisioned = security.core_provisioned()
+    if not provisioned:
         auto_migrate_db()
-    try:
-        if AGENT_DIR not in sys.path:
-            sys.path.insert(0, AGENT_DIR)
-        from lan_discovery import start_discovery_responder
-        start_discovery_responder(http_port=8008)
-    except Exception:
-        pass
+    # Legacy UDP port 8889 discovery is retired on provisioned v1 HTTPS servers
+    # unless explicitly opted in for legacy development tests.
+    if not provisioned or os.getenv("MMT_ENABLE_LEGACY_DISCOVERY") == "1":
+        try:
+            if AGENT_DIR not in sys.path:
+                sys.path.insert(0, AGENT_DIR)
+            from lan_discovery import start_discovery_responder
+            start_discovery_responder(http_port=8008)
+        except Exception:
+            pass

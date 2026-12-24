@@ -7,7 +7,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from agent.app_enforcer import AppDecision, AppTiming
 from agent.dns_proxy import DNSProxy, Upstream
-from agent.domain_filter import DomainFilter
+from agent.domain_filter import DomainFilter, DomainTable
 from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
 from agent.local_cache import SQLiteCounterStore, QueuePressure
 from agent.browser_timing import BrowserTiming
@@ -111,6 +111,7 @@ class AgentService:
             identity.get('device_id') if isinstance(identity, dict) else None,
         )
         self.bridge.daily_limit_seconds = self._current_daily_limit_seconds()
+        self._domain_table = DomainTable()
         for kind in self.bridge.transparency:
             self.bridge.transparency[kind] = cache.get('transparency:' + kind, [])
         self._mark('create_ipc_app')
@@ -243,6 +244,7 @@ class AgentService:
             policy,
             school_portals=policy.nt6_allowlist.school_portals,
             used_seconds=lambda category, domain: self.browser_timing.used(self._counter_period(), category, domain),
+            table=self._domain_table,
         )
 
     def _log_dns_event(self, event, **fields):
@@ -338,7 +340,10 @@ class AgentService:
                 locked=not expired and self.cache.get('command_state', {}).get('manual_lock', False))
             if self.bridge.visible() and self.active() and self.cache.get('command_state', {}).get('manual_lock'):
                 if self.bridge.observe().unlocked:
-                    await self.manual_lock()
+                    try:
+                        await self.manual_lock()
+                    except Exception as exc:
+                        self._log_dns_event('manual_lock_retry_failed', error_type=type(exc).__name__)
             self.clock.save()
             await asyncio.sleep(0.5)
 

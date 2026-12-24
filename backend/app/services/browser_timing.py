@@ -63,12 +63,13 @@ def current_state(db, device_id, browser, now):
             key=lambda row: row[2],
             reverse=True,
         )
-        for key, domain, _, enforcing, policy_version in candidates:
-            credential = db.get(ExtensionCredential, key)
-            if credential and credential.device_id == device_id and credential.expires > now:
-                return {
-                    'domain': domain,
-                    'navigation_enforcing': enforcing,
-                    'policy_version': policy_version,
-                }
-        return {'domain': None, 'navigation_enforcing': False, 'policy_version': None}
+    # Release global _lock before querying SQLite.
+    for key, domain, _, enforcing, policy_version in candidates:
+        credential = db.get(ExtensionCredential, key)
+        if credential and credential.device_id == device_id and credential.expires > now:
+            return {
+                'domain': domain,
+                'navigation_enforcing': enforcing,
+                'policy_version': policy_version,
+            }
+    return {'domain': None, 'navigation_enforcing': False, 'policy_version': None}

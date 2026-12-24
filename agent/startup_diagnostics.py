@@ -21,6 +21,9 @@ KEEP_LOG_BYTES = 32 * 1024
 MAX_SUMMARY_DETAIL = 220
 MAX_SUBPROCESS_STDERR = 2000
 
+_DIAG_LOCK = threading.Lock()
+_PROTECTED_DIRS: set[str] = set()
+
 _SENSITIVE_FIELD_RE = re.compile(
     r'(?i)(["\']?(?:access_token|refresh_token|wipe_token|token|password|pin|'
     r'pairing_code|secret|private_key|data_key|signing_key|cache_key|signature|'
@@ -120,6 +123,9 @@ def _format_subprocess_details(exc: BaseException) -> list[str]:
 
 
 def _ensure_protected_dir(directory: Path) -> None:
+    key = str(directory)
+    if key in _PROTECTED_DIRS and directory.exists():
+        return
     if os.name == 'nt':
         from agent.platform_adapters import WindowsProtectedFiles
         # Sets SYSTEM + Administrators protected DACL only; never invokes DPAPI.
@@ -127,44 +133,46 @@ def _ensure_protected_dir(directory: Path) -> None:
     else:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.chmod(0o700)
+    _PROTECTED_DIRS.add(key)
 
 
 def _append_bounded(path: Path, entry: str) -> None:
     encoded = entry.encode('utf-8', errors='replace')
-    existing = b''
-    if path.exists():
+    with _DIAG_LOCK:
+        existing = b''
+        if path.exists():
+            try:
+                if path.stat().st_size + len(encoded) > MAX_LOG_BYTES:
+                    data = path.read_bytes()
+                    tail = data[-KEEP_LOG_BYTES:]
+                    newline = tail.find(b'\n')
+                    if newline != -1:
+                        tail = tail[newline + 1:]
+                    existing = b'[earlier diagnostic entries truncated]\n' + tail
+            except OSError:
+                existing = b''
+        if existing:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            payload = existing + encoded
+        else:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            payload = encoded
+        mode = 0o600 if os.name != 'nt' else 0o666
+        fd = os.open(path, flags, mode)
         try:
-            if path.stat().st_size + len(encoded) > MAX_LOG_BYTES:
-                data = path.read_bytes()
-                tail = data[-KEEP_LOG_BYTES:]
-                newline = tail.find(b'\n')
-                if newline != -1:
-                    tail = tail[newline + 1:]
-                existing = b'[earlier diagnostic entries truncated]\n' + tail
-        except OSError:
-            existing = b''
-    if existing:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        payload = existing + encoded
-    else:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-        payload = encoded
-    mode = 0o600 if os.name != 'nt' else 0o666
-    fd = os.open(path, flags, mode)
-    try:
-        stream = os.fdopen(fd, 'wb')
-    except BaseException:
-        os.close(fd)
-        raise
-    with stream:
-        stream.write(payload)
-        stream.flush()
-        os.fsync(stream.fileno())
-    if os.name != 'nt':
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+            stream = os.fdopen(fd, 'wb')
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != 'nt':
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
 
 
 class StartupTracker:

@@ -492,7 +492,10 @@ class SyncEngine:
         self.cache.enqueue('ack', ack.model_dump(mode='json'), ack.command_id)
         self.wakeup.set()
         # Immediate ack is best effort; heartbeat retries the durable receipt.
-        await self.request('POST', 'commands/ack', ack.model_dump(mode='json'))
+        try:
+            await self.request('POST', 'commands/ack', ack.model_dump(mode='json'))
+        except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError):
+            pass
         if value['action'] == 'add_15m' and ack.status == 'applied':
             # Obtain the authoritative shared budget immediately, even while
             # another task drains an offline outbox. Never add 900 locally and
@@ -553,6 +556,7 @@ class SyncEngine:
 
     async def websocket_loop(self):
         had_disconnect = False
+        backoff = 1.0
         while not self.wiped:
             try:
                 tokens = self.cache.get('tokens')
@@ -561,6 +565,7 @@ class SyncEngine:
                     continue
                 async with self.transport.commands(tokens['access_token']) as socket:
                     self.ws_connected = True
+                    backoff = 1.0
                     if had_disconnect:
                         # Catch up on any policy published while WSS was down.
                         had_disconnect = False
@@ -575,12 +580,15 @@ class SyncEngine:
                 had_disconnect = True
                 if was_connected or self.online:
                     self.wakeup.set()
-                await asyncio.sleep(1)
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2.0)
             except (OSError, ValueError, httpx.HTTPError, WebSocketException, AmbiguousRefreshError):
                 was_connected = self.ws_connected
                 self.ws_connected = False
                 had_disconnect = True
-                if was_connected:
+                # Wake heartbeat_loop so expired access tokens refresh promptly
+                # without clobbering HTTP-owned self.online state.
+                if was_connected or backoff <= 2.0:
                     self.wakeup.set()
-                self.online = False
-                await asyncio.sleep(1)
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2.0)

@@ -239,6 +239,11 @@ class EnforcementWorker:
                     return result
                 if not self.session.observe().unlocked:
                     return result
+                # Re-check lock eligibility in case +15m or schedule_exception arrived mid-delay.
+                if result.lock_reason == "schedule" and self.counter.schedule_override():
+                    return result
+                if result.lock_reason == "quota" and self.counter.remaining() > 0:
+                    return result
             if not self._stopped and self.tray.visible() and self.restrictions_active():
                 self.flush(ts=self._current_trusted_time())
                 self._foreground = None

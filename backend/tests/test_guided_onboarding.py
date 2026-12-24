@@ -550,3 +550,21 @@ def test_setup_server_detects_dhcp_lan_ip_san_mismatch_and_warns_visibly(tmp_pat
     assert 'WARNING' in verification_text
 
 
+def test_windows_acceptance_scripts_have_no_duplicate_helpers_exit_nonzero_on_fail_and_stay_ascii():
+    """F-P2-13 regression: acceptance scripts must remain pure ASCII, define helpers once,
+    exit non-zero whenever FAIL > 0, and avoid silently overwriting existing child passwords."""
+    acc_raw = (ROOT / 'packaging' / 'run-windows-acceptance.ps1').read_bytes()
+    b2_raw = (ROOT / 'packaging' / 'run-windows-block2.ps1').read_bytes()
+    assert all(b < 128 for b in acc_raw), 'run-windows-acceptance.ps1 must be pure ASCII'
+    assert all(b < 128 for b in b2_raw), 'run-windows-block2.ps1 must be pure ASCII'
+    acc = acc_raw.decode('ascii')
+    b2 = b2_raw.decode('ascii')
+
+    assert acc.count('function Invoke-PythonStdin') == 1, 'Duplicate Invoke-PythonStdin in run-windows-acceptance.ps1'
+    assert acc.count('function Invoke-NativeCaptured') == 1, 'Duplicate Invoke-NativeCaptured in run-windows-acceptance.ps1'
+    assert 'exit 1' in acc, 'run-windows-acceptance.ps1 must exit non-zero on FAIL'
+    assert 'exit 1' in b2, 'run-windows-block2.ps1 must exit non-zero on FAIL'
+    assert 'AllowResetExistingChildPassword' in b2, 'run-windows-block2.ps1 must guard existing child account password reset'
+
+
+

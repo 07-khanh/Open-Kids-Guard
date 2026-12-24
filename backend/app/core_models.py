@@ -1,6 +1,6 @@
 """Clean v1 schema. Legacy tables remain separate and are never migrated into it."""
 import uuid
-from sqlalchemy import Column, String, Integer, Float, ForeignKey, Text, UniqueConstraint, ForeignKeyConstraint, CheckConstraint
+from sqlalchemy import Column, String, Integer, Float, ForeignKey, Index, Text, UniqueConstraint, ForeignKeyConstraint, CheckConstraint
 from .database import Base
 from .crypto import EncryptedText
 
@@ -111,6 +111,10 @@ class AuditRecord(Base):
 
 class Activity(Base):
     __tablename__ = 'v1_activity'
+    __table_args__ = (
+        Index('ix_v1_activity_child_ts', 'child_id', 'ts'),
+        Index('ix_v1_activity_device_ts', 'device_id', 'ts'),
+    )
     delivery_id = Column(String, primary_key=True)
     device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
     child_id = Column(String, ForeignKey('v1_children.id'), nullable=False, index=True)
@@ -124,6 +128,9 @@ class Activity(Base):
 
 class ChildRequest(Base):
     __tablename__ = 'v1_requests'
+    __table_args__ = (
+        Index('ix_v1_requests_child', 'child_id'),
+    )
     id = Column(String, primary_key=True, default=identifier)
     child_id = Column(String, ForeignKey('v1_children.id'), nullable=False)
     reason = Column(EncryptedText, nullable=False)
@@ -156,7 +163,10 @@ class RequestState(Base):
 
 class PendingCommand(Base):
     __tablename__ = 'v1_commands'
-    __table_args__ = (UniqueConstraint('device_id', 'sequence'),)
+    __table_args__ = (
+        UniqueConstraint('device_id', 'sequence'),
+        Index('ix_v1_commands_device_status_seq', 'device_id', 'status', 'sequence'),
+    )
     id = Column(String, primary_key=True)
     device_id = Column(String, ForeignKey('v1_devices.id'), nullable=False, index=True)
     sequence = Column(Integer, nullable=False)

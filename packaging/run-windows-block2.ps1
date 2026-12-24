@@ -40,7 +40,8 @@ param(
     [string]$ServiceName = 'OGKAgentService',
     [string]$ParentUser = 'parent',
     [string]$ChildAccount = 'child-test',
-    [string]$OutputDir = ''
+    [string]$OutputDir = '',
+    [switch]$AllowResetExistingChildPassword
 )
 
 Set-StrictMode -Version Latest
@@ -253,9 +254,11 @@ print(json.dumps(summary))
             $secChild = ConvertTo-SecureString $childPw -AsPlainText -Force
             New-LocalUser -Name $ChildAccount -Password $secChild -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
             Add-LocalGroupMember -Group 'Users' -Member $ChildAccount -ErrorAction SilentlyContinue
-        } else {
+        } elseif ($AllowResetExistingChildPassword) {
             $secChild = ConvertTo-SecureString $childPw -AsPlainText -Force
             Set-LocalUser -Name $ChildAccount -Password $secChild | Out-Null
+        } else {
+            Write-Host "Existing local account '$ChildAccount' preserved (pass -AllowResetExistingChildPassword to reset)."
         }
         $adminMembers = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
         $isAdmin = @($adminMembers | Where-Object { $_ -like "*\$ChildAccount" -or $_ -eq $ChildAccount }).Count -gt 0
@@ -555,4 +558,9 @@ $SummaryLines | Set-Content -LiteralPath $SummaryPath -Encoding UTF8
 
 Write-Host ""
 Write-Host "Block 2 evidence summary written to: $SummaryPath"
+$failCount = @($Results | Where-Object { $_.Status -eq 'FAIL' }).Count
+if ($failCount -gt 0) {
+    Write-Error "Block 2 acceptance harness recorded $failCount FAIL result(s)."
+    exit 1
+}
 exit 0

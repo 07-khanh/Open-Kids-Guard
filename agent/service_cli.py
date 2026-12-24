@@ -91,6 +91,14 @@ def companion_working_directory(*, frozen=None):
     return Path(__file__).resolve().parents[1]
 
 
+def _cleanup_provision_file(path: Path) -> None:
+    """Remove plaintext bootstrap.json once credentials are committed to DPAPI cache."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 async def run(config_path, *, directory=None, diagnostic=False, service_mode=False, tracker=None):
     def mark(stage):
         if tracker is not None:
@@ -139,7 +147,9 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
             mark('provision_bootstrap')
             # SCM provisioning runs as SYSTEM, binding DPAPI to the service
             # account rather than to the installing administrator.
-            provision(cache, clock, config, keys, Path(config['provision_file']))
+            provision_path = Path(config['provision_file'])
+            provision(cache, clock, config, keys, provision_path)
+            _cleanup_provision_file(provision_path)
 
         while True:
             if cache.get('wiped'):

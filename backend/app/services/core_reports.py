@@ -96,7 +96,8 @@ def report(db, child, start, days, device_id=None):
         daily[periods[row.period_id]]['has_telemetry'] = True
     apps, domains, categories = Counter(), Counter(), Counter()
     blocked_apps_counts, blocked_domains_counts, domain_queries_counts = Counter(), Counter(), Counter()
-    table, policy_cache = DomainTable(), {}
+    from .extension_policy import _domain_table
+    table, policy_cache = _domain_table(), {}
     attr_query = db.query(m.DomainAttribution.delivery_id, m.DomainAttribution.category).join(
         m.Activity, m.Activity.delivery_id == m.DomainAttribution.delivery_id).filter(
             m.Activity.child_id == child.id, m.Activity.ts >= boundaries[0],

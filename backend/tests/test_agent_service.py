@@ -2023,5 +2023,96 @@ def test_companion_daily_limit_reflects_online_snapshot_limit_seconds_and_offlin
     assert svc._current_daily_limit_seconds() == 6300
 
 
+def test_p2_agent_deliver_ack_resilience_pre_lock_recheck_and_bootstrap_cleanup(cache, tmp_path):
+    """F-P2-06, F-P2-07 & F-P2-09 regression: transient immediate ACK failure in _deliver()
+    must not abort quota_heartbeat(), EnforcementWorker.step() must re-check lock eligibility
+    after pre_lock_delay if +15m/schedule_exception arrived mid-delay, AgentService reuses a
+    cached DomainTable across reloads, and service_cli unlinks bootstrap.json after provisioning."""
+    from agent.enforcement_worker import EnforcementWorker
+    from agent.app_enforcer import AppEnforcer
+    from agent.time_enforcer import SessionObservation
+    from agent import service_cli
+
+    engine, _, _, key = setup_engine(cache)
+    cache.put('counter', engine.counter.state.dump())
+
+    # 1. F-P2-06(2): Transient immediate POST commands/ack failure does not abort quota_heartbeat().
+    heartbeat_called = []
+
+    async def flaky_request(method, path, body=None):
+        if path == 'commands/ack':
+            raise httpx.ConnectError('transient ack drop')
+        return {}
+
+    async def fake_quota_hb():
+        heartbeat_called.append(True)
+
+    engine.request = flaky_request
+    engine.quota_heartbeat = fake_quota_hb
+    cmd = {
+        'command_id': str(uuid4()), 'device_id': engine.identity['device_id'],
+        'child_id': engine.identity['child_id'], 'sequence': 1,
+        'issued_at': NOW.isoformat(), 'expires_at': (NOW + timedelta(minutes=5)).isoformat(),
+        'action': 'add_15m', 'period_id': str(engine.period_id()), 'added_seconds': 900,
+    }
+    ack = asyncio.run(engine._deliver(cmd))
+    assert ack.status == 'applied'
+    assert heartbeat_called == [True], 'Transient immediate ACK failure aborted quota_heartbeat()'
+
+    # 2. F-P2-06(3): EnforcementWorker re-checks lock eligibility after pre_lock_delay.
+    locks = []
+    notices = []
+    override_active = [False]
+
+    class FakeSession:
+        def observe(self):
+            return SessionObservation(True, 0)
+        def lock(self):
+            locks.append(True)
+
+    class FakeTray:
+        def visible(self):
+            return True
+        def notice(self, decision):
+            notices.append(decision)
+            # Simulate a schedule_exception arriving during pre_lock_delay!
+            override_active[0] = True
+
+    closed_policy = engine.policy.model_copy(update={'weekly_schedule': '0' * 336})
+    engine.counter.policy = engine.counter.policy.__class__(
+        closed_policy.daily_quotas.weekday_seconds,
+        closed_policy.daily_quotas.weekend_seconds,
+        '0' * 336,
+        closed_policy.timezone,
+    )
+    engine.counter.schedule_override = lambda: override_active[0]
+    w = EnforcementWorker(
+        policy=closed_policy, counter=engine.counter,
+        store=SimpleNamespace(save=lambda _s: None),
+        session=FakeSession(), processes=lambda: [],
+        activity_sink=lambda _e: None, security_sink=lambda _e: None,
+        tray=FakeTray(), pre_lock_delay=0.01,
+    )
+    w.step(monotonic=engine.counter._mono + 1, wall_time=NOW, scan_apps=False)
+    assert notices and locks == [], 'Device locked even though schedule_exception arrived during pre_lock_delay'
+
+    # 3. F-P2-07: AgentService reuses the same DomainTable across _build_domain_filter reloads.
+    svc = AgentService(
+        cache=cache, clock=engine.clock, transport=None,
+        identity=engine.identity, keys={'lab': key.public_key()}, bridge=engine.bridge,
+        processes=lambda: [], dns_upstream=None, dns_port=0,
+    )
+    df1 = svc._build_domain_filter(engine.policy)
+    df2 = svc._build_domain_filter(engine.policy)
+    assert df1.table is df2.table, 'DomainTable must be reused across policy reloads'
+
+    # 4. F-P2-09(2): _cleanup_provision_file removes plaintext bootstrap.json safely.
+    boot = tmp_path / 'bootstrap.json'
+    boot.write_text('{"secret":"pair"}', encoding='utf-8')
+    service_cli._cleanup_provision_file(boot)
+    assert not boot.exists()
+
+
+
 
 

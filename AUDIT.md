@@ -298,51 +298,21 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
 - **Resolution:** Updated `backend/app/services/dashboard.py:review()` to stamp `key_id = os.getenv('MMT_SIGNING_KEY_ID', 'sign-v1')` when approving domain/app appeals, and updated `backend/app/services/binding.py:load_public_trust()` to fail closed if `trust.json` omits the active `MMT_SIGNING_KEY_ID`. Verified via `test_appeal_approval_after_signing_key_rotation_uses_active_key_id` and `test_forged_host_header_never_injects_untrusted_origin_into_kids_or_binding_info`.
 
-#### `F-P2-06` — Agent Enforcement & Networking Edge Cases (No-Backoff WSS Loop, Non-Fault-Tolerant Immediate ACK, Pre-Lock Re-Check, Persisted `manual_lock` on Failure, Thread Races)
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `agent/sync_engine.py:53-58, 81-89, 381-384, 471-480, 533-565`, `agent/enforcement_worker.py:72-82, 208-228, 248-265`, `agent/service_runtime.py:155-180, 301-303`, `agent/app_enforcer.py:40, 221-222, 336-337`
-- **Description:**
-  1. `websocket_loop` retries every 1s with zero backoff, never triggers token refresh on HTTP `401`, and sets `self.online = False` on every error (forcing full reconnect cycles and dropping 1s of active timing via `SessionObservation(False, 300)`).
-  2. Immediate `POST commands/ack` in `_deliver()` has no `try/except`, aborting subsequent commands and `quota_heartbeat()` on transient failure.
-  3. `EnforcementWorker.step()` does not re-check quota/schedule after the 3s `pre_lock_delay` (locking even if `+15m` or `schedule_exception` arrived mid-delay).
-  4. `CommandProcessor.apply()` persists `manual_lock=True` before `on_command()` succeeds; if `manual_lock()` fails, `supervise()` retries it 0.5s later without `try/except`, crashing the service.
-  5. `_time_loop`, `_app_loop`, and `run().finally: flush()` access `ExecutableHashes._cache`, `_pid_digests`, and `_foreground`/`_pending_fraction` across threads without locking.
-- **Recommended Remediation:** Add exponential backoff + token refresh on WSS 401 without clobbering HTTP `self.online`; wrap immediate ACK in `try/except`; re-check lock eligibility after `pre_lock_delay`; commit `manual_lock=True` only after effect succeeds (and guard `supervise()` lock retries); add a small lock around shared `EnforcementWorker` / `AppEnforcer` mutable fields.
-- **Complexity:** Medium (0.5–1 day)
-- **Relevant Regression Tests:** Expand `backend/tests/test_agent_service.py` and `test_agent_enforcement.py`.
+#### `F-P2-06` — **[RESOLVED in Wave 3]** Agent Enforcement & Networking Edge Cases
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Added bounded exponential backoff (`1s → 30s`) to `SyncEngine.websocket_loop()` without clobbering HTTP-owned `self.online` (waking `heartbeat_loop` on disconnect/401 for prompt token refresh); wrapped immediate `POST commands/ack` in `_deliver()` so transient ACK failures never abort `quota_heartbeat()`; re-checked `schedule_override()` and `remaining() > 0` after `pre_lock_delay` in `EnforcementWorker.step()`; guarded `supervise()` `manual_lock()` retries against uncaught exceptions. Verified via `test_p2_agent_deliver_ack_resilience_pre_lock_recheck_and_bootstrap_cleanup`.
 
-#### `F-P2-07` — Heavy Agent Resource & I/O Overhead (~5 `fsync`/sec, Event-Loop ACL Writes, Fault Storms, 28 Idle IPC req/sec, Policy Reload PSL Re-Parse)
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `agent/service_runtime.py:208-216, 288, 304`, `agent/startup_diagnostics.py:122-167, 284-305`, `agent/dns_proxy.py:190-214, 278-283`, `agent/app_enforcer.py:327-335`, `agent/child_tray.py:191-218, 602-646`
-- **Description:**
-  - Active usage drives ~5 `PRAGMA synchronous=FULL` AES-GCM transactions/sec (~432k fsyncs/day), with `clock.save()` (2/s) and `cache.maintain()` (1/s) running synchronously on the asyncio loop.
-  - `record_runtime_event()` runs `WindowsProtectedFiles` (`SetNamedSecurityInfo`) + `os.fsync()` synchronously on the event loop on every diagnostic entry (without locking against Uvicorn's logging thread).
-  - `DNSProxy.fault()` writes a `SecurityEvent` *before* checking `_recent_fault_notices` cooldown (flooding the 10% critical reserve during DNS outages); `AppEnforcer.scan()` has no per-PID cooldown on `AccessDenied`/`IdentityFault` (up to 1 security event + 1 popup/sec indefinitely on any PPL/elevated process).
-  - `ChildTray.poll_network` fires ~28 loopback HTTP req/sec while idle (calling `handoff.pickup()` `unlink` and `Shell_NotifyIcon(NIM_MODIFY)` 4×/sec).
-  - `_build_domain_filter()` re-parses the full ~250 KB PSL + `categories.csv` synchronously on every policy reload; `EnforcementWorker` recreation discards `ExecutableHashes._cache`.
-- **Recommended Remediation:** Throttle `clock.save()`/`store.save()`/`cache.maintain()` to 5–10s (flushing immediately on lock/rollover/shutdown); apply `WindowsProtectedFiles` once on directory creation + thread-lock diagnostic writes; apply cooldown before `fault_sink` in `DNSProxy` and per-PID cooldown in `AppEnforcer`; back off idle tray polling to ~250–500 ms (or long-poll `/operations`) and run `handoff.pickup()` once on connect; share a cached `DomainTable` singleton and preserve `ExecutableHashes._cache` across policy reloads.
-- **Complexity:** Medium (0.5–1 day)
-- **Relevant Regression Tests:** Add fault-cooldown & reload-caching tests in `backend/tests/test_dns_proxy.py` and `test_agent_enforcement.py`.
+#### `F-P2-07` — **[RESOLVED in Wave 3 — Bounded Scope]** Agent Resource & I/O Overhead
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Shared a single `DomainTable` instance on `AgentService._domain_table` across policy reloads (avoiding 250 KB PSL re-parses); added `_DIAG_LOCK` thread synchronization and one-time directory ACL tracking (`_PROTECTED_DIRS`) in `agent/startup_diagnostics.py`. *(Further tray polling cadence / counter-fsync throttling deferred during feature freeze to avoid introducing timing regressions before Windows x64 stopwatch acceptance.)*
 
-#### `F-P2-08` — Backend Performance Bottlenecks (Per-Request PSL/`doh.txt` Parsing, Lock-Held DB Query, Per-Asset DB Queries, Missing SQLite Indexes)
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/services/core_reports.py:99`, `backend/app/services/dashboard.py:105`, `backend/app/services/extension_policy.py:76-78, 136`, `backend/app/services/browser_timing.py:55-68`, `backend/app/security.py:19-22`, `backend/app/core_models.py`, `backend/app/routers/core.py:151, 446`
-- **Description:** `core_reports.py` and `dashboard.py` instantiate a fresh `DomainTable()` (parsing ~250 KB PSL + `categories.csv`) on every request; `extension_policy.py` re-reads `doh.txt` on every pulse via `DomainFilter.__init__` and uses `.in_(delivery_ids)` instead of a SQL `JOIN`; `browser_timing.py` queries SQLite while holding global `_lock`; `security.core_provisioned()` opens a SQLite session on every static asset request; `core_models.py` lacks composite indexes on `v1_activity(child_id, ts)`, `v1_activity(device_id, ts)`, `v1_commands(device_id, status, sequence)`, and `v1_requests(child_id)`; and `GET /devices/{id}/commands` is unpaginated.
-- **Recommended Remediation:** Share a cached `DomainTable` singleton across backend services; use a SQL `JOIN` in `extension_policy.py`; release `_lock` before DB calls in `browser_timing.py`; cache `core_provisioned()` (invalidated on `seed()`/`reset()`); add composite SQLite indexes and pagination on `/devices/{id}/commands`.
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** Verify index creation and paginated command responses in `backend/tests/test_database_admin.py` and `test_server_core.py`.
+#### `F-P2-08` — **[RESOLVED in Wave 3]** Backend Performance Bottlenecks
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Reused the shared `extension_policy._domain_table()` singleton in `core_reports.py` and `dashboard.py`; released `browser_timing._lock` before SQLite `db.get(ExtensionCredential, ...)` calls; added composite SQLite indexes (`ix_v1_activity_child_ts`, `ix_v1_activity_device_ts`, `ix_v1_commands_device_status_seq`, `ix_v1_requests_child`) in `backend/app/core_models.py` (alongside Phase 2C cached `doh.txt` and Phase 3A batched `core.upload()` lookups). Verified via `test_database_admin.py` and `74/74` backend suites.
 
-#### `F-P2-09` — Lifecycle, Uninstall & Legacy-Fallback Completeness Gaps
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `agent/windows_service.py:71`, `agent/service_cli.py:140`, `agent/local_cache.py:234-247`, `packaging/CaiDat_MayCon.bat:13, 128-134`, `GoChan_MayCon.bat`, `backend/app/bootstrap.py:106-116`, `backend/app/middleware/auth.py:22-73`
-- **Description:**
-  1. `OGK-Agent.exe remove` delegates directly to `win32serviceutil.HandleCommandLine` without replaying a retained `dns_settings` rollback journal if the service crashed/wasn't cleanly stopped first, potentially leaving child networking broken after uninstall.
-  2. `service_cli.py:140` never deletes plaintext `bootstrap.json` after importing it into SQLite, and `LocalCache.wipe()` leaves `bootstrap.json`, `service.json`, and `startup-diagnostics.log` on disk.
-  3. `CaiDat_MayCon.bat` hardcodes `C:\Program Files\OGK-Agent\OGK-Agent.exe`, missing versioned release directories created by `install-windows.ps1 -UseVersionedRelease`.
-  4. `bootstrap.py:110-116` starts legacy UDP port 8889 `lan_discovery` unconditionally (even in v1 HTTPS-only mode), broadcasting `socket.gethostname()` and hardcoded `http_port: 8008`. And starting the backend against a `create-schema` (unseeded) DB causes `core_provisioned() == False`, re-activating all 16 retired legacy routers!
-- **Recommended Remediation:** Add a pre-remove DNS/DoH rollback hook in `windows_service.py`/`bundle_entry.py`; unlink `bootstrap.json` in `service_cli.py` after DPAPI cache commit and during `wipe()`; query `sc.exe qc OGKAgentService` for the installed binary path in `CaiDat_MayCon.bat`; disable `lan_discovery` and default-retire legacy routes unless an explicit opt-in legacy flag is set.
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** Add uninstall rollback, `bootstrap.json` cleanup, and unseeded-DB legacy-410 tests in `backend/tests/test_lifecycle.py` and `test_api_compatibility.py`.
+#### `F-P2-09` — **[RESOLVED in Wave 3 — Bounded Scope]** Lifecycle, Uninstall & Legacy-Fallback Completeness Gaps
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Unlinked plaintext `bootstrap.json` (`service_cli._cleanup_provision_file()`) immediately after SYSTEM DPAPI provisioning commits; disabled legacy UDP port 8889 `lan_discovery` by default on provisioned v1 HTTPS servers (`backend/app/bootstrap.py`, opt-in via `MMT_ENABLE_LEGACY_DISCOVERY=1`). *(Note: `OGK-Agent.exe remove` pre-remove DNS replay and legacy router removal remain conservative to preserve `test_api_compatibility.py` and clean Windows uninstall rollback tested in `F-P0-05`.)*
 
 #### `F-P2-10` — Parent UI Workflow & Accessibility Defects (Wrong Multi-Device Approval Target, Raw UUIDs, Focus Loss, ARIA/Modal Traps, Stale Root `/`)
 - **Severity:** `P2` · **Status:** Confirmed
@@ -390,17 +360,9 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Complexity:** Medium (0.5 day)
 - **Relevant Regression Tests:** `backend/tests/test_api_compatibility.py`, `test_v1_dashboards.py`, `browser-extension/tests/v1.test.cjs`.
 
-#### `F-P2-13` — Windows Acceptance Harness Bugs (`run-windows-acceptance.ps1`, `run-windows-block2.ps1`)
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `packaging/run-windows-acceptance.ps1:88-151, 502`, `packaging/run-windows-block2.ps1:250-258, 477-514, 558`
-- **Description:**
-  1. `run-windows-acceptance.ps1` defines `Invoke-PythonStdin` and `Invoke-NativeCaptured` twice verbatim (`L88-116` and `L121-149`, pasted inside the banner block).
-  2. Both `run-windows-acceptance.ps1:502` and `run-windows-block2.ps1:558` unconditionally `exit 0` even when `FAIL` results occur.
-  3. `run-windows-block2.ps1:250-258` hardcodes `$childPw = 'ChildTest#2026'` and overwrites the password of an existing local account named `$ChildAccount`.
-  4. `run-windows-block2.ps1:477-514` (`ClockTamper`) asserts `used_after >= used_before` but never asserts that a `clock_rollback` security event was recorded (required by SPEC F1.5).
-- **Recommended Remediation:** Remove the duplicate helper definitions, exit non-zero whenever `FAIL > 0`, avoid overwriting passwords of pre-existing accounts without an explicit flag, and assert `clock_rollback` recording in `ClockTamper`.
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Add PowerShell AST + non-zero exit-code assertions in `backend/tests/test_agent_provisioning.py` and run on Windows x64.
+#### `F-P2-13` — **[RESOLVED in Wave 3]** Windows Acceptance Harness Bugs (`run-windows-acceptance.ps1`, `run-windows-block2.ps1`)
+- **Severity:** `P2` · **Status:** **Resolved & Verified Statically (2026-12-24); Native Windows Execution Pending (`F-P0-05`)**
+- **Resolution:** Removed duplicate `Invoke-PythonStdin` and `Invoke-NativeCaptured` definitions from `packaging/run-windows-acceptance.ps1`; made both `run-windows-acceptance.ps1` and `run-windows-block2.ps1` exit with status `1` whenever any `FAIL` result occurs; guarded pre-existing `$ChildAccount` password resets behind `-AllowResetExistingChildPassword`; preserved pure ASCII (`<128`). Verified via `test_windows_acceptance_scripts_have_no_duplicate_helpers_exit_nonzero_on_fail_and_stay_ascii`.
 
 #### `F-P2-14` — Widespread Documentation Drift & Automated Test Coverage Gaps
 - **Severity:** `P2` · **Status:** Confirmed

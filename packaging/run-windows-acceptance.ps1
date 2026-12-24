@@ -118,36 +118,6 @@ function Invoke-NativeCaptured {
 Write-Host "========================================================================"
 Write-Host "  OGK-Agent Windows 10/11 x64 Acceptance Evidence Harness"
 Write-Host "  Output directory: $OutputDir"
-function Invoke-PythonStdin {
-    param(
-        [Parameter(Mandatory = $true)][string]$Exe,
-        [Parameter(Mandatory = $true)][string]$Code
-    )
-    $prev = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        $out = ($Code | & $Exe - 2>&1) | ForEach-Object { $_.ToString() }
-        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($out -join [Environment]::NewLine) }
-    } finally {
-        $ErrorActionPreference = $prev
-    }
-}
-
-function Invoke-NativeCaptured {
-    param(
-        [Parameter(Mandatory = $true)][string]$Exe,
-        [string[]]$Arguments = @()
-    )
-    $prev = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        $out = (& $Exe @Arguments 2>&1) | ForEach-Object { $_.ToString() }
-        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($out -join [Environment]::NewLine) }
-    } finally {
-        $ErrorActionPreference = $prev
-    }
-}
-
 Write-Host "========================================================================"
 
 # ---------------------------------------------------------------------------
@@ -499,4 +469,9 @@ $SummaryLines | Set-Content -LiteralPath $SummaryPath -Encoding UTF8
 
 Write-Host ""
 Write-Host "Evidence summary written to: $SummaryPath"
+$failCount = @($Results | Where-Object { $_.Status -eq 'FAIL' }).Count
+if ($failCount -gt 0) {
+    Write-Error "Acceptance harness recorded $failCount FAIL result(s)."
+    exit 1
+}
 exit 0

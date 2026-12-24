@@ -49,4 +49,14 @@ def test_explicit_seed_reset_and_recovery(tmp_path):
         admin_id = db.execute("SELECT id FROM v1_accounts WHERE username='installer'").fetchone()[0]
         audits = db.execute('SELECT child_id, document FROM v1_audit WHERE parent_id=?', (admin_id,)).fetchall()
         assert len(audits) == 1 and audits[0][0] is None and 'credentials_reset' in audits[0][1]
+        # F-P2-08: Verify composite SQLite indexes exist on hot query tables.
+        indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        for expected_idx in (
+            'ix_v1_activity_child_ts',
+            'ix_v1_activity_device_ts',
+            'ix_v1_commands_device_status_seq',
+            'ix_v1_requests_child',
+        ):
+            assert expected_idx in indexes, f'Missing composite index: {expected_idx}'
+
 
