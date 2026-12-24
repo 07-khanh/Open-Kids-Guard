@@ -1,6 +1,7 @@
 """Existing import-time initialization, isolated until the clean-DB milestone."""
 
 import logging
+import os
 import sys
 from . import database, models, security
 from .settings import AGENT_DIR

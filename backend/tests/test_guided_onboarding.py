@@ -567,4 +567,28 @@ def test_windows_acceptance_scripts_have_no_duplicate_helpers_exit_nonzero_on_fa
     assert 'AllowResetExistingChildPassword' in b2, 'run-windows-block2.ps1 must guard existing child account password reset'
 
 
+def test_initialize_backend_on_provisioned_v1_skips_legacy_discovery_without_name_error(monkeypatch):
+    """Regression: initialize_backend() must evaluate MMT_ENABLE_LEGACY_DISCOVERY cleanly when v1 is provisioned."""
+    import sys
+    import types
+    from backend.app import bootstrap
+
+    monkeypatch.delenv('MMT_ENABLE_LEGACY_DISCOVERY', raising=False)
+    monkeypatch.setattr(bootstrap.models.Base.metadata, 'create_all', lambda bind: None)
+    monkeypatch.setattr(bootstrap, 'auto_migrate_db', lambda: None)
+    monkeypatch.setattr(bootstrap.security, 'core_provisioned', lambda: True)
+    called = []
+    monkeypatch.setitem(sys.modules, 'lan_discovery', types.SimpleNamespace(
+        start_discovery_responder=lambda http_port=8008: called.append(http_port),
+    ))
+
+    bootstrap.initialize_backend()
+    assert called == []
+
+    monkeypatch.setenv('MMT_ENABLE_LEGACY_DISCOVERY', '1')
+    bootstrap.initialize_backend()
+    assert called == [8008]
+
+
+
 
