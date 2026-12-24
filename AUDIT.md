@@ -135,21 +135,13 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Severity:** `P0` · **Status:** **Resolved & Verified (2026-12-24)**
 - **Resolution:** Removed the erroneous `self._lock = threading.RLock()` re-assignment from `agent/time_enforcer.py:200`; added thread-safe `locked()`, `update_policy()`, `save()`, and atomic `reconcile_server_state()` methods on `TimeEnforcer`; and routed all cross-thread policy/state/persistence accesses in `agent/sync_engine.py`, `agent/enforcement_worker.py`, and `agent/service_runtime.py` through `TimeEnforcer._lock`. Added regression test `test_time_enforcer_lock_remains_stable_and_serializes_concurrent_access` in `backend/tests/test_agent_enforcement.py`. Verified: `111/111` tests pass across `test_agent_enforcement.py`, `test_offline_timing.py`, and `test_agent_service.py` (excluding the 1 sandboxed loopback TLS test).
 
-#### `F-P0-04` — Arbitrary Website Can Hijack Browser Extension Origin, Disable Browser Blocking, and Exfiltrate Browsing History
-- **Severity:** `P0` · **Status:** Confirmed
-- **Component & Locations:**
-  - `browser-extension/manifest.json:28-31, 36-44`
-  - `browser-extension/connect.js:35-50`
-  - `browser-extension/worker.js:671-716`
-- **Description:** `manifest.json` injects `connect.js` into every `http://*/child/*` and `https://*/child/*` page and grants `host_permissions: ["http://*/*", "https://*/*"]`. `connect.js` checks only an attacker-controlled DOM attribute (`data-mmt-dashboard="child"`) and sends `mmt-web-connect` with `origin: location.origin`. In `worker.js:671-696`, v1 `connect()` checks only `page.protocol === "https:"`, pathname in `["/child/", "/child/index.html", "/child/v1.html"]`, and a 43-char token regex — **never** verifying `message.origin` against a parent-pinned server origin or existing `v1Status.last_origin`. Worse, on a fresh install before first v1 connect, `worker.js:698-715` still accepts legacy `http://*/child/` pages!
-- **Concrete Evidence:** Verified directly in `browser-extension/worker.js:673-715`: line 674 validates only `page.protocol !== "https:" || page.origin !== message.origin`, then line 687 calls `backendRequest(tracking, "/api/v1/extension/status")` against the attacker's origin and line 691 calls `clearOwnedRulesAndLegacyRuleset()`.
-- **Impact:** Any visited malicious URL at `https://attacker.tld/child/` (or `http://attacker.tld/child/` pre-v1) can silently hijack the extension, wipe all extension DNR rules, point blocked-page links to `attacker.tld`, and receive every visited hostname every 4 seconds — directly violating SPEC Prohibited #3 (no third-party telemetry) and F2 web filtering.
-- **Recommended Remediation:**
-  1. Remove the legacy HTTP connect branch (`worker.js:698-715`) completely (v1 is HTTPS-only).
-  2. Restrict `connect()` to either (a) a parent-provisioned/pinned origin (e.g., via Chrome/Edge Managed Storage policy written by `install-windows.ps1`/`setup_wizard.py`, or explicit user-confirmed origin lock stored in `chrome.storage.local` that cannot be silently overwritten by a different origin without explicit disconnect/re-pair), **and** (b) restrict `connect()` to RFC 1918 / loopback / explicitly configured household LAN origins rather than arbitrary public internet domains.
-  3. Require a user gesture or explicit origin confirmation in the extension popup on first bind.
-- **Complexity:** Medium (0.5–1 day)
-- **Relevant Regression Tests:** Add hijack-resistance tests in `browser-extension/tests/v1.test.cjs` verifying that a non-pinned / public-origin `https://evil.example/child/` and any `http://` page are rejected without modifying `tracking` or DNR rules.
+#### `F-P0-04` — **[RESOLVED in Wave 1]** Arbitrary Website Can Hijack Browser Extension Origin, Disable Browser Blocking, and Exfiltrate Browsing History
+- **Severity:** `P0` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `browser-extension/worker.js`: added `getManagedTrustedOrigin()`, `resolveTrustedV1Origin()`, `isAllowedHouseholdOrigin()`, and `isLoopbackHostname()`. First v1 enrollment accepts only HTTPS private-LAN/loopback/reserved-local origins (or an explicit immutable `chrome.storage.managed.serverOrigin`), verifies a non-empty `device_id` from `/api/v1/extension/status` before clearing DNR rules, and pins `trustedOrigin` in `chrome.storage.local`. Any subsequent `connect` from a different origin fails closed before network I/O or DNR mutation.
+  2. Restricted legacy pre-v1 connect exclusively to loopback hosts (`127.0.0.1`/`localhost`/`::1`) when no v1/trusted origin exists; restricted `reattachChildBridgeTab()` to only the pinned/household origin; added `notices.html`-only `reset-trusted-origin` (blocked when managed policy is set).
+  3. `browser-extension/connect.js`: added defense-in-depth `isAllowedBridgePage()` check refusing to forward `mmt-web-connect` from non-loopback `http://` pages.
+  4. Added comprehensive hijack-resistance test in `browser-extension/tests/v1.test.cjs` (`F-P0-04: extension rejects untrusted public/HTTP origins and blocks cross-origin hijacking`). Verified: `31/31` extension/frontend Node tests pass. *(Live Chrome/Edge verification remains in `F-P0-05`.)*
 
 #### `F-P0-05` — Native Windows 10/11 x64 (`AMD64`), Chrome, 1-Hour Stopwatch, and Two-Device Release Gates Remain Unverified
 - **Severity:** `P0` · **Status:** Confirmed
@@ -626,7 +618,7 @@ The following items **must** be resolved and verified before tagging a release:
 - [x] **`F-P0-01`**: Eliminate `LocalSystem` installation from user-writable folders in `/kids/` + `setup_wizard.py`; fix `sc.exe failure` + `failureflag 0` + `ca_file` staging. *(Code resolved in Wave 1; live Windows confirmation in `F-P0-05`)*
 - [x] **`F-P0-02`**: Fix `AppEnforcer` `ValidationError` bypass/crash on renamed executables with special/Unicode characters. *(Resolved in Wave 1; live Windows confirmation in `F-P0-05`)*
 - [x] **`F-P0-03`**: Fix `TimeEnforcer` overwriting `self._lock` on every tick and unsynchronized `SyncEngine` counter mutations. *(Resolved in Wave 1)*
-- [ ] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history.
+- [x] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history. *(Resolved in Wave 1)*
 - [ ] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices.
 - [ ] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race.
 - [ ] **`F-P1-04`**: Stop holding SQLite `BEGIN IMMEDIATE` across Argon2id, ZIP hashing, and read-only `GET` endpoints.

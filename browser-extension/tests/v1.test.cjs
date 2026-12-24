@@ -33,8 +33,8 @@ function samplePolicy(overrides = {}) {
     };
 }
 
-function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {initialLocal = {}, initialTabs = null} = {}) {
-    const handlers = {}, storage = {}, local = structuredClone(initialLocal), calls = [], ruleUpdates = [], tabUpdates = [], badges = [], injected = [];
+function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {initialLocal = {}, initialManaged = {}, initialTabs = null} = {}) {
+    const handlers = {}, storage = {}, local = structuredClone(initialLocal), managed = structuredClone(initialManaged), calls = [], ruleUpdates = [], tabUpdates = [], badges = [], injected = [];
     let status = 200;
     let networkError = false;
     let currentPolicy = initialPolicy;
@@ -103,6 +103,12 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
             },
             alarms: {create: async () => {}, onAlarm: event('alarm')},
             storage: {
+                managed: {
+                    get: async keys => {
+                        if (typeof keys === 'string') return {[keys]: structuredClone(managed[keys])};
+                        return structuredClone(managed);
+                    },
+                },
                 local: {
                     get: async keys => {
                         if (typeof keys === 'string') return {[keys]: structuredClone(local[keys])};
@@ -451,7 +457,7 @@ test('disable/re-enable re-injects connect.js only into open HTTPS /child/ tabs 
         },
     };
     const sharedDocument = {documentElement: {dataset}};
-    const sharedLocation = {origin: 'https://192.168.1.10:8008'};
+    const sharedLocation = {origin: 'https://192.168.1.10:8008', protocol: 'https:', hostname: '192.168.1.10'};
 
     // World #1: stale invalidated extension runtime (chrome.runtime.id undefined).
     vm.runInContext(connectSource, vm.createContext({
@@ -487,3 +493,88 @@ test('disable/re-enable re-injects connect.js only into open HTTPS /child/ tabs 
     await sharedWindow.dispatch('mmt-web-connect', {token: 'bad', protocol: 'v1'});
     assert.equal(dataset.mmtWebTracking, 'rejected');
 });
+
+test('F-P0-04: extension rejects untrusted public/HTTP origins and blocks cross-origin hijacking', async () => {
+    // 1. Fresh unbound extension rejects public internet origins, public IPs, and non-loopback HTTP.
+    const fresh = browser('Chrome/100', samplePolicy({server_host: '192.168.1.10'}));
+    const initialRules = fresh.rules();
+    for (const badOrigin of ['https://attacker.com', 'https://phish.org:8443', 'https://203.0.113.10:8008']) {
+        assert.equal((await fresh.connect(badOrigin, '/child/')).connected, false, `Must reject ${badOrigin}`);
+    }
+    // Non-loopback legacy HTTP connect must also be rejected on fresh install.
+    const legacyToken = 'ab123456-cd12-34ef-5678-abcdefabcdef.1680000000.' + 'a'.repeat(64);
+    for (const badHttp of ['http://attacker.com', 'http://192.168.1.99:8008']) {
+        const res = await new Promise(resolve => fresh.handlers.message(
+            {type: 'connect', origin: badHttp, token: legacyToken},
+            {url: badHttp + '/child/'},
+            resolve,
+        ));
+        assert.equal(res.connected, false, `Must reject legacy ${badHttp}`);
+    }
+    assert.equal(fresh.calls.length, 0, 'Untrusted origins must never trigger backend fetches');
+    assert.deepEqual(fresh.rules(), initialRules, 'Untrusted origins must never clear DNR rules');
+
+    // 2. Enroll legitimately to household LAN origin; then attempt cross-origin hijack from another LAN/lab origin.
+    assert.equal((await fresh.connect('https://192.168.1.10:8008', '/child/')).connected, true);
+    assert.equal(fresh.local.trustedOrigin, 'https://192.168.1.10:8008');
+    const rulesAfterEnroll = fresh.rules();
+    assert(rulesAfterEnroll.some(r => r.condition?.requestDomains?.includes('example.com')));
+
+    const callsBeforeHijack = fresh.calls.length;
+    for (const rogueOrigin of ['https://192.168.1.99:8008', 'https://lab.example', 'https://attacker.com']) {
+        assert.equal((await fresh.connect(rogueOrigin, '/child/')).connected, false, `Must reject rebind to ${rogueOrigin}`);
+    }
+    assert.equal(fresh.calls.length, callsBeforeHijack, 'Cross-origin rebind must fail before network I/O');
+    assert.equal(fresh.storage.tracking.origin, 'https://192.168.1.10:8008');
+    assert.deepEqual(fresh.rules(), rulesAfterEnroll, 'Cross-origin rebind must never wipe active DNR rules');
+
+    // 3. Reattach bridge only injects connect.js into the pinned origin, never rogue HTTPS /child/ tabs.
+    fresh.injected.length = 0;
+    fresh.setTabs([
+        {id: 20, url: 'https://192.168.1.10:8008/child/', active: false},
+        {id: 21, url: 'https://192.168.1.99:8008/child/', active: false},
+        {id: 22, url: 'https://attacker.com/child/', active: false},
+    ]);
+    delete fresh.storage.tracking;
+    fresh.handlers.startup();
+    await fresh.settle();
+    assert.deepEqual(fresh.injected, [{target: {tabId: 20}, files: ['connect.js']}]);
+
+    // 4. After browser restart (session cleared), rogue origin is still rejected while pinned origin reconnects.
+    assert.equal((await fresh.connect('https://192.168.1.99:8008', '/child/')).connected, false);
+    assert.equal((await fresh.connect('https://192.168.1.10:8008', '/child/')).connected, true);
+
+    // 5. Web pages cannot reset trustedOrigin; only the extension's own notices.html popup can.
+    const webReset = await new Promise(resolve => fresh.handlers.message(
+        {type: 'reset-trusted-origin'},
+        {url: 'https://192.168.1.10:8008/child/'},
+        resolve,
+    ));
+    assert.equal(webReset?.reset, false);
+    assert.equal(fresh.local.trustedOrigin, 'https://192.168.1.10:8008');
+
+    const popupReset = await new Promise(resolve => fresh.handlers.message(
+        {type: 'reset-trusted-origin'},
+        {url: 'chrome-extension://fixture/notices.html'},
+        resolve,
+    ));
+    assert.equal(popupReset?.reset, true);
+    assert.equal(fresh.local.trustedOrigin, null);
+    assert.equal((await fresh.connect('https://192.168.1.25:8008', '/child/')).connected, true);
+    assert.equal(fresh.local.trustedOrigin, 'https://192.168.1.25:8008');
+
+    // 6. Managed policy serverOrigin is authoritative and cannot be overridden or reset.
+    const managedApp = browser('Chrome/100', samplePolicy({server_host: '192.168.1.50'}), {
+        initialManaged: {serverOrigin: 'https://192.168.1.50:8008'},
+    });
+    assert.equal((await managedApp.connect('https://192.168.1.10:8008', '/child/')).connected, false);
+    assert.equal((await managedApp.connect('https://192.168.1.50:8008', '/child/')).connected, true);
+    const managedReset = await new Promise(resolve => managedApp.handlers.message(
+        {type: 'reset-trusted-origin'},
+        {url: 'chrome-extension://fixture/notices.html'},
+        resolve,
+    ));
+    assert.equal(managedReset?.reset, false);
+    assert.equal(managedReset?.reason, 'managed_origin');
+});
+

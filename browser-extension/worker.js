@@ -354,6 +354,71 @@ async function useAgentEnforcement(reason = "not_connected") {
     });
 }
 
+function isLoopbackHostname(rawHost) {
+    if (typeof rawHost !== "string" || !rawHost) return false;
+    const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+    if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!m) return false;
+    const octets = m.slice(1).map(Number);
+    return octets.every(n => n >= 0 && n <= 255) && octets[0] === 127;
+}
+
+function isPrivateLanHostname(rawHost) {
+    if (typeof rawHost !== "string" || !rawHost) return false;
+    const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+    if (isLoopbackHostname(host)) return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4) {
+        const [a, b, c, d] = ipv4.slice(1).map(Number);
+        if ([a, b, c, d].some(n => n < 0 || n > 255)) return false;
+        if (a === 10) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 169 && b === 254) return true;
+        return false;
+    }
+    if (host.includes(":")) {
+        return /^(fc|fd)[0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
+    }
+    if (!host.includes(".")) {
+        return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host);
+    }
+    return /\.(local|lan|home|home\.arpa|internal|localdomain|localhost|example)$/.test(host);
+}
+
+function isAllowedHouseholdOrigin(parsedUrl) {
+    return Boolean(parsedUrl && parsedUrl.protocol === "https:" && isPrivateLanHostname(parsedUrl.hostname));
+}
+
+async function getManagedTrustedOrigin() {
+    try {
+        if (!chrome.storage?.managed?.get) return null;
+        const managed = await chrome.storage.managed.get("serverOrigin");
+        if (typeof managed?.serverOrigin !== "string" || !managed.serverOrigin) return null;
+        const parsed = new URL(managed.serverOrigin);
+        if (parsed.protocol !== "https:") return null;
+        return parsed.origin;
+    } catch {
+        return null;
+    }
+}
+
+async function resolveTrustedV1Origin() {
+    const managed = await getManagedTrustedOrigin();
+    if (managed) return managed;
+    const stored = await chrome.storage.local.get(["trustedOrigin", "v1Status"]);
+    if (typeof stored?.trustedOrigin === "string" && stored.trustedOrigin) return stored.trustedOrigin;
+    if (typeof stored?.v1Status?.last_origin === "string" && stored.v1Status.last_origin) {
+        return stored.v1Status.last_origin;
+    }
+    const { tracking } = await chrome.storage.session.get("tracking");
+    if (tracking?.protocol === "v1" && typeof tracking.origin === "string" && tracking.origin) {
+        return tracking.origin;
+    }
+    return null;
+}
+
 function isChildDashboardUrl(value) {
     try {
         const parsed = new URL(value);
@@ -366,6 +431,13 @@ function isChildDashboardUrl(value) {
 
 async function reattachChildBridgeTab(tab) {
     if (!chrome.scripting?.executeScript || !tab || tab.id == null || !isChildDashboardUrl(tab.url)) {
+        return false;
+    }
+    const parsed = new URL(tab.url);
+    const trustedOrigin = await resolveTrustedV1Origin();
+    if (trustedOrigin) {
+        if (parsed.origin !== trustedOrigin) return false;
+    } else if (!isAllowedHouseholdOrigin(parsed)) {
         return false;
     }
     try {
@@ -674,6 +746,12 @@ async function connect(message, sender) {
         if (page.protocol !== "https:" || page.origin !== message.origin ||
             !["/child/", "/child/index.html", "/child/v1.html"].includes(page.pathname)) return false;
         if (!/^[A-Za-z0-9_-]{43}$/.test(message.token)) return false;
+        const trustedOrigin = await resolveTrustedV1Origin();
+        if (trustedOrigin) {
+            if (trustedOrigin !== message.origin) return false;
+        } else if (!isAllowedHouseholdOrigin(page)) {
+            return false;
+        }
         const tracking = {
             origin: message.origin,
             token: message.token,
@@ -686,16 +764,19 @@ async function connect(message, sender) {
         };
         const response = await backendRequest(tracking, "/api/v1/extension/status");
         if (!response.ok) return false;
-        const statusData = await response.json().catch(() => ({}));
-        tracking.device_id = statusData?.device_id || null;
+        const statusData = await response.json().catch(() => null);
+        if (!statusData || typeof statusData.device_id !== "string" || !statusData.device_id) return false;
+        tracking.device_id = statusData.device_id;
         await clearOwnedRulesAndLegacyRuleset();
-        await chrome.storage.local.set({ protocol: "v1" });
+        await chrome.storage.local.set({ protocol: "v1", trustedOrigin: message.origin });
         await chrome.storage.session.set({ tracking });
         await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
         await syncV1Policy(tracking, { sweepTabs: true });
         return true;
     }
     if ((await chrome.storage.local.get("protocol")).protocol === "v1") return false;
+    if (await resolveTrustedV1Origin()) return false;
+    if (!isLoopbackHostname(page.hostname)) return false;
     if (page.origin !== message.origin || !["/child/", "/child/index.html"].includes(page.pathname)) return false;
     if (!/^[0-9a-f-]{36}\.[0-9]{1,12}\.[0-9a-f]{64}$/.test(message.token)) return false;
     const { tracking: old } = await chrome.storage.session.get("tracking");
@@ -713,6 +794,31 @@ async function connect(message, sender) {
     if (!(await chrome.alarms.get(ALARM))) await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
     await track();
     return true;
+}
+
+async function resetTrustedOrigin(sender) {
+    const popupUrl = chrome.runtime.getURL("notices.html");
+    if (!sender?.url || (!sender.url.startsWith(popupUrl) && sender.url !== popupUrl)) {
+        return { reset: false };
+    }
+    if (await getManagedTrustedOrigin()) {
+        return { reset: false, reason: "managed_origin" };
+    }
+    stopV1Keepalive();
+    await chrome.storage.session.remove("tracking");
+    await clearOwnedRulesAndLegacyRuleset();
+    await chrome.storage.local.set({ trustedOrigin: null });
+    await persistV1Status({
+        state: "disconnected",
+        reason: "not_connected",
+        device_id: null,
+        policy_version: null,
+        expires_at: null,
+        last_sync_at: null,
+        last_origin: null,
+        cached_page_protection: false,
+    });
+    return { reset: true };
 }
 
 async function getExtensionStatus() {
@@ -761,6 +867,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
     if (message.type === "connect" && sender.url) {
         enqueue(() => connect(message, sender)).then(connected => respond({ connected: connected === true }));
+        return true;
+    }
+    if (message.type === "reset-trusted-origin") {
+        enqueue(() => resetTrustedOrigin(sender)).then(result => respond(result || { reset: false }));
         return true;
     }
     if (message.type === "get-status") {

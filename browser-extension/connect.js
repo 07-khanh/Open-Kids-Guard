@@ -32,8 +32,20 @@
         }
     });
 
+    function isAllowedBridgePage() {
+        if (location.protocol === "https:") return true;
+        const host = String(location.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+        return host === "localhost" || host === "127.0.0.1" || host === "::1";
+    }
+
     window.addEventListener("mmt-web-connect", async event => {
         if (document.documentElement.dataset.mmtDashboard !== "child") return;
+        if (!isAllowedBridgePage()) {
+            if (document.documentElement.dataset.mmtWebTracking !== "connected") {
+                document.documentElement.dataset.mmtWebTracking = "rejected";
+            }
+            return;
+        }
         if (!chrome?.runtime?.id) {
             if (!document.documentElement.dataset.mmtWebTracking) {
                 document.documentElement.dataset.mmtWebTracking = "stale";
