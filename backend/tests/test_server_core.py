@@ -486,3 +486,30 @@ def test_two_device_shared_child_quota_stays_consistent_across_divergent_policie
     assert hb_b_after.status_code == 200
     expected_b_only = 7200 if day.weekday() >= 5 else 5400
     assert hb_b_after.json()['quota']['limit_seconds'] == expected_b_only
+
+
+def test_revoking_device_invalidates_pre_revocation_pairing_code_and_blocks_cross_parent_access(server):
+    """F-P1-01 regression: DELETE /devices/{id} must invalidate any existing pairing code for
+    that device so a pre-revocation code can never un-revoke the device; cross-parent revoke/repair
+    must be denied."""
+    client, _, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    device_id = tokens['device_id']
+
+    # Parent issues a 10-minute re-pairing code, then revokes the device.
+    repair_code = client.post(f'/api/v1/devices/{device_id}/pairing', headers=headers).json()['code']
+
+    # Other parent cannot revoke or re-pair this device (IDOR check).
+    other_headers = login(client, 'other')
+    assert client.post(f'/api/v1/devices/{device_id}/pairing', headers=other_headers).status_code == 404
+    assert client.delete(f'/api/v1/devices/{device_id}', headers=other_headers).status_code == 404
+
+    headers = login(client)
+    assert client.delete(f'/api/v1/devices/{device_id}', headers=headers).status_code == 204
+
+    # Pre-revocation pairing code MUST fail and NEVER resurrect the revoked device.
+    res = client.post('/api/v1/enroll', json={'code': repair_code, 'fingerprint': 'resurrect-attempt'})
+    assert res.status_code == 401
+    assert client.get('/api/v1/policy', headers=bearer(tokens)).status_code == 401
+

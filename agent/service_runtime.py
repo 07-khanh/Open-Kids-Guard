@@ -89,7 +89,7 @@ class AgentService:
         self._mark('init_sync_engine')
         self.engine = SyncEngine(cache=cache, clock=clock, transport=transport, identity=identity,
             keys=keys, counter=self.counter, bridge=bridge, on_policy=self.on_policy, on_command=self.on_command,
-            diagnostic_log=self._log_dns_event)
+            on_wipe_complete=self.finish_wipe_stop, diagnostic_log=self._log_dns_event)
         self._mark('accept_cached_policy')
         self.engine.accept_policy(saved, cached=True)
         self.counter.remaining_override = self.engine.remaining
@@ -135,12 +135,20 @@ class AgentService:
         self.bridge.daily_limit_seconds = self._current_daily_limit_seconds()
         self.policy_changed.set()
 
+    def finish_wipe_stop(self):
+        self.stopping = True
+        self.bridge.stop()
+
     async def on_command(self, command, status):
         if status != 'applied':
             return
         if command.action == 'wipe_local_data':
-            self.stopping = True
-            self.bridge.stop()
+            # Local cache is already wiped so self.active() is False (enforcement suspended);
+            # halt the enforcement worker immediately so it cannot write to the wiped cache,
+            # while deferring service/transport teardown until POST commands/wipe-ack completes.
+            if self.worker is not None:
+                self.worker._stopped = True
+                self.worker._stop_event.set()
             return
         if command.action in {'unlock', 'add_15m', 'schedule_exception'} and self.engine.policy is not None:
             event = ActivityEvent(
@@ -289,6 +297,11 @@ class AgentService:
                     raise VisibilityUnavailable('companion heartbeat missing for fifteen seconds')
             else:
                 missing_since = None
+            if self.cache.get('wiped'):
+                # Local cache has been wiped; wait for in-flight POST commands/wipe-ack
+                # to finish and trigger finish_wipe_stop() without writing to wiped cache.
+                await asyncio.sleep(0.1)
+                continue
             if not self.clock.uncertain:
                 self.cache.maintain(self.clock.now())
             gaps = self.cache.get('collection_gaps')

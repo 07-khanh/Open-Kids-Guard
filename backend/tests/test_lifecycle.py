@@ -270,3 +270,124 @@ def test_local_transparency_retention_and_wiped_cache_cannot_be_repopulated(cach
     cache.maintain(instant + timedelta(days=100))
     assert cache.get('queue_time') is None
     assert cache.get('transparency:events') is None
+
+
+def test_delete_child_does_not_precomplete_wipe_from_earlier_applied_manual_wipe(server):
+    """F-P1-02 regression: a historical applied manual wipe_local_data command must never mark
+    a later profile deletion's DeletionWipe as already 'applied' or cause 409 on the real receipt."""
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    device_id = tokens['device_id']
+
+    # 1. Publish policy, then parent sends an earlier manual wipe_local_data and device acknowledges it.
+    publish(client, ids, tokens, headers)
+    manual_wipe = client.post(
+        f'/api/v1/devices/{device_id}/commands', headers=headers, json={'action': 'wipe_local_data'}
+    ).json()
+    ticket = client.post(
+        f"/api/v1/commands/{manual_wipe['command_id']}/wipe-ticket", headers=bearer(tokens)
+    ).json()['wipe_token']
+    old_ack = {
+        'command_id': manual_wipe['command_id'],
+        'device_id': device_id,
+        'sequence': manual_wipe['sequence'],
+        'ts': datetime.now(timezone.utc).isoformat(),
+        'status': 'applied',
+        'error_code': None,
+    }
+    assert client.post('/api/v1/commands/wipe-ack', headers={'Authorization': 'Bearer ' + ticket}, json=old_ack).status_code == 204
+
+    # 2. Device is re-paired and accumulates new data, then parent deletes the child profile.
+    code = client.post(f'/api/v1/devices/{device_id}/pairing', headers=headers).json()['code']
+    repaired = client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'repaired-fp'}).json()
+    publish(client, ids, repaired, headers, version=2)
+    client.post('/api/v1/requests', headers=bearer(repaired), json={'reason': 'New post-repair request'})
+
+    deleted = client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()['pending_wipes'] == 1, 'New deletion wipe must be pending, not pre-completed from old manual wipe'
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'pending wipe'
+
+    # 3. Device retrieves the new deletion wipe and acknowledges it cleanly (no 409 conflict).
+    del_resp = client.get(f'/api/v1/agent/deletion/{device_id}', headers=bearer(repaired))
+    assert del_resp.status_code == 200
+    new_cmd = del_resp.json()['command']
+    new_ack = {
+        'command_id': new_cmd['command_id'],
+        'device_id': device_id,
+        'sequence': new_cmd['sequence'],
+        'ts': datetime.now(timezone.utc).isoformat(),
+        'status': 'applied',
+        'error_code': None,
+    }
+    ack_resp = client.post(
+        '/api/v1/commands/wipe-ack',
+        headers={'Authorization': 'Bearer ' + del_resp.json()['wipe_token']},
+        json=new_ack,
+    )
+    assert ack_resp.status_code == 204
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
+
+
+def test_wipe_local_data_completes_wipe_ack_before_service_teardown(server, cache):
+    """F-P1-03 regression: AgentService must not cancel in-flight POST commands/wipe-ack during
+    shutdown when a wipe_local_data command is delivered while the service is running."""
+    from agent.service_runtime import AgentService
+
+    client, _, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    engine = enrolled_engine(cache, client, ids, tokens, envelope)
+
+    base_transport = engine.transport
+    wipe_ack_completed = False
+
+    class DelayedWipeAckTransport:
+        async def request(self, method, path, token=None, json=None):
+            nonlocal wipe_ack_completed
+            if path == 'commands/wipe-ack':
+                # Delay longer than supervise()'s 0.5s loop so premature self.stopping=True would cancel us.
+                await asyncio.sleep(0.75)
+                res = await base_transport.request(method, path, token=token, json=json)
+                wipe_ack_completed = True
+                return res
+            return await base_transport.request(method, path, token=token, json=json)
+
+        async def close(self):
+            return None
+
+    async def exercise():
+        cache.put('counter', engine.counter.state.dump())
+        svc = AgentService(
+            cache=cache, clock=engine.clock, transport=DelayedWipeAckTransport(),
+            identity=engine.identity, keys=engine.keys, bridge=engine.bridge,
+            processes=lambda: [], dns_upstream=None, dns_port=0,
+        )
+        # Keep bridge visible so supervise() runs normally until wipe teardown.
+        svc.bridge.last_seen = float('inf')
+
+        # Delete child on server so the very first heartbeat/401 triggers deletion_check + wipe-ack.
+        client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+
+        async def run_supervise_and_cycle():
+            sup = asyncio.create_task(svc.supervise())
+            cyc = asyncio.create_task(svc.engine.cycle(include_uploads=False))
+            done, pending = await asyncio.wait({sup, cyc}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                try:
+                    await task
+                except ValueError:
+                    pass
+
+        await run_supervise_and_cycle()
+
+    asyncio.run(exercise())
+    assert wipe_ack_completed is True, 'In-flight POST commands/wipe-ack was cancelled by premature service teardown'
+    assert 'wipe_token' not in (cache.get('wiped') or {})
+    assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
+

@@ -156,40 +156,17 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 
 ### P1 — High (Significant Correctness, Reliability, or Integration Problems)
 
-#### `F-P1-01` — Revoked Device Can Be Un-Revoked via a Pre-Revocation Pairing Code
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/routers/core.py:291-303`, `backend/app/services/core.py:40-60`
-- **Description:** `DELETE /api/v1/devices/{device_id}` (`revoke()`) sets `device.revoked = 1` and deletes `DeviceToken`, `ChildPIN`, and child sessions, but **never deletes `v1_pairings` rows for `device.id`**. Calling `POST /api/v1/enroll` with a still-unexpired pre-revocation re-pair code executes `device.fingerprint, device.revoked = data.fingerprint, 0` (`services/core.py:52`), silently un-revoking the device and minting fresh access/refresh tokens.
-- **Concrete Evidence:** Verified directly in `backend/app/routers/core.py:294-298` (missing `db.query(m.Pairing).filter_by(device_id=device.id).delete()`, present in `repair()` at line 313) and `backend/app/services/core.py:52`.
-- **Impact:** Violates F5.4 device revocation guarantees if a device is revoked within 10 minutes of issuing a pairing code.
-- **Recommended Remediation:** Delete all `m.Pairing` rows for `device.id` inside `revoke()`, and in `pair()` reject enrollment if `device.revoked` was set after the pairing row was created (or record `re_pair` intent explicitly).
-- **Complexity:** Small (1 hour)
-- **Relevant Regression Tests:** Add test in `backend/tests/test_server_core.py` creating a re-pair code, revoking the device, and asserting `POST /api/v1/enroll` returns `401`.
+#### `F-P1-01` — **[RESOLVED in Wave 1]** Revoked Device Can Be Un-Revoked via a Pre-Revocation Pairing Code
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Updated `DELETE /api/v1/devices/{device_id}` (`backend/app/routers/core.py:299`) to delete all `m.Pairing` rows for `device.id` inside the revocation transaction. Added `test_revoking_device_invalidates_pre_revocation_pairing_code_and_blocks_cross_parent_access` in `backend/tests/test_server_core.py` (also verifying cross-parent `404` IDOR isolation on both `DELETE /devices/{id}` and `POST /devices/{id}/pairing`). Verified: `16/16` `test_server_core.py` tests pass.
 
-#### `F-P1-02` — `lifecycle.delete_child()` Falsely Marks New Profile-Deletion Wipes as Already `applied` After Any Earlier Manual Wipe
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/services/lifecycle.py:38-50, 104-116`
-- **Description:** When deleting a child profile, `delete_child()` iterates all historical `PendingCommand` rows with `wipe_digest IS NOT NULL` for each device. If the device ever executed and acknowledged an earlier manual `wipe_local_data` command (`previous.status == 'applied'`), line 44–49 copies that old `acknowledgement` onto the brand-new `DeletionWipe` row with `completed_at = auth.now()` and `pending_count += 0`.
-- **Concrete Evidence:** Verified directly in `backend/app/services/lifecycle.py:44-50`:
-  ```python
-  if previous.status == 'applied' and previous.acknowledgement:
-      completed_ack = previous.acknowledgement
-  ```
-  When the device later retrieves the new wipe command and sends its receipt, `acknowledge()` line 111 rejects it with `409 Conflicting wipe receipt`.
-- **Impact:** Violates F3.4 simultaneous server + agent deletion: parent portal falsely displays `"Đã xóa"` while un-wiped child data remains on the device.
-- **Recommended Remediation:** Only carry forward *in-flight* (`previous.status == 'pending'`) wipe tickets into `prior_receipts`, and never pre-complete a new profile-deletion `DeletionWipe` from a pre-existing historical `applied` command.
-- **Complexity:** Small (1–2 hours)
-- **Relevant Regression Tests:** Add test in `backend/tests/test_lifecycle.py` executing a manual `wipe_local_data`, re-pairing/re-populating activity, deleting the child profile, and verifying `pending_wipes == 1` and new wipe ACK returns `200`.
+#### `F-P1-02` — **[RESOLVED in Wave 1]** `lifecycle.delete_child()` Falsely Marks New Profile-Deletion Wipes as Already `applied` After Any Earlier Manual Wipe
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Updated `backend/app/services/lifecycle.py:37-49` to carry forward ONLY in-flight (`previous.status == 'pending'`) wipe tickets into `prior_receipts` and never pre-complete a new profile-deletion `DeletionWipe` from a historical pre-deletion `applied` manual wipe. Added `test_delete_child_does_not_precomplete_wipe_from_earlier_applied_manual_wipe` in `backend/tests/test_lifecycle.py`. Verified: `10/10` `test_lifecycle.py` tests pass.
 
-#### `F-P1-03` — `wipe_local_data` Shutdown Race Cancels In-Flight `POST commands/wipe-ack`
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `agent/sync_engine.py:225-234, 461-470`, `agent/service_runtime.py:136-139, 277, 355, 369-371`
-- **Description:** On `wipe_local_data`, `AgentService.on_command()` immediately sets `self.stopping = True` and calls `self.bridge.stop()` *before* `SyncEngine` sends `POST commands/wipe-ack`. While `POST commands/wipe-ack` is suspended on network I/O, `supervise()`/`components()` exits and `AgentService.run()` (`FIRST_COMPLETED`) cancels the task sending `wipe-ack` and closes `self.transport`. Because the service exits cleanly (`failureflag 0`), the wipe acknowledgement is never delivered until manual restart.
-- **Concrete Evidence:** Verified in `agent/service_runtime.py:136-139` (`on_command` stops bridge and sets `self.stopping = True`) called inside `CommandProcessor.apply()` *before* `sync_engine.py:466` `await self.transport.request('POST', 'commands/wipe-ack', ...)`.
-- **Impact:** Parent deletion tracker stays stuck at `"Đang chờ thiết bị xóa"` even when the device was online and wiped cleanly.
-- **Recommended Remediation:** Send (with bounded timeout/retry) `POST commands/wipe-ack` *before* triggering `self.stopping = True` / service teardown (while still stopping enforcement immediately upon wipe).
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Async race test in `backend/tests/test_lifecycle.py` / `test_agent_service.py` with a 1s delayed `commands/wipe-ack` server response asserting the receipt completes before `AgentService.run()` exits.
+#### `F-P1-03` — **[RESOLVED in Wave 1]** `wipe_local_data` Shutdown Race Cancels In-Flight `POST commands/wipe-ack`
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Added `on_wipe_complete` teardown callback on `SyncEngine` (`agent/sync_engine.py:94-100, 229-237, 464-474`) invoked in `finally:` *after* `POST commands/wipe-ack` completes or fails; updated `AgentService.on_command()` (`agent/service_runtime.py:138-149`) to halt `EnforcementWorker` immediately upon wipe while deferring `self.stopping = True` / `bridge.stop()` to `finish_wipe_stop()`; and guarded `AgentService.supervise()` (`agent/service_runtime.py:296-300`) from calling `cache.maintain()` / `clock.save()` on a wiped cache while `wipe-ack` is in flight. Added async race test `test_wipe_local_data_completes_wipe_ack_before_service_teardown` in `backend/tests/test_lifecycle.py`. Verified: `10/10` `test_lifecycle.py` tests pass.
 
 #### `F-P1-04` — Global SQLite `BEGIN IMMEDIATE` Write Lock Held Across Argon2id, Multi-MB ZIP Hashing, Per-Pulse `doh.txt` Disk Reads, and 17+ Read-Only GET Endpoints
 - **Severity:** `P1` · **Status:** Confirmed
@@ -619,8 +596,8 @@ The following items **must** be resolved and verified before tagging a release:
 - [x] **`F-P0-02`**: Fix `AppEnforcer` `ValidationError` bypass/crash on renamed executables with special/Unicode characters. *(Resolved in Wave 1; live Windows confirmation in `F-P0-05`)*
 - [x] **`F-P0-03`**: Fix `TimeEnforcer` overwriting `self._lock` on every tick and unsynchronized `SyncEngine` counter mutations. *(Resolved in Wave 1)*
 - [x] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history. *(Resolved in Wave 1)*
-- [ ] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices.
-- [ ] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race.
+- [x] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices. *(Resolved in Wave 1)*
+- [x] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race. *(Resolved in Wave 1)*
 - [ ] **`F-P1-04`**: Stop holding SQLite `BEGIN IMMEDIATE` across Argon2id, ZIP hashing, and read-only `GET` endpoints.
 - [x] **`F-P1-07`**: Restore green `pytest` on `HEAD` and use child-friendly request status labels in `child_tray.py`. *(Resolved in Wave 1)*
 - [ ] **`F-P1-08` (resolved in Wave 1) & `F-P1-09` (Wave 2)**: Fix `CaiDat_MayCon.bat` UAC CWD/double-wizard bugs *(done)* and `backend/serve.py` unconditional legacy password prompt *(pending Wave 2)*.

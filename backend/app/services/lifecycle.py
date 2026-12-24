@@ -34,20 +34,20 @@ def delete_child(db, child, *, account=None, ip='127.0.0.1'):
         # remaining authority is the already parent-authorized erasure.
         digests = [t.digest for t in db.query(m.DeviceToken).filter_by(device_id=device.id)]
         prior_receipts = []
-        completed_ack = None
         for previous in db.query(m.PendingCommand).filter_by(device_id=device.id).filter(
                 m.PendingCommand.wipe_digest.is_not(None)):
             document = json.loads(previous.document)
-            if document['action'] == 'wipe_local_data':
+            # Carry forward ONLY in-flight (pending) wipe tickets so an agent mid-wipe
+            # can still deliver its receipt; never pre-complete a new profile-deletion
+            # wipe from an earlier historical applied manual wipe command.
+            if document['action'] == 'wipe_local_data' and previous.status == 'pending':
                 prior_receipts.append({'digest': previous.wipe_digest, 'command_id': previous.id,
                                        'sequence': previous.sequence})
-                if previous.status == 'applied' and previous.acknowledgement:
-                    completed_ack = previous.acknowledgement
         db.add(m.DeletionWipe(device_id=device.id, parent_id=child.parent_id,
             deletion_id=deletion_id, created_at=auth.now(), command=command.model_dump_json(),
             delivery_digests=json.dumps(digests), prior_receipts=json.dumps(prior_receipts),
-            acknowledgement=completed_ack, completed_at=auth.now() if completed_ack else None))
-        pending_count += int(completed_ack is None)
+            acknowledgement=None, completed_at=None))
+        pending_count += 1
     db.flush()
     # Explicit dependency order keeps foreign keys enabled throughout erasure.
     event_ids = db.query(m.Activity.delivery_id).filter_by(child_id=child.id)

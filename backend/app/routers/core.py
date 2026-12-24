@@ -296,6 +296,7 @@ def revoke(device_id: UUID, request: Request, account=Depends(auth.parent), db=D
     from ..services.children import revoke_child_access
     revoke_child_access(db, device.id)
     db.query(m.ChildPIN).filter_by(device_id=device.id).delete()
+    db.query(m.Pairing).filter_by(device_id=device.id).delete()
     service.audit(db, account, db.get(m.Child, device.child_id), source_ip(request), 'device_revoked',
                   before=AuditSnapshot(device_id=device.id, enabled=True),
                   after=AuditSnapshot(device_id=device.id, enabled=False))

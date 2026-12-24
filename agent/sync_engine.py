@@ -92,11 +92,12 @@ class CommandProcessor:
 
 class SyncEngine:
     def __init__(self, *, cache, clock, transport, identity, keys, counter, bridge,
-                 on_policy, on_command, diagnostic_log=None, retry_seconds=10.0,
+                 on_policy, on_command, on_wipe_complete=None, diagnostic_log=None, retry_seconds=10.0,
                  heartbeat_seconds=60.0, fallback_heartbeat_seconds=45.0):
         self.cache, self.clock, self.transport = cache, clock, transport
         self.identity, self.keys, self.counter, self.bridge = identity, keys, counter, bridge
         self.on_policy = on_policy
+        self.on_wipe_complete = on_wipe_complete or (lambda: None)
         self._diagnostic_log = diagnostic_log
         self.retry_seconds = max(0.05, float(retry_seconds))
         self.heartbeat_seconds = max(0.05, float(heartbeat_seconds))
@@ -228,11 +229,14 @@ class SyncEngine:
             if ack.status != 'applied':
                 raise ValueError('wipe failed; parent recovery required')
             self.wiped = True
-            await self.transport.request('POST', 'commands/wipe-ack', token=result['wipe_token'],
-                                         json=ack.model_dump(mode='json'))
-            tombstone = self.cache.get('wiped')
-            tombstone.pop('wipe_token', None)
-            self.cache.put('wiped', tombstone)
+            try:
+                await self.transport.request('POST', 'commands/wipe-ack', token=result['wipe_token'],
+                                             json=ack.model_dump(mode='json'))
+                tombstone = self.cache.get('wiped')
+                tombstone.pop('wipe_token', None)
+                self.cache.put('wiped', tombstone)
+            finally:
+                self.on_wipe_complete()
             return True
 
     async def upload(self):
@@ -464,10 +468,13 @@ class SyncEngine:
         if wipe:
             self.wiped = True
             tombstone = self.cache.get('wiped')
-            await self.transport.request('POST', 'commands/wipe-ack', token=ticket['wipe_token'],
-                                         json=ack.model_dump(mode='json'))
-            tombstone.pop('wipe_token')
-            self.cache.put('wiped', tombstone)
+            try:
+                await self.transport.request('POST', 'commands/wipe-ack', token=ticket['wipe_token'],
+                                             json=ack.model_dump(mode='json'))
+                tombstone.pop('wipe_token', None)
+                self.cache.put('wiped', tombstone)
+            finally:
+                self.on_wipe_complete()
             return ack
         self.cache.enqueue('ack', ack.model_dump(mode='json'), ack.command_id)
         self.wakeup.set()
