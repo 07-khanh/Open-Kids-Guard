@@ -1,44 +1,88 @@
-:root {
-    color-scheme: light;
-    font: 16px/1.55 system-ui, sans-serif;
-    color: #17283b;
-    background: #f1f5f9;
+/* OpenGuard Kids Browser Extension — Blocked page layout.
+ * Consumes generated design tokens from ./tokens.css (source: design-system/tokens.json).
+ */
+
+.blocked-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-xl);
 }
-* { box-sizing: border-box; }
-body {
-    display: grid;
-    min-height: 100dvh;
-    margin: 0;
-    padding: 24px;
-    place-items: center;
+
+.blocked-card {
+  width: 100%;
+  max-width: 520px;
+  padding: var(--space-xl);
 }
-.card {
-    width: min(100%, 520px);
-    padding: clamp(24px, 5vw, 48px);
-    border: 1px solid #d6e0eb;
-    border-radius: 24px;
-    background: white;
-    box-shadow: 0 16px 36px #14365b12;
+
+.blocked-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding-bottom: var(--space-lg);
+  margin-bottom: var(--space-lg);
+  border-bottom: 1px solid var(--border-subtle);
 }
-.brand {
-    margin: 0 0 28px;
-    font-weight: 800;
-    color: #1d4ed8;
+
+.blocked-body h1 {
+  margin: 0 0 var(--space-md);
+  font-size: 22px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--ink);
 }
-h1 { margin: 0; line-height: 1.18; font-size: clamp(26px, 5vw, 36px); }
-.host { color: #1e40af; font-weight: 700; overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
-.actions > * {
-    border: 1px solid #cad5e2;
-    border-radius: 12px;
-    padding: 9px 16px;
-    color: #17283b;
-    background: white;
-    cursor: pointer;
-    font: inherit;
-    font-weight: 700;
-    text-decoration: none;
+
+.blocked-host {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0 var(--space-md);
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
 }
-.actions .primary { background: #1d4ed8; color: white; border-color: #1d4ed8; }
-.actions > :focus-visible { outline: 3px solid #93c5fd; outline-offset: 3px; }
-[hidden] { display: none !important; }
+
+.blocked-explanation {
+  margin: 0 0 var(--space-md);
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.blocked-meta {
+  margin: var(--space-md) 0 0;
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.blocked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-xl);
+}
+
+@media (max-width: 480px) {
+  .blocked-shell {
+    padding: var(--space-lg);
+  }
+  .blocked-card {
+    padding: var(--space-lg);
+  }
+  .blocked-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .blocked-actions .ogk-btn {
+    width: 100%;
+  }
+}

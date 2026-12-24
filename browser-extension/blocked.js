@@ -1,20 +1,63 @@
+const design = globalThis.OGKDesign || {};
+const brandName = design.terminology?.brand?.productName || "OpenGuard Kids";
+const childPortal = design.terminology?.brand?.childPortal || "Góc của con";
+const blockTerms = design.terminology?.blocking || {};
+
 const reasons = {
-    adult: ["Trang 18+ đã bị chặn", "Tên miền này thuộc bộ lọc 18+ của MMT."],
-    blocked: ["Trang web đang bị chặn", "Phụ huynh đã chặn tên miền này."],
-    ask: ["Trang này cần xin phép", "Gửi yêu cầu để phụ huynh xem và quyết định.", "Xin phép"],
-    expired: ["Trang web đã hết giờ", "Bạn có thể xin thêm thời gian cho trang này.", "Xin thêm giờ"],
-    daily: ["Đã hết giờ sử dụng hôm nay", "Bạn có thể xin thêm thời gian dùng máy.", "Xin thêm giờ"],
-    curfew: ["Đang trong giờ giới nghiêm", "Bạn có thể mở lại trang khi giờ giới nghiêm kết thúc."]
+    adult: [
+        blockTerms.ageInappropriate || "Nội dung không phù hợp lứa tuổi",
+        "Trang web này nằm trong danh sách nội dung không phù hợp với lứa tuổi.",
+        null,
+        { label: "Đã chặn", cls: "ogk-badge-danger" },
+    ],
+    blocked: [
+        blockTerms.domainBlocked || "Trang web đang bị chặn",
+        "Bố mẹ đang chặn truy cập vào trang web này.",
+        null,
+        { label: "Đã chặn", cls: "ogk-badge-danger" },
+    ],
+    ask: [
+        blockTerms.askRequired || "Trang này cần xin phép",
+        "Em có thể gửi yêu cầu để bố mẹ xem và mở quyền truy cập.",
+        "Gửi yêu cầu xin phép",
+        { label: "Cần xin phép", cls: "ogk-badge-warning" },
+    ],
+    expired: [
+        blockTerms.siteQuotaExhausted || "Trang web đã hết thời gian hôm nay",
+        "Em đã dùng hết thời gian cho phép của trang web này hôm nay.",
+        "Xin thêm thời gian",
+        { label: "Hết thời gian", cls: "ogk-badge-warning" },
+    ],
+    daily: [
+        blockTerms.quotaExhausted || "Đã hết thời gian sử dụng hôm nay",
+        "Em đã dùng hết thời gian máy tính trong ngày. Em có thể xin thêm giờ từ bố mẹ.",
+        "Xin thêm thời gian",
+        { label: "Hết thời gian", cls: "ogk-badge-warning" },
+    ],
+    curfew: [
+        blockTerms.curfewActive || "Đang ngoài khung giờ cho phép",
+        "Hiện chưa đến khung giờ dùng máy. Em có thể quay lại khi đến giờ cho phép.",
+        null,
+        { label: "Ngoài khung giờ", cls: "ogk-badge-primary" },
+    ],
 };
+
 const params = new URLSearchParams(location.search);
 const kind = Object.hasOwn(reasons, params.get("kind")) ? params.get("kind") : "blocked";
 const hostValue = params.get("host")?.toLowerCase().replace(/\.$/, "") || "";
 const host = /^[a-z0-9.-]{1,253}$/.test(hostValue) ? hostValue : "";
-const versionParam = params.get("v");
-const [heading, explanation, action] = reasons[kind];
-document.title = "OGK-Agent · " + heading;
+const [heading, explanation, action, badgeInfo] = reasons[kind];
+
+document.title = `${brandName} · ${heading}`;
 document.getElementById("heading").textContent = heading;
 document.getElementById("explanation").textContent = explanation;
+
+const badgeEl = document.getElementById("kind-badge");
+if (badgeEl && badgeInfo) {
+    badgeEl.textContent = badgeInfo.label;
+    badgeEl.className = `ogk-badge ${badgeInfo.cls}`;
+}
+
 if (host) {
     const domain = document.getElementById("domain");
     domain.textContent = host;
@@ -41,12 +84,12 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
     }
     const meta = document.getElementById("meta");
     if (meta && isV1) {
-        const versionText = context.policy_version ?? versionParam;
         const parts = [];
-        if (context.author) parts.push("Người đặt quy tắc: " + context.author);
-        if (versionText) parts.push("Chính sách v" + versionText);
+        if (context.author) {
+            parts.push(`${blockTerms.ruleAuthorLabel || "Người đặt quy tắc"}: ${context.author}`);
+        }
         if (context.still_blocked === false) {
-            parts.push("Quy tắc mới đã cho phép tên miền này — bạn có thể mở lại.");
+            parts.push("Quy tắc mới đã cho phép trang web này — em có thể thử mở lại.");
         }
         if (parts.length) {
             meta.textContent = parts.join(" · ");
@@ -57,7 +100,7 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
         const used = document.getElementById("used");
         const minutes = Math.floor(context.used_seconds / 60);
         const seconds = context.used_seconds % 60;
-        used.textContent = `Đã dùng ${minutes} phút${seconds ? " " + seconds + " giây" : ""}.`;
+        used.textContent = `Đã dùng ${minutes} phút${seconds ? " " + seconds + " giây" : ""} hôm nay.`;
         used.hidden = false;
     }
     if (isV1 && host) {
@@ -66,7 +109,7 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
         url.searchParams.set("web_request", kind);
         url.searchParams.set("host", host);
         request.href = url.href;
-        request.textContent = action || "Mở Góc Của Con / Xin phép";
+        request.textContent = action || `Mở ${childPortal} để gửi yêu cầu`;
         request.hidden = false;
     }
     if (isV1) {

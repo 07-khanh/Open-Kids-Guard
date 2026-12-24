@@ -1,36 +1,80 @@
-import {node, table} from '/assets/v1-api.js';
+import {node} from '/assets/v1-api.js';
+import {friendlyAppName, friendlyDuration} from '/assets/v1-reports.js';
+import {OGK_TERMS} from '/assets/ogk-terminology.js';
+
 const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
 const appGroups = ['study', 'games', 'entertainment', 'social', 'other'];
 const actions = ['allow', 'ask', 'block'];
+const DAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+const DAY_SHORT = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 
 const OPTION_LABELS = {
-    allow: 'Cho phép',
-    ask: 'Cần xin phép',
-    block: 'Chặn',
-    education: 'Giáo dục',
-    entertainment: 'Giải trí',
-    social: 'Mạng xã hội',
-    games: 'Trò chơi',
-    age_inappropriate: 'Không phù hợp lứa tuổi',
-    unclassified: 'Chưa phân loại',
-    study: 'Học tập',
-    other: 'Khác',
+    ...OGK_TERMS.ruleActions,
+    ...OGK_TERMS.categories,
+    ...OGK_TERMS.appGroups,
 };
 
-const COLUMN_LABELS = {
-    process_name: 'Tên tiến trình',
-    sha256: 'Mã băm SHA-256',
-    group: 'Nhóm',
-    action: 'Hành động',
-    daily_limit_seconds: 'Giới hạn phút/ngày (trống = không giới hạn)',
-    domain: 'Tên miền',
-    category: 'Danh mục',
+const CATEGORY_DESCRIPTIONS = {
+    education: 'Cổng trường học, thư viện số, nền tảng học trực tuyến và từ điển.',
+    entertainment: 'Video thiếu nhi, truyện tranh và nội dung giải trí lành mạnh.',
+    social: 'Mạng xã hội và diễn đàn công cộng.',
+    games: 'Các trang trò chơi trực tuyến.',
+    age_inappropriate: 'Nội dung không phù hợp với lứa tuổi của trẻ.',
+    unclassified: 'Trang web chưa thuộc các nhóm trên (mặc định cho phép).',
 };
+
+const ACTION_BADGE_MAP = {
+    allow: ['Cho phép', 'badge-online'],
+    ask: ['Cần xin phép', 'badge-pending'],
+    block: ['Đang chặn', 'badge-danger'],
+};
+
+export const DEFAULTS_6_11 = {
+    education: {action: 'allow', daily_limit_seconds: null},
+    entertainment: {action: 'allow', daily_limit_seconds: 1800},
+    social: {action: 'ask', daily_limit_seconds: null},
+    games: {action: 'ask', daily_limit_seconds: null},
+    age_inappropriate: {action: 'block', daily_limit_seconds: null},
+    unclassified: {action: 'allow', daily_limit_seconds: null},
+};
+
+export function formatSlotClock(slotIndex) {
+    if (slotIndex === 48) return '24:00';
+    const clamped = Math.max(0, Math.min(47, Math.floor(slotIndex)));
+    const h = String(Math.floor(clamped / 2)).padStart(2, '0');
+    const m = clamped % 2 ? '30' : '00';
+    return `${h}:${m}`;
+}
+
+export function bitsToIntervals(dayBits) {
+    const intervals = [];
+    let start = null;
+    for (let i = 0; i < 48; i++) {
+        const on = dayBits[i] === '1' || dayBits[i] === true;
+        if (on && start === null) start = i;
+        else if (!on && start !== null) {
+            intervals.push({start, end: i});
+            start = null;
+        }
+    }
+    if (start !== null) intervals.push({start, end: 48});
+    return intervals;
+}
+
+export function intervalsToBits(intervals) {
+    const bits = Array(48).fill('0');
+    for (const seg of intervals || []) {
+        const a = Math.max(0, Math.min(48, Number(seg.start) || 0));
+        const b = Math.max(0, Math.min(48, Number(seg.end) || 0));
+        for (let i = a; i < b; i++) bits[i] = '1';
+    }
+    return bits.join('');
+}
 
 function select(values, selected) {
     const input = node('select');
     values.forEach(value => {
-        const label = value ? (OPTION_LABELS[value] || value) : '(Không nhóm)';
+        const label = value ? (OPTION_LABELS[value] || value) : 'Không phân nhóm';
         const option = node('option', label, {value});
         option.selected = value === selected;
         input.append(option);
@@ -39,16 +83,33 @@ function select(values, selected) {
     return input;
 }
 
+function timeSelect(selectedSlot, {min = 0, max = 48, ariaLabel = 'Giờ'} = {}) {
+    const sel = node('select', undefined, {'aria-label': ariaLabel});
+    for (let i = min; i <= max; i++) {
+        const opt = node('option', formatSlotClock(i), {value: String(i)});
+        opt.selected = i === selectedSlot;
+        sel.append(opt);
+    }
+    sel.value = String(selectedSlot);
+    return sel;
+}
+
 export function schedulePresetBit(preset, index) {
     if (preset === 'all') return true;
     if (preset === 'none') return false;
-    const day = Math.floor(index / 48); // 0=Mon .. 6=Sun
-    const halfHour = index % 48; // 0=00:00 .. 47=23:30
-    if (preset === 'daytime') return halfHour >= 14 && halfHour < 42; // 07:00 - 21:00
+    const day = Math.floor(index / 48);
+    const halfHour = index % 48;
+    if (preset === 'daytime') return halfHour >= 14 && halfHour < 42;
     if (preset === 'school') {
         return day < 5 ? (halfHour >= 14 && halfHour < 42) : (halfHour >= 16 && halfHour < 43);
     }
     throw Error(`Mẫu lịch tuần không hợp lệ: ${preset}`);
+}
+
+function appBadgeGlyph(processName) {
+    const name = friendlyAppName(processName);
+    const letter = name.slice(0, 1).toUpperCase();
+    return node('span', letter, {class: 'app-rule-icon', 'aria-hidden': 'true'});
 }
 
 export class PolicyEditor {
@@ -56,25 +117,448 @@ export class PolicyEditor {
         this.form = form;
         this.groups = {};
         this.dirty = false;
+        this.selectedMobileDay = 0;
+        this._filters = {appSearch: '', appAction: '', appGroup: '', domainSearch: '', domainAction: ''};
+        this._redrawers = {};
+        this._adders = {};
+        this._categoryRows = [];
+        this._detectedApps = [];
+        this._gridCells = [];
+        this._dayHourEls = [];
         if (form && typeof form.addEventListener === 'function') {
-            form.addEventListener('input', () => this.setDirty(true));
-            form.addEventListener('change', () => this.setDirty(true));
+            form.addEventListener('input', event => {
+                if (event.target?.id && ['app-search', 'domain-search'].includes(event.target.id)) return;
+                this.setDirty(true);
+            });
+            form.addEventListener('change', event => {
+                if (event.target?.id && ['app-action-filter', 'app-group-filter', 'domain-action-filter'].includes(event.target.id)) return;
+                this.setDirty(true);
+            });
         }
     }
+
+    setDetectedApps(topApps = []) {
+        this._detectedApps = Array.isArray(topApps) ? topApps : [];
+        this.renderDetectedApps();
+    }
+
+    renderDetectedApps() {
+        const holder = document.querySelector('#detected-apps-strip');
+        if (!holder) return;
+        const configuredNames = new Set(
+            (this.groups.app?.() || []).map(r => String(r.process_name || '').trim().toLowerCase()),
+        );
+        const candidates = this._detectedApps.filter(
+            item => item?.subject && !configuredNames.has(String(item.subject).trim().toLowerCase()),
+        );
+        if (!candidates.length) {
+            holder.hidden = true;
+            holder.replaceChildren();
+            return;
+        }
+        holder.hidden = false;
+        holder.replaceChildren();
+        const head = node('div', undefined, {class: 'detected-apps-head'});
+        head.append(
+            node('strong', 'Ứng dụng đã phát hiện gần đây trên thiết bị'),
+            node('span', 'Chưa có quy tắc riêng — đang áp dụng theo giới hạn chung', {class: 'muted'}),
+        );
+        const chips = node('div', undefined, {class: 'detected-apps-list'});
+        for (const item of candidates.slice(0, 8)) {
+            const chip = node('div', undefined, {class: 'detected-app-chip'});
+            const nameWrap = node('div', undefined, {class: 'detected-app-meta'});
+            nameWrap.append(
+                node('span', friendlyAppName(item.subject), {class: 'detected-app-name'}),
+                node('span', friendlyDuration(item.duration_sec), {class: 'muted'}),
+            );
+            const btn = node('button', '+ Tạo quy tắc', {type: 'button', class: 'chip-btn'});
+            btn.onclick = () => {
+                this.addRule('app', {process_name: item.subject, action: 'block', group: ''});
+            };
+            chip.append(appBadgeGlyph(item.subject), nameWrap, btn);
+            chips.append(chip);
+        }
+        holder.append(head, chips);
+    }
+
+    addRule(kind, initial = null) {
+        this._adders[kind]?.(initial);
+    }
+
+    setFilter(key, value) {
+        this._filters[key] = String(value || '').trim().toLowerCase();
+        if (key.startsWith('app') && this._redrawers.app) this._redrawers.app();
+        if (key.startsWith('domain') && this._redrawers.domain) this._redrawers.domain();
+    }
+
     setDirty(flag) {
         this.dirty = Boolean(flag);
         const indicator = document.querySelector('#policy-dirty');
-        if (!indicator) return;
-        indicator.hidden = !this.dirty;
-        indicator.textContent = this.dirty
-            ? 'Bạn có thay đổi chính sách chưa lưu (tự động làm mới trạng thái thiết bị sẽ KHÔNG làm mất các chỉnh sửa này).'
-            : '';
+        if (indicator) {
+            indicator.hidden = !this.dirty;
+            indicator.textContent = this.dirty
+                ? 'Bạn có thay đổi chưa được lưu. Nhấn "Lưu & áp dụng" để gửi quy tắc mới xuống thiết bị.'
+                : '';
+        }
+        const stickyBar = document.querySelector('#policy-unsaved-bar');
+        if (stickyBar) stickyBar.hidden = !this.dirty;
     }
+
+    _syncScheduleVisuals() {
+        if (!this.slots || !this._gridCells.length) return;
+        for (let d = 0; d < 7; d++) {
+            let onCount = 0;
+            for (let s = 0; s < 48; s++) {
+                const idx = d * 48 + s;
+                const on = Boolean(this.slots[idx]?.checked);
+                if (on) onCount++;
+                const cell = this._gridCells[idx];
+                if (!cell) continue;
+                const prevOn = s > 0 ? Boolean(this.slots[idx - 1]?.checked) : false;
+                const nextOn = s < 47 ? Boolean(this.slots[idx + 1]?.checked) : false;
+                const classes = ['sched-cell'];
+                if (s % 2 === 0) classes.push('is-hour-start');
+                if (s % 6 === 0) classes.push('is-major-hour');
+                if (on) {
+                    classes.push('is-allowed');
+                    if (!prevOn) classes.push('is-seg-start');
+                    if (!nextOn) classes.push('is-seg-end');
+                }
+                cell.setAttribute('class', classes.join(' '));
+                cell.setAttribute('aria-pressed', on ? 'true' : 'false');
+            }
+            const hrsEl = this._dayHourEls[d];
+            if (hrsEl) {
+                hrsEl.textContent = onCount === 0 ? 'Khóa' : `${(onCount * 0.5).toFixed(onCount % 2 ? 1 : 0)}g`;
+            }
+        }
+    }
+
     applySchedulePreset(preset) {
         if (!this.slots) return;
         this.slots.forEach((input, index) => { input.checked = schedulePresetBit(preset, index); });
+        this._syncScheduleVisuals();
+        this.renderMobileSchedule();
         this.setDirty(true);
     }
+
+    copyDaySchedule(fromDay, targetDays) {
+        if (!this.slots || fromDay < 0 || fromDay > 6) return;
+        const source = Array.from({length: 48}, (_, i) => this.slots[fromDay * 48 + i].checked);
+        for (const day of targetDays) {
+            if (day < 0 || day > 6 || day === fromDay) continue;
+            for (let i = 0; i < 48; i++) {
+                this.slots[day * 48 + i].checked = source[i];
+            }
+        }
+        this._syncScheduleVisuals();
+        this.renderMobileSchedule();
+        this.setDirty(true);
+    }
+
+    setDayIntervals(dayIndex, intervals) {
+        if (!this.slots || dayIndex < 0 || dayIndex > 6) return;
+        const bits = intervalsToBits(intervals);
+        for (let i = 0; i < 48; i++) {
+            this.slots[dayIndex * 48 + i].checked = bits[i] === '1';
+        }
+        this._syncScheduleVisuals();
+        this.renderMobileSchedule();
+        this.setDirty(true);
+    }
+
+    applyDefaultCategories6To11() {
+        for (const row of this._categoryRows) {
+            const cat = row.category.value;
+            const def = DEFAULTS_6_11[cat];
+            if (!def) continue;
+            row.action.value = def.action;
+            row.daily_limit_seconds.value = def.daily_limit_seconds == null ? '' : String(def.daily_limit_seconds / 60);
+        }
+        if (this._redrawers.category) this._redrawers.category();
+        this.setDirty(true);
+    }
+
+    renderDesktopSchedule() {
+        const scheduleEl = document.querySelector('#schedule');
+        if (!scheduleEl || !this.slots) return;
+        const hoverHint = document.querySelector('#schedule-hover-hint');
+        const defaultHint = 'Nhấn hoặc kéo ngang trên lịch để bật/tắt khung giờ cho phép (mỗi ô là 30 phút).';
+
+        const grid = node('div', undefined, {
+            class: 'sched-grid',
+            role: 'grid',
+            'aria-label': 'Lịch sử dụng hàng tuần',
+        });
+
+        // Header row with exact percentage-aligned 3-hour markers
+        const headRow = node('div', undefined, {class: 'sched-header', role: 'row'});
+        headRow.append(node('span', '', {class: 'sched-day-col', role: 'columnheader'}));
+        const axisTrack = node('div', undefined, {class: 'sched-axis-track', 'aria-hidden': 'true'});
+        for (let h = 0; h <= 24; h += 3) {
+            const label = `${String(h).padStart(2, '0')}:00`;
+            const mark = node('span', label, {
+                class: `sched-axis-mark${h === 0 ? ' is-first' : (h === 24 ? ' is-last' : '')}`,
+            });
+            mark.style.left = `${(h / 24) * 100}%`;
+            axisTrack.append(mark);
+        }
+        headRow.append(axisTrack, node('span', 'Tổng', {class: 'sched-total-head', role: 'columnheader'}));
+        grid.append(headRow);
+
+        this._gridCells = new Array(336);
+        this._dayHourEls = new Array(7);
+
+        let paintValue = null;
+        const stopPaint = () => {
+            if (paintValue !== null) {
+                paintValue = null;
+                this._syncScheduleVisuals();
+                this.renderMobileSchedule();
+                if (hoverHint) hoverHint.textContent = defaultHint;
+            }
+        };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            if (this._stopPaintHandler) {
+                window.removeEventListener('pointerup', this._stopPaintHandler);
+            }
+            this._stopPaintHandler = stopPaint;
+            window.addEventListener('pointerup', stopPaint);
+        }
+
+        const setCellState = (idx, value) => {
+            if (this.slots[idx].checked === value) return;
+            this.slots[idx].checked = value;
+            this._syncScheduleVisuals();
+            this.setDirty(true);
+        };
+
+        for (let d = 0; d < 7; d++) {
+            const rowEl = node('div', undefined, {class: 'sched-row', role: 'row'});
+            rowEl.append(node('span', DAY_SHORT[d], {
+                class: 'sched-day-label',
+                role: 'rowheader',
+                title: DAY_NAMES[d],
+            }));
+            const cellsWrap = node('div', undefined, {class: 'sched-cells'});
+            for (let s = 0; s < 48; s++) {
+                const idx = d * 48 + s;
+                const startClock = formatSlotClock(s);
+                const endClock = formatSlotClock(s + 1);
+                const cell = node('button', '', {
+                    type: 'button',
+                    class: 'sched-cell',
+                    role: 'gridcell',
+                    'data-slot-index': String(idx),
+                    'aria-label': `${DAY_NAMES[d]} ${startClock} đến ${endClock}`,
+                    'aria-pressed': this.slots[idx].checked ? 'true' : 'false',
+                    title: `${DAY_NAMES[d]} · ${startClock} – ${endClock}`,
+                });
+                const updateHint = () => {
+                    if (!hoverHint) return;
+                    const stateTxt = this.slots[idx].checked ? 'Cho phép' : 'Ngoài giờ';
+                    hoverHint.textContent = `${DAY_NAMES[d]} · ${startClock} – ${endClock} · ${stateTxt}`;
+                };
+                if (typeof cell.addEventListener === 'function') {
+                    cell.addEventListener('pointerdown', event => {
+                        event.preventDefault();
+                        paintValue = !this.slots[idx].checked;
+                        setCellState(idx, paintValue);
+                        updateHint();
+                    });
+                    cell.addEventListener('pointerenter', event => {
+                        if (paintValue !== null && (event.buttons & 1)) {
+                            setCellState(idx, paintValue);
+                        }
+                        updateHint();
+                    });
+                    cell.addEventListener('focus', updateHint);
+                    cell.addEventListener('keydown', event => {
+                        if (event.key === ' ' || event.key === 'Enter') {
+                            event.preventDefault();
+                            setCellState(idx, !this.slots[idx].checked);
+                            this.renderMobileSchedule();
+                            updateHint();
+                            return;
+                        }
+                        let nextIdx = null;
+                        if (event.key === 'ArrowRight' && s < 47) nextIdx = idx + 1;
+                        else if (event.key === 'ArrowLeft' && s > 0) nextIdx = idx - 1;
+                        else if (event.key === 'ArrowDown' && d < 6) nextIdx = idx + 48;
+                        else if (event.key === 'ArrowUp' && d > 0) nextIdx = idx - 48;
+                        if (nextIdx !== null) {
+                            event.preventDefault();
+                            this._gridCells[nextIdx]?.focus?.();
+                        }
+                    });
+                }
+                this._gridCells[idx] = cell;
+                cellsWrap.append(cell);
+            }
+            const totalEl = node('span', '', {class: 'sched-day-total'});
+            this._dayHourEls[d] = totalEl;
+            rowEl.append(cellsWrap, totalEl);
+            grid.append(rowEl);
+        }
+
+        if (typeof grid.addEventListener === 'function') {
+            grid.addEventListener('mouseleave', () => {
+                if (paintValue === null && hoverHint) hoverHint.textContent = defaultHint;
+            });
+        }
+
+        scheduleEl.replaceChildren(grid);
+        this._syncScheduleVisuals();
+    }
+
+    renderMobileSchedule() {
+        const holder = document.querySelector('#schedule-mobile');
+        if (!holder || !this.slots) return;
+        holder.replaceChildren();
+
+        const dayIdx = this.selectedMobileDay;
+        const getDayBits = d => Array.from({length: 48}, (_, i) => (this.slots[d * 48 + i].checked ? '1' : '0')).join('');
+
+        const pills = node('div', undefined, {class: 'day-pills', role: 'group', 'aria-label': 'Chọn ngày trong tuần'});
+        for (let d = 0; d < 7; d++) {
+            const bits = getDayBits(d);
+            const onCount = [...bits].filter(b => b === '1').length;
+            const hrsText = onCount === 0 ? 'Khóa' : `${(onCount * 0.5).toFixed(onCount % 2 ? 1 : 0)}g`;
+            const pill = node('button', undefined, {
+                type: 'button',
+                class: 'day-pill',
+                'aria-pressed': d === dayIdx ? 'true' : 'false',
+                'data-day-index': String(d),
+            });
+            pill.append(node('span', DAY_SHORT[d]), node('span', hrsText, {class: 'day-pill-hours'}));
+            pill.onclick = () => {
+                this.selectedMobileDay = d;
+                this.renderMobileSchedule();
+            };
+            pills.append(pill);
+        }
+        holder.append(pills);
+
+        const currentBits = getDayBits(dayIdx);
+        const intervals = bitsToIntervals(currentBits);
+
+        holder.append(node('strong', `${DAY_NAMES[dayIdx]} — ${intervals.length ? `${intervals.length} khung giờ cho phép` : 'Khóa cả ngày'}`, {style: 'display:block;font-size:14px;'}));
+        const preview = node('div', undefined, {class: 'day-timeline-preview', 'aria-hidden': 'true'});
+        for (let i = 0; i < 48; i++) {
+            preview.append(node('span', '', {class: `day-timeline-slot${currentBits[i] === '1' ? ' is-on' : ''}`}));
+        }
+        const axis = node('div', undefined, {class: 'day-timeline-axis'});
+        for (const mark of ['00:00', '06:00', '12:00', '18:00', '24:00']) axis.append(node('span', mark));
+        holder.append(preview, axis);
+
+        const list = node('div', undefined, {class: 'interval-list'});
+        if (!intervals.length) {
+            list.append(node('p', 'Ngày này đang khóa hoàn toàn. Nhấn "Thêm khung giờ" để mở thời gian sử dụng.', {class: 'empty-state'}));
+        } else {
+            intervals.forEach((seg, idx) => {
+                const row = node('div', undefined, {class: 'interval-row'});
+                const startSel = timeSelect(seg.start, {min: 0, max: 47, ariaLabel: `Giờ bắt đầu khung ${idx + 1}`});
+                const endSel = timeSelect(seg.end, {min: 1, max: 48, ariaLabel: `Giờ kết thúc khung ${idx + 1}`});
+                const onIntervalChange = () => {
+                    const s = Number(startSel.value);
+                    let e = Number(endSel.value);
+                    if (e <= s) e = Math.min(48, s + 1);
+                    const updated = intervals.map((item, i) => (i === idx ? {start: s, end: e} : item));
+                    this.setDayIntervals(dayIdx, updated);
+                };
+                startSel.onchange = onIntervalChange;
+                endSel.onchange = onIntervalChange;
+
+                const removeBtn = node('button', 'Xóa', {type: 'button', class: 'btn-secondary'});
+                removeBtn.onclick = () => {
+                    const updated = intervals.filter((_, i) => i !== idx);
+                    this.setDayIntervals(dayIdx, updated);
+                };
+                row.append(
+                    node('span', 'Từ', {class: 'muted'}),
+                    startSel,
+                    node('span', 'đến', {class: 'interval-sep'}),
+                    endSel,
+                    removeBtn,
+                );
+                list.append(row);
+            });
+        }
+        holder.append(list);
+
+        const actionsBar = node('div', undefined, {class: 'action-bar'});
+        const addBtn = node('button', '+ Thêm khung giờ', {type: 'button', class: 'btn-soft'});
+        addBtn.onclick = () => {
+            let nextStart = 14, nextEnd = 42;
+            if (intervals.length) {
+                const lastEnd = intervals[intervals.length - 1].end;
+                if (lastEnd < 48) {
+                    nextStart = Math.min(47, lastEnd + 1);
+                    nextEnd = Math.min(48, nextStart + 4);
+                } else {
+                    nextStart = 0;
+                    nextEnd = 2;
+                }
+            }
+            this.setDayIntervals(dayIdx, [...intervals, {start: nextStart, end: nextEnd}]);
+        };
+        const fullDayBtn = node('button', 'Mở cả ngày', {type: 'button', class: 'btn-secondary'});
+        fullDayBtn.onclick = () => this.setDayIntervals(dayIdx, [{start: 0, end: 48}]);
+        const lockDayBtn = node('button', 'Khóa cả ngày', {type: 'button', class: 'btn-secondary'});
+        lockDayBtn.onclick = () => this.setDayIntervals(dayIdx, []);
+        actionsBar.append(addBtn, fullDayBtn, lockDayBtn);
+        holder.append(actionsBar);
+
+        const copyBar = node('div', undefined, {class: 'schedule-day-copy-bar'});
+        copyBar.append(node('span', `Sao chép lịch ${DAY_NAMES[dayIdx]} sang:`, {class: 'muted'}));
+        const copyWeekdays = node('button', 'Ngày thường (T2–T6)', {type: 'button', class: 'btn-secondary'});
+        copyWeekdays.onclick = () => this.copyDaySchedule(dayIdx, [0, 1, 2, 3, 4]);
+        const copyWeekend = node('button', 'Cuối tuần (T7–CN)', {type: 'button', class: 'btn-secondary'});
+        copyWeekend.onclick = () => this.copyDaySchedule(dayIdx, [5, 6]);
+        const copyAll = node('button', 'Cả tuần', {type: 'button', class: 'btn-secondary'});
+        copyAll.onclick = () => this.copyDaySchedule(dayIdx, [0, 1, 2, 3, 4, 5, 6]);
+        copyBar.append(copyWeekdays, copyWeekend, copyAll);
+        holder.append(copyBar);
+    }
+
+    renderDesktopCopyBar() {
+        const holder = document.querySelector('#schedule-desktop-copy');
+        if (!holder) return;
+        holder.replaceChildren();
+        const fromSel = node('select', undefined, {'aria-label': 'Chọn ngày nguồn để sao chép lịch'});
+        DAY_NAMES.forEach((name, idx) => fromSel.append(node('option', name, {value: String(idx)})));
+        const btnWeekdays = node('button', 'Sang T2–T6', {type: 'button', class: 'btn-secondary'});
+        btnWeekdays.onclick = () => this.copyDaySchedule(Number(fromSel.value), [0, 1, 2, 3, 4]);
+        const btnWeekend = node('button', 'Sang T7–CN', {type: 'button', class: 'btn-secondary'});
+        btnWeekend.onclick = () => this.copyDaySchedule(Number(fromSel.value), [5, 6]);
+        const btnAll = node('button', 'Sang cả tuần', {type: 'button', class: 'btn-secondary'});
+        btnAll.onclick = () => this.copyDaySchedule(Number(fromSel.value), [0, 1, 2, 3, 4, 5, 6]);
+        holder.append(node('span', 'Sao chép lịch của:', {class: 'muted'}), fromSel, btnWeekdays, btnWeekend, btnAll);
+    }
+
+    renderSafeSearch(entries) {
+        const holder = document.querySelector('#safesearch-status');
+        if (!holder) return;
+        holder.replaceChildren();
+        for (const item of entries || []) {
+            const box = node('div', undefined, {class: 'safesearch-item'});
+            const title = item.provider === 'google' ? 'Google SafeSearch' : (item.provider === 'bing' ? 'Bing SafeSearch' : item.provider);
+            box.append(
+                node('strong', title, {style: 'display:block;margin-bottom:4px;'}),
+                node('div', `Áp dụng cho: ${(item.query_domains || []).join(', ')}`, {class: 'muted', style: 'font-size:12.5px;'}),
+            );
+            if (item.cname) {
+                const tech = node('details', undefined, {class: 'rule-details', style: 'margin-top:6px;'});
+                tech.append(node('summary', 'Thông tin kỹ thuật'));
+                const line = node('div', 'Ánh xạ chuyển hướng: ', {class: 'muted', style: 'margin-top:4px;'});
+                line.append(node('code', item.cname));
+                tech.append(line);
+                box.append(tech);
+            }
+            holder.append(box);
+        }
+    }
+
     rules(id, values, kind) {
         const holder = document.querySelector(id), rows = [];
         const columns = kind === 'app'
@@ -84,24 +568,155 @@ export class PolicyEditor {
                 : kind === 'domain'
                     ? ['domain', 'category', 'action', 'daily_limit_seconds']
                     : ['category', 'action', 'daily_limit_seconds'];
-        const redraw = () => {
-            const headers = [...columns.map(key => COLUMN_LABELS[key] || key)];
-            const bodyRows = rows.map(row => [...columns.map(key => row[key])]);
-            if (kind !== 'category') {
-                headers.push('Thao tác');
-                bodyRows.forEach((cells, idx) => cells.push(rows[idx].remove));
+
+        const matchesFilter = row => {
+            if (kind === 'app') {
+                const q = this._filters.appSearch;
+                if (q) {
+                    const rawName = row.process_name.value.toLowerCase();
+                    const niceName = friendlyAppName(row.process_name.value).toLowerCase();
+                    const hashVal = row.sha256.value.toLowerCase();
+                    if (!rawName.includes(q) && !niceName.includes(q) && !hashVal.includes(q)) return false;
+                }
+                if (this._filters.appAction && row.action.value !== this._filters.appAction) return false;
+                if (this._filters.appGroup && row.group.value !== this._filters.appGroup) return false;
             }
-            const grid = table(headers, bodyRows);
-            grid.className = 'rule-table'; holder.replaceChildren(grid);
-            if (kind !== 'category') {
-                const add = node('button', kind === 'app_group' ? 'Thêm ngân sách nhóm' : 'Thêm quy tắc', {type: 'button'});
-                add.onclick = () => {
-                    append(kind === 'app_group' ? {group: 'games', daily_limit_seconds: 2700} : {action: 'block', category: 'unclassified', group: ''});
-                    redraw();
-                };
-                holder.append(add);
+            if (kind === 'domain') {
+                const q = this._filters.domainSearch;
+                if (q && !row.domain.value.toLowerCase().includes(q)) return false;
+                if (this._filters.domainAction && row.action.value !== this._filters.domainAction) return false;
             }
+            return true;
         };
+
+        const syncLimitAvailability = row => {
+            if (!row.action || !row.daily_limit_seconds) return;
+            const allowsLimit = row.action.value === 'allow';
+            row.daily_limit_seconds.disabled = !allowsLimit;
+            row.daily_limit_seconds.placeholder = allowsLimit ? 'Không giới hạn' : 'Chỉ dùng khi cho phép';
+            if (!allowsLimit) row.daily_limit_seconds.value = '';
+        };
+
+        const redraw = () => {
+            holder.replaceChildren();
+            const visibleRows = rows.filter(matchesFilter);
+
+            if (kind === 'category') {
+                const list = node('div', undefined, {class: 'rule-card-list'});
+                for (const row of visibleRows) {
+                    syncLimitAvailability(row);
+                    const catKey = row.category.value;
+                    const [actText, actCls] = ACTION_BADGE_MAP[row.action.value] || [row.action.value, 'badge-neutral'];
+                    const card = node('div', undefined, {class: 'category-row-card'});
+                    const info = node('div');
+                    const titleRow = node('div', undefined, {class: 'category-title-row'});
+                    titleRow.append(
+                        node('span', OPTION_LABELS[catKey] || catKey, {class: 'category-row-title'}),
+                        node('span', actText, {class: `badge ${actCls}`}),
+                    );
+                    info.append(
+                        titleRow,
+                        node('div', CATEGORY_DESCRIPTIONS[catKey] || '', {class: 'category-row-desc'}),
+                    );
+                    const actWrap = node('label', 'Quy tắc');
+                    actWrap.append(row.action);
+                    const limWrap = node('label', 'Giới hạn (phút/ngày)', {
+                        class: row.action.value === 'allow' ? '' : 'field-disabled',
+                    });
+                    limWrap.append(row.daily_limit_seconds);
+                    card.append(info, actWrap, limWrap);
+                    list.append(card);
+                }
+                holder.append(list);
+                return;
+            }
+
+            if (!visibleRows.length) {
+                const emptyText = rows.length
+                    ? 'Không có quy tắc nào khớp với bộ lọc hiện tại.'
+                    : (kind === 'app'
+                        ? 'Chưa có quy tắc riêng cho ứng dụng nào. Mọi ứng dụng đang tuân theo giới hạn thời gian chung.'
+                        : kind === 'domain'
+                            ? 'Chưa có quy tắc riêng cho trang web nào. Trang web đang được lọc theo 6 nhóm nội dung và danh sách an toàn.'
+                            : 'Chưa thiết lập giới hạn riêng theo nhóm ứng dụng.');
+                holder.append(node('p', emptyText, {class: 'empty-state'}));
+            } else {
+                const list = node('div', undefined, {class: 'rule-card-list'});
+                for (const row of visibleRows) {
+                    syncLimitAvailability(row);
+                    const card = node('div', undefined, {class: 'rule-card'});
+                    if (kind === 'app') {
+                        const head = node('div', undefined, {class: 'app-rule-head'});
+                        const left = node('div', undefined, {class: 'app-rule-identity'});
+                        const displayName = row.process_name.value.trim()
+                            ? friendlyAppName(row.process_name.value)
+                            : 'Ứng dụng mới';
+                        const [actText, actCls] = ACTION_BADGE_MAP[row.action.value] || [row.action.value, 'badge-neutral'];
+                        const titleBox = node('div');
+                        titleBox.append(
+                            node('div', displayName, {class: 'app-rule-title'}),
+                            node('div', row.process_name.value.trim() || 'Chưa nhập tên tệp ứng dụng', {class: 'app-rule-sub'}),
+                        );
+                        left.append(appBadgeGlyph(row.process_name.value), titleBox);
+                        head.append(left, node('span', actText, {class: `badge ${actCls}`}));
+                        card.append(head);
+
+                        const grid = node('div', undefined, {class: 'rule-card-grid'});
+                        const aLbl = node('label', 'Quy tắc'); aLbl.append(row.action);
+                        const gLbl = node('label', 'Nhóm ứng dụng'); gLbl.append(row.group);
+                        const lLbl = node('label', 'Giới hạn riêng (phút/ngày)', {
+                            class: row.action.value === 'allow' ? '' : 'field-disabled',
+                        });
+                        lLbl.append(row.daily_limit_seconds);
+                        grid.append(aLbl, gLbl, lLbl);
+                        card.append(grid);
+
+                        const foot = node('div', undefined, {class: 'rule-card-footer'});
+                        const details = node('details', undefined, {class: 'rule-details'});
+                        if (!row.sha256.value || !row.process_name.value) details.setAttribute('open', '');
+                        details.append(node('summary', row.sha256.value && row.process_name.value
+                            ? 'Cài đặt nhận diện nâng cao (Tên tiến trình & SHA-256)'
+                            : 'Nhập tên tệp thực thi & mã SHA-256 (bắt buộc)'));
+                        const dBody = node('div', undefined, {class: 'rule-details-body'});
+                        const pLbl = node('label', 'Tên tiến trình Windows (.exe)'); pLbl.append(row.process_name);
+                        const hLbl = node('label', 'Mã băm SHA-256 tệp thực thi (64 ký tự — giúp nhận diện ngay cả khi đổi tên tệp)');
+                        hLbl.append(row.sha256);
+                        dBody.append(pLbl, hLbl);
+                        details.append(dBody);
+                        foot.append(details, row.remove);
+                        card.append(foot);
+                    } else if (kind === 'domain') {
+                        const grid = node('div', undefined, {class: 'rule-card-grid'});
+                        const dLbl = node('label', 'Tên miền (gồm cả tên miền con)'); dLbl.append(row.domain);
+                        const cLbl = node('label', 'Nhóm nội dung'); cLbl.append(row.category);
+                        const aLbl = node('label', 'Quy tắc'); aLbl.append(row.action);
+                        const lLbl = node('label', 'Giới hạn (phút/ngày)', {
+                            class: row.action.value === 'allow' ? '' : 'field-disabled',
+                        });
+                        lLbl.append(row.daily_limit_seconds);
+                        grid.append(dLbl, cLbl, aLbl, lLbl);
+                        card.append(grid);
+                        const foot = node('div', undefined, {class: 'rule-card-footer'});
+                        foot.append(node('span', 'Áp dụng cho tên miền chính và tất cả tên miền con.', {class: 'muted', style: 'font-size:12px;'}), row.remove);
+                        card.append(foot);
+                    } else if (kind === 'app_group') {
+                        const grid = node('div', undefined, {class: 'rule-card-grid'});
+                        const gLbl = node('label', 'Nhóm ứng dụng'); gLbl.append(row.group);
+                        const lLbl = node('label', 'Giới hạn riêng (phút/ngày)'); lLbl.append(row.daily_limit_seconds);
+                        grid.append(gLbl, lLbl);
+                        card.append(grid);
+                        const foot = node('div', undefined, {class: 'rule-card-footer'});
+                        foot.append(node('span', 'Để trống nếu không giới hạn riêng (vẫn tính trong tổng giới hạn ngày).', {class: 'muted', style: 'font-size:12px;'}), row.remove);
+                        card.append(foot);
+                    }
+                    list.append(card);
+                }
+                holder.append(list);
+            }
+
+            if (kind === 'app') this.renderDetectedApps();
+        };
+
         const append = value => {
             const row = {};
             columns.forEach(key => {
@@ -110,85 +725,148 @@ export class PolicyEditor {
                 else if (key === 'group') row[key] = select(kind === 'app' ? ['', ...appGroups] : appGroups, value[key] || (kind === 'app' ? '' : 'games'));
                 else row[key] = node('input', undefined, {type: key === 'daily_limit_seconds' ? 'number' : 'text'});
                 row[key].setAttribute('aria-label', `${kind} ${key}`);
-                if (key === 'daily_limit_seconds') { Object.assign(row[key], {min: '0', max: '1440', step: 'any', value: value[key] == null ? '' : value[key] / 60}); }
-                else if (!['action', 'category', 'group'].includes(key)) { row[key].required = true; row[key].value = value[key] || ''; if (key === 'sha256') row[key].pattern = '[a-fA-F0-9]{64}'; }
+                if (key === 'daily_limit_seconds') {
+                    Object.assign(row[key], {
+                        min: '0', max: '1440', step: 'any',
+                        placeholder: 'Không giới hạn',
+                        value: value[key] == null ? '' : String(value[key] / 60),
+                    });
+                } else if (!['action', 'category', 'group'].includes(key)) {
+                    row[key].required = true;
+                    row[key].value = value[key] || '';
+                    if (key === 'sha256') {
+                        row[key].pattern = '[a-fA-F0-9]{64}';
+                        row[key].placeholder = '64 ký tự hex (SHA-256)';
+                        row[key].setAttribute('class', 'mono-input');
+                    } else if (key === 'process_name') {
+                        row[key].placeholder = 'Ví dụ: roblox.exe';
+                    } else if (key === 'domain') {
+                        row[key].placeholder = 'Ví dụ: youtube.com';
+                    }
+                }
                 if (key === 'category' && kind === 'category') row[key].disabled = true;
             });
+            if (row.action && typeof row.action.addEventListener === 'function') {
+                row.action.addEventListener('change', () => {
+                    syncLimitAvailability(row);
+                    redraw();
+                });
+            }
             row.remove = kind === 'category' ? node('span', '') : node('button', 'Xóa', {type: 'button', class: 'btn-secondary'});
-            row.remove.onclick = () => { rows.splice(rows.indexOf(row), 1); redraw(); }; rows.push(row);
+            row.remove.onclick = () => { rows.splice(rows.indexOf(row), 1); this.setDirty(true); redraw(); };
+            rows.push(row);
         };
-        values.forEach(append); redraw();
+
+        this._adders[kind] = initial => {
+            append(initial || (kind === 'app_group'
+                ? {group: 'games', daily_limit_seconds: 2700}
+                : {action: 'block', category: 'unclassified', group: ''}));
+            this.setDirty(true);
+            redraw();
+        };
+
+        values.forEach(append);
+        if (kind === 'category') this._categoryRows = rows;
+        this._redrawers[kind] = redraw;
+        redraw();
+
         this.groups[kind] = () => rows.map(row => Object.fromEntries(columns.map(key => [
             key,
             key === 'daily_limit_seconds'
-                ? (row[key].value === '' ? null : Math.round(Number(row[key].value) * 60))
+                ? ((row.action && row.action.value !== 'allow') || row[key].value === '' ? null : Math.round(Number(row[key].value) * 60))
                 : key === 'group' && kind === 'app'
                     ? (row[key].value || null)
                     : row[key].value,
         ])));
     }
+
     load(result) {
         this.current = result;
         const p = result.policy, form = this.form;
-        form.elements.weekday.value = p.daily_quotas.weekday_seconds / 60; form.elements.weekend.value = p.daily_quotas.weekend_seconds / 60;
-        form.elements.key_id.value = p.key_id; form.elements.schools.value = p.nt6_allowlist.school_portals.join('\n');
-        document.querySelector('#timezone').textContent = p.timezone;
-        document.querySelector('#policy-state').textContent = result.published
-            ? `Đã phát hành phiên bản v${p.policy_version}. Lưu sẽ phát hành phiên bản v${p.policy_version + 1}.`
-            : 'Chưa phát hành chính sách. Xem lại cấu hình mặc định cho trẻ 6–11 tuổi trước khi phát hành phiên bản 1.';
-        const dayNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+        form.elements.weekday.value = p.daily_quotas.weekday_seconds / 60;
+        form.elements.weekend.value = p.daily_quotas.weekend_seconds / 60;
+        form.elements.key_id.value = p.key_id;
+        form.elements.schools.value = p.nt6_allowlist.school_portals.join('\n');
+        const tzEl = document.querySelector('#timezone');
+        if (tzEl) tzEl.textContent = p.timezone;
+        const stateText = result.published
+            ? `Đang áp dụng phiên bản ${p.policy_version}. Nhấn "Lưu & áp dụng" sau khi chỉnh sửa.`
+            : 'Đang hiển thị gợi ý mặc định cho trẻ 6–11 tuổi. Nhấn "Lưu & áp dụng" để kích hoạt trên thiết bị.';
+        const stateEl = document.querySelector('#policy-state');
+        if (stateEl) stateEl.textContent = stateText;
+        const stateAppsEl = document.querySelector('#policy-state-apps');
+        if (stateAppsEl) stateAppsEl.textContent = stateText;
+
         this.slots = [...p.weekly_schedule].map((bit, index) => {
             const input = node('input', undefined, {
                 type: 'checkbox',
-                'aria-label': `${dayNames[Math.floor(index / 48)]} ${String(Math.floor(index % 48 / 2)).padStart(2, '0')}:${index % 2 ? '30' : '00'}`,
+                'aria-label': `${DAY_NAMES[Math.floor(index / 48)]} ${formatSlotClock(index % 48)}`,
             });
             input.checked = bit === '1';
             return input;
         });
-        const scheduleEl = document.querySelector('#schedule');
-        const grid = table(
-            ['Ngày', ...Array.from({length: 48}, (_, i) => `${Math.floor(i / 2)}:${i % 2 ? '30' : '00'}`)],
-            ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((day, i) => [day, ...this.slots.slice(i * 48, (i + 1) * 48)]),
-        );
-        scheduleEl.replaceChildren(grid);
-        if (typeof grid.addEventListener === 'function' && typeof window !== 'undefined') {
-            let paintValue = null;
-            const stopPaint = () => { paintValue = null; };
-            grid.addEventListener('pointerdown', event => {
-                const input = event.target?.tagName === 'INPUT' ? event.target : event.target?.querySelector?.('input[type="checkbox"]');
-                if (!input) return;
-                if (event.target !== input) {
-                    input.checked = !input.checked;
-                    this.setDirty(true);
-                }
-                paintValue = event.target === input ? !input.checked : input.checked;
-            });
-            grid.addEventListener('pointerover', event => {
-                if (paintValue === null || !(event.buttons & 1)) return;
-                const input = event.target?.tagName === 'INPUT' ? event.target : event.target?.querySelector?.('input[type="checkbox"]');
-                if (input && input.checked !== paintValue) {
-                    input.checked = paintValue;
-                    this.setDirty(true);
-                }
-            });
-            window.addEventListener('pointerup', stopPaint, {once: false});
-        }
-        this.rules('#app-rules', p.app_rules || [], 'app'); this.rules('#app-group-rules', p.app_group_rules || [], 'app_group'); this.rules('#domain-rules', p.domain_rules || [], 'domain'); this.rules('#category-rules', p.category_rules, 'category');
+
+        this.renderDesktopSchedule();
+        this.renderDesktopCopyBar();
+        this.renderMobileSchedule();
+        this.renderSafeSearch(p.safesearch || []);
+
+        this.rules('#app-rules', p.app_rules || [], 'app');
+        this.rules('#app-group-rules', p.app_group_rules || [], 'app_group');
+        this.rules('#domain-rules', p.domain_rules || [], 'domain');
+        this.rules('#category-rules', p.category_rules, 'category');
+        this.renderDetectedApps();
         this.setDirty(false);
     }
+
+    validateBeforePublish() {
+        const wd = Number(this.form.elements.weekday.value);
+        const we = Number(this.form.elements.weekend.value);
+        if (!Number.isFinite(wd) || wd < 0 || wd > 1440) {
+            return {ok: false, tab: 'screen-time', message: 'Giới hạn ngày thường phải từ 0 đến 1440 phút.'};
+        }
+        if (!Number.isFinite(we) || we < 0 || we > 1440) {
+            return {ok: false, tab: 'screen-time', message: 'Giới hạn cuối tuần phải từ 0 đến 1440 phút.'};
+        }
+        const schools = this.form.elements.schools.value.split(/\s+/).filter(Boolean);
+        if (!schools.length) {
+            return {ok: false, tab: 'apps-web', subtab: 'websites', message: 'Cần có ít nhất một tên miền cổng trường học được ưu tiên mở.'};
+        }
+        for (const rule of this.groups.app?.() || []) {
+            if (!rule.process_name.trim()) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: 'Vui lòng nhập tên tiến trình (.exe) cho mọi quy tắc ứng dụng.'};
+            }
+            if (!/^[a-fA-F0-9]{64}$/.test(rule.sha256.trim())) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Mã SHA-256 của "${rule.process_name}" cần đủ 64 ký tự hợp lệ (0–9, a–f).`};
+            }
+        }
+        for (const rule of this.groups.domain?.() || []) {
+            if (!rule.domain.trim()) {
+                return {ok: false, tab: 'apps-web', subtab: 'websites', message: 'Vui lòng nhập tên miền cho mọi quy tắc trang web.'};
+            }
+        }
+        return {ok: true};
+    }
+
     value() {
         if (!this.current) throw Error('Hãy chọn thiết bị trước.');
         const p = structuredClone(this.current.policy), now = new Date();
-        p.policy_id = crypto.randomUUID(); p.policy_version += this.current.published ? 1 : 0;
-        p.issued_at = now.toISOString(); p.expires_at = new Date(now.getTime() + 7*86400000).toISOString();
+        p.policy_id = crypto.randomUUID();
+        p.policy_version += this.current.published ? 1 : 0;
+        p.issued_at = now.toISOString();
+        p.expires_at = new Date(now.getTime() + 7 * 86400000).toISOString();
         p.key_id = this.form.elements.key_id.value;
-        p.daily_quotas = {weekday_seconds: Math.round(this.form.elements.weekday.value * 60), weekend_seconds: Math.round(this.form.elements.weekend.value * 60)};
+        p.daily_quotas = {
+            weekday_seconds: Math.round(Number(this.form.elements.weekday.value) * 60),
+            weekend_seconds: Math.round(Number(this.form.elements.weekend.value) * 60),
+        };
         p.weekly_schedule = this.slots.map(input => input.checked ? '1' : '0').join('');
         p.nt6_allowlist.school_portals = this.form.elements.schools.value.split(/\s+/).filter(Boolean);
         p.nt6_allowlist.hotline_domain = 'tongdai111.vn';
-        p.app_rules = this.groups.app().map(rule => ({...rule, sha256: rule.sha256.toLowerCase()}));
+        p.app_rules = this.groups.app().map(rule => ({...rule, sha256: rule.sha256.trim().toLowerCase(), process_name: rule.process_name.trim()}));
         p.app_group_rules = this.groups.app_group();
-        p.domain_rules = this.groups.domain(); p.category_rules = this.groups.category();
+        p.domain_rules = this.groups.domain().map(rule => ({...rule, domain: rule.domain.trim().toLowerCase()}));
+        p.category_rules = this.groups.category();
         return p;
     }
 }

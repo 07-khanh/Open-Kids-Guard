@@ -6,16 +6,37 @@ const {pathToFileURL} = require('node:url');
 const root = path.resolve(__dirname, '..');
 const apiURL = pathToFileURL(path.join(root, 'backend/app/assets/v1-api.js')).href;
 const qrURL = pathToFileURL(path.join(root, 'backend/app/assets/qr-svg.js')).href;
+const reportsURL = pathToFileURL(path.join(root, 'backend/app/assets/v1-reports.js')).href;
+const termsURL = pathToFileURL(path.join(root, 'backend/app/assets/ogk-terminology.js')).href;
 async function moduleAt(relative) {
     let code = await fs.readFile(path.join(root, relative), 'utf8');
+    const dir = path.dirname(path.join(root, relative));
     code = code
         .replaceAll("'/assets/v1-api.js'", JSON.stringify(apiURL))
         .replaceAll("'./v1-api.js'", JSON.stringify(apiURL))
-        .replaceAll("'/assets/qr-svg.js'", JSON.stringify(qrURL));
+        .replaceAll("'/assets/qr-svg.js'", JSON.stringify(qrURL))
+        .replaceAll("'/assets/v1-reports.js'", JSON.stringify(reportsURL))
+        .replaceAll("'/assets/ogk-terminology.js'", JSON.stringify(termsURL))
+        .replaceAll("'./ogk-terminology.js'", JSON.stringify(termsURL));
+    // Resolve local sibling imports (e.g. ./device-status.js, ./onboarding-guide.js) recursively as data URLs
+    const matches = [...code.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)];
+    for (const m of matches) {
+        const subRel = path.relative(root, path.join(dir, m[1]));
+        let subCode = await fs.readFile(path.join(root, subRel), 'utf8');
+        subCode = subCode
+            .replaceAll("'/assets/v1-api.js'", JSON.stringify(apiURL))
+            .replaceAll("'./v1-api.js'", JSON.stringify(apiURL))
+            .replaceAll("'/assets/qr-svg.js'", JSON.stringify(qrURL))
+            .replaceAll("'/assets/v1-reports.js'", JSON.stringify(reportsURL))
+            .replaceAll("'/assets/ogk-terminology.js'", JSON.stringify(termsURL))
+            .replaceAll("'./ogk-terminology.js'", JSON.stringify(termsURL));
+        const subDataUrl = 'data:text/javascript;base64,' + Buffer.from(subCode).toString('base64');
+        code = code.replaceAll(`'${m[1]}'`, JSON.stringify(subDataUrl));
+    }
     return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 }
 class Element {
-    constructor(tag) { this.tag = tag; this.childNodes = []; this.attributes = {}; this.value = ''; this.checked = false; this._text = ''; }
+    constructor(tag) { this.tag = tag; this.childNodes = []; this.attributes = {}; this.style = {}; this.value = ''; this.checked = false; this._text = ''; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     append(...values) { this.childNodes.push(...values); }
     replaceChildren(...values) { this.childNodes = values; this._text = ''; }
@@ -107,7 +128,7 @@ test('shared parent/child report view paginates history, separates lists and ren
     const holder = new Element('div');
     await loadTransparency(api,'child-id',holder);
     assert.ok(calls.includes('children/child-id/audit?offset=100'));
-    for (const text of ['Top 10 ứng dụng','Top 10 trang web','lesson.exe','pbskids.org','Nhật ký thay đổi quy tắc',hostile]) assert.ok(holder.textContent.includes(text),text);
+    for (const text of ['Top 10 ứng dụng','Top 10 trang web','lesson.exe','pbskids.org','Lịch sử thay đổi quy tắc',hostile]) assert.ok(holder.textContent.includes(text),text);
     const all = value => [value,...value.childNodes.flatMap(item => item instanceof Element ? all(item) : [])];
     assert.ok(!all(holder).some(element => element.tag === 'img'));
     assert.ok(!all(holder).some(element => element.tag === 'pre'));
@@ -153,7 +174,7 @@ test('device status refresh updates last-contact timestamps in place without dis
     assert.equal(first.selectedChanged, true);
     const initialOption = select.childNodes[0];
     const firstStatus = statusLine.textContent;
-    assert.match(firstStatus, /Thiết bị đang chọn liên hệ lần cuối:/);
+    assert.match(firstStatus, /Kết nối gần nhất:/);
 
     // Heartbeat refresh updates option text in place without replacing nodes or changing selection.
     const second = await refreshDeviceStatus(api, 'child-1', select, statusLine);
@@ -169,7 +190,7 @@ test('device status refresh updates last-contact timestamps in place without dis
     assert.equal(third.selected, 'dev-1');
     assert.equal(third.selectedChanged, false);
     assert.equal(select.childNodes.length, 2);
-    assert.match(select.childNodes[1].textContent, /chưa có tín hiệu/);
+    assert.match(select.childNodes[1].textContent, /Chưa kết nối/);
 
     // Unsaved edits in PolicyEditor remain intact throughout all refreshes.
     const unsaved = editor.value();
@@ -239,7 +260,7 @@ test('child request submission surfaces actionable stale-session/CSRF and networ
     assert.equal(h1.reauthButton.hidden, false);
     assert.equal(h1.feedbackEl.attributes['data-state'], 'error');
     assert.match(h1.feedbackEl.textContent, /403: CSRF verification failed/);
-    assert.match(h1.feedbackEl.textContent, /Nothing was sent/);
+    assert.match(h1.feedbackEl.textContent, /Chưa có dữ liệu nào được gửi đi/);
     assert.equal(h1.statuses.at(-1).state, 'error');
 
     // 2. Expired session (401) -> single attempt, draft kept, manual reauth shown.
@@ -277,8 +298,8 @@ test('child request submission surfaces actionable stale-session/CSRF and networ
     assert.equal(r3.staleSession, false);
     assert.equal(h3.reauthButton.hidden, true);
     assert.equal(h3.getResetCount(), 0);
-    assert.match(h3.feedbackEl.textContent, /Delivery is uncertain/);
-    assert.match(h3.feedbackEl.textContent, /avoid duplicates/);
+    assert.match(h3.feedbackEl.textContent, /Trạng thái gửi chưa xác định/);
+    assert.match(h3.feedbackEl.textContent, /tránh trùng lặp/);
 
     // 4. 201 Created followed by refresh failure -> form cleared, explicitly tells child
     //    the request WAS saved so they do not resend a duplicate.
@@ -298,8 +319,8 @@ test('child request submission surfaces actionable stale-session/CSRF and networ
     assert.equal(r4.refreshed, false);
     assert.equal(h4.getResetCount(), 1);
     assert.equal(h4.reasonInput.value, '');
-    assert.match(h4.feedbackEl.textContent, /WAS saved/);
-    assert.match(h4.feedbackEl.textContent, /avoid duplicates/);
+    assert.match(h4.feedbackEl.textContent, /ĐÃ được lưu/);
+    assert.match(h4.feedbackEl.textContent, /tránh gửi trùng/);
 
     // 5. 201 Created + refresh success -> single POST, green confirmation, reauth hidden.
     fetchCalls = 0;
@@ -349,14 +370,14 @@ test('child dashboard extension connect probes bridge liveness, reconnects re-in
     assert.deepEqual(r1, {connected: false, reason: 'stale_bridge'});
     assert.equal(e1.minted.length, 0);
     assert.equal(e1.statuses.at(-1).state, 'error');
-    assert.match(e1.statuses.at(-1).text, /Reload this page/i);
+    assert.match(e1.statuses.at(-1).text, /tải lại trang/i);
 
     // 2. Missing bridge (extension disabled/uninstalled) -> does NOT mint token, shows explicit enable + reload instruction.
     const e2 = makeEnv(() => {});
     const r2 = await connectExtensionBridge({...e2, pingTimeoutMs: 40, connectTimeoutMs: 60, pollIntervalMs: 10});
     assert.deepEqual(r2, {connected: false, reason: 'no_bridge'});
     assert.equal(e2.minted.length, 0);
-    assert.match(e2.statuses.at(-1).text, /reload this page/i);
+    assert.match(e2.statuses.at(-1).text, /tải lại trang/i);
 
     // 3. Old stale world writes 'stale' first, newly re-injected live world writes 'ready' 15ms later -> reconnects!
     const e3 = makeEnv((evt, ds) => {
@@ -381,7 +402,7 @@ test('child dashboard extension connect probes bridge liveness, reconnects re-in
     const r4 = await connectExtensionBridge({...e4, pingTimeoutMs: 150, connectTimeoutMs: 250, pollIntervalMs: 10});
     assert.deepEqual(r4, {connected: false, reason: 'rejected'});
     assert.equal(e4.statuses.at(-1).state, 'error');
-    assert.match(e4.statuses.at(-1).text, /rejected/i);
+    assert.match(e4.statuses.at(-1).text, /từ chối kết nối/i);
 });
 test('guided onboarding checklist, command error formatting, and schedule presets work cleanly', async () => {
     const elements = dom();
@@ -395,14 +416,14 @@ test('guided onboarding checklist, command error formatting, and schedule preset
     const step1 = renderOnboardingGuide(holder, {childrenCount: 0, devices: [], selectedDevice: null, policyPublished: false});
     assert.equal(step1.complete, false);
     assert.equal(step1.nextIndex, 0);
-    assert.match(holder.textContent, /Guided household setup/);
+    assert.match(holder.textContent, /Hoàn tất thiết lập ban đầu/);
 
-    const step3 = computeOnboardingSteps({childrenCount: 1, devices: [{id: 'd1', last_seen: null}], selectedDevice: {id: 'd1', last_seen: null}, policyPublished: false});
+    const step3 = computeOnboardingSteps({childrenCount: 1, devices: [{id: 'd1', last_seen: 1700000100}], selectedDevice: {id: 'd1', last_seen: 1700000100}, policyPublished: false});
     assert.equal(step3.nextIndex, 2);
 
-    const complete = renderOnboardingGuide(holder, {childrenCount: 1, devices: [{id: 'd1', last_seen: 1700000100}], selectedDevice: {id: 'd1', last_seen: 1700000100}, policyPublished: true});
+    const complete = renderOnboardingGuide(holder, {childrenCount: 1, devices: [{id: 'd1', last_seen: 1700000100, has_pin: true}], selectedDevice: {id: 'd1', last_seen: 1700000100, has_pin: true}, policyPublished: true});
     assert.equal(complete.complete, true);
-    assert.match(holder.textContent, /Household setup complete/);
+    assert.match(holder.textContent, /Thiết lập ban đầu đã hoàn tất/);
 
     // Verify schedule presets (Mon 07:00 = index 14 allowed; Mon 06:30 = index 13 blocked; Sat 07:30 = 5*48+15 blocked in school preset).
     assert.equal(schedulePresetBit('school', 13), false);
@@ -494,7 +515,7 @@ test('Step 8 UX helpers classify device connection state, command badges, onboar
     assert.equal(deviceConnectionState({id: '11111111-1111-4111-8111-111111111111', last_seen: 500}, 1000).state, 'offline');
     const label = formatDeviceLabel({id: '11111111-1111-4111-8111-111111111111', last_seen: 980}, 1000);
     assert.match(label, /Trực tuyến/);
-    assert.match(label, /11111111/);
+    assert.match(label, /Máy tính Windows/);
     assert.equal(label.includes('11111111-1111-4111-8111-111111111111'), false);
 
     const pendingBadge = renderCommandBadge({status: 'pending'});
@@ -504,13 +525,13 @@ test('Step 8 UX helpers classify device connection state, command badges, onboar
     assert.match(appliedBadge.textContent, /Đã áp dụng/);
     const failedBadge = renderCommandBadge({status: 'failed', error_code: 'tray_unavailable'});
     assert.match(failedBadge.textContent, /Thất bại/);
-    assert.match(failedBadge.textContent, /Biểu tượng khay/);
+    assert.match(failedBadge.textContent, /Biểu tượng ứng dụng/);
 
     const container = new Element('div');
     renderOnboardingGuide(container, {
         childrenCount: 1,
-        devices: [{id: 'd1', last_seen: 980}],
-        selectedDevice: {id: 'd1', last_seen: 980},
+        devices: [{id: 'd1', last_seen: 980, has_pin: true}],
+        selectedDevice: {id: 'd1', last_seen: 980, has_pin: true},
         policyPublished: true,
     });
     assert.equal(container.childNodes[0].tag, 'details');
@@ -628,8 +649,8 @@ test('dedicated 2-Step Binding view renders LAN QR, out-of-band hashes, 10-minut
     const checkBtn = allNodes(container).find(el => el.attributes.id === 'binding-check-status');
     assert.ok(checkBtn);
     await checkBtn.onclick();
-    assert.match(container.textContent, /Đã ghép đôi thành công/);
-    assert.match(container.textContent, /new-dev-/);
+    assert.match(container.textContent, /Đã kết nối thành công/);
+    assert.match(container.textContent, /Bé Minh/);
 
     const backBtn = allNodes(container).find(el => el.attributes.id === 'binding-back');
     assert.ok(backBtn);
@@ -637,4 +658,275 @@ test('dedicated 2-Step Binding view renders LAN QR, out-of-band hashes, 10-minut
     assert.equal(closed, 1);
     assert.equal(controller.active, false);
     assert.equal(openedPolicy, null);
+});
+
+test('child companion views render calm schedule summaries, hero ring, safe requests, and NT6 rules without admin clutter', async () => {
+    dom();
+    const {
+        summarizeWeeklySchedule,
+        renderHomeHero,
+        renderTodayScheduleCard,
+        renderMyUsage,
+        renderMyRequestsHistory,
+        renderMyRules,
+    } = await moduleAt('child-app/child-views.js');
+
+    const weekday = '0'.repeat(14) + '1'.repeat(28) + '0'.repeat(6); // 07:00 - 21:00
+    const weekend = '0'.repeat(16) + '1'.repeat(27) + '0'.repeat(5); // 08:00 - 21:30
+    const schedule = weekday.repeat(5) + weekend.repeat(2);
+    const grouped = summarizeWeeklySchedule(schedule);
+    assert.deepEqual(grouped, [
+        {label: 'Thứ 2 – Thứ 6', hours: '07:00 – 21:00'},
+        {label: 'Thứ 7 – Chủ nhật', hours: '08:00 – 21:30'},
+    ]);
+
+    const policy = {
+        policy_version: 2,
+        timezone: 'Asia/Ho_Chi_Minh',
+        daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+        weekly_schedule: schedule,
+        nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn'},
+        app_group_rules: [{group: 'games', daily_limit_seconds: 2700}],
+        category_rules: [{category: 'education', action: 'allow', daily_limit_seconds: null}, {category: 'games', action: 'ask', daily_limit_seconds: 1800}],
+        app_rules: [{process_name: 'game.exe', action: 'block'}],
+        domain_rules: [{domain: 'khanacademy.org', action: 'allow'}],
+    };
+    const report = {
+        timezone: 'Asia/Ho_Chi_Minh',
+        today_quota: {
+            remaining_seconds: 3600,
+            used_seconds: 1800,
+            effective_limit_seconds: 5400,
+            base_limit_seconds: 4500,
+            grant_seconds: 900,
+            weekly_schedule: schedule,
+            policy_version: 2,
+        },
+        daily: [{day: '2026-12-23', overall_seconds: 1800}],
+        weekly: [{week_start: '2026-12-21', overall_seconds: 1800}],
+        top_apps: [{subject: 'study.exe', duration_sec: 1200}],
+        top_domains: [{subject: 'khanacademy.org', duration_sec: 600}],
+    };
+    const hostile = '<img src=x onerror=alert(1)>';
+    const requests = [{request_id: 'r1', status: 'approved', reason: hostile, feedback: 'Đồng ý thêm 15 phút', created_at: '2026-12-23T10:00:00Z'}];
+    const audit = [{ts: '2026-12-23T09:00:00Z', actor: {role: 'parent'}, action: 'override_granted', after: {grant_seconds: 900}}];
+
+    const hero = new Element('section');
+    renderHomeHero(hero, {report, devices: [{id: 'd1', last_seen: Date.now() / 1000}], policy});
+    assert.match(hero.textContent, /Thời gian còn lại/);
+    assert.match(hero.textContent, /1 giờ/);
+    assert.match(hero.textContent, /\+15p tặng thêm/);
+
+    const schedEl = new Element('section');
+    renderTodayScheduleCard(schedEl, {report, policy});
+    assert.match(schedEl.textContent, /Khung giờ được dùng:/);
+
+    const usageEl = new Element('div');
+    renderMyUsage(usageEl, report);
+    assert.match(usageEl.textContent, /Study/);
+    assert.match(usageEl.textContent, /khanacademy\.org/);
+
+    const reqEl = new Element('div');
+    renderMyRequestsHistory(reqEl, requests);
+    assert.match(reqEl.textContent, /Bố mẹ đã đồng ý/);
+    assert.match(reqEl.textContent, /Đồng ý thêm 15 phút/);
+    assert.ok(reqEl.textContent.includes(hostile));
+
+    const rulesEl = new Element('div');
+    renderMyRules(rulesEl, {policyEnvelope: {published: true, policy}, audit});
+    assert.match(rulesEl.textContent, /moet\.gov\.vn/);
+    assert.match(rulesEl.textContent, /tongdai111\.vn/);
+    assert.match(rulesEl.textContent, /Thứ 2 – Thứ 6/);
+    assert.match(rulesEl.textContent, /\+15 phút/);
+
+    const allNodes = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? allNodes(n) : [])];
+    assert.ok(!allNodes(reqEl).some(n => n.tag === 'img'));
+    assert.ok(!allNodes(rulesEl).some(n => n.tag === 'pre'));
+});
+
+test('mobile weekly schedule interval editor preserves 7x48 30-min resolution, multi-interval days, and day copying', async () => {
+    dom();
+    const {PolicyEditor, bitsToIntervals, intervalsToBits} = await moduleAt('parent-app/policy-editor.js');
+
+    // Multiple intervals in one day at 30-min resolution: 07:00-11:30 (14..23) and 14:30-21:00 (29..42).
+    const bits = intervalsToBits([{start: 14, end: 23}, {start: 29, end: 42}]);
+    assert.equal(bits.length, 48);
+    assert.deepEqual(bitsToIntervals(bits), [{start: 14, end: 23}, {start: 29, end: 42}]);
+
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'p1', parent_id: 'parent', child_id: 'child', device_id: 'device', policy_version: 2,
+            key_id: 'sign-v1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 180, weekend_seconds: 3600},
+            weekly_schedule: '0'.repeat(336),
+            app_rules: [], app_group_rules: [], domain_rules: [],
+            category_rules: categories.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [
+                {provider: 'google', query_domains: ['google.com'], cname: 'forcesafesearch.google.com'},
+                {provider: 'bing', query_domains: ['bing.com'], cname: 'strict.bing.com'},
+            ],
+        },
+    });
+    // Edit Monday via interval API -> updates underlying 336 slots & marks dirty.
+    editor.setDayIntervals(0, [{start: 14, end: 23}, {start: 29, end: 42}]);
+    assert.equal(editor.dirty, true);
+    // Copy Monday to Tuesday..Friday (indices 1..4).
+    editor.copyDaySchedule(0, [1, 2, 3, 4]);
+    const out = editor.value();
+    assert.equal(out.weekly_schedule.length, 336);
+    assert.equal(out.weekly_schedule.slice(0, 48), bits);
+    assert.equal(out.weekly_schedule.slice(4 * 48, 5 * 48), bits);
+    assert.equal(out.weekly_schedule.slice(5 * 48, 6 * 48), '0'.repeat(48));
+    // Verify 3-minute weekday quota survives round-trip cleanly.
+    assert.equal(out.daily_quotas.weekday_seconds, 180);
+});
+
+test('parent redesigned views render accurate DNS vs duration labels, request effect previews, device separation, and safe audit diffs', async () => {
+    dom();
+    const {
+        classifyRequestKind,
+        requestEffectPreview,
+        policySyncSummary,
+        renderActivityReports,
+        renderDevicesList,
+        renderAuditHistory,
+    } = await moduleAt('parent-app/parent-views.js');
+
+    assert.equal(classifyRequestKind('Xin thêm giờ làm bài tập').kind, 'time');
+    assert.equal(classifyRequestKind('Con nghĩ trang này bị chặn nhầm: chess.com').kind, 'appeal');
+    assert.match(requestEffectPreview('add_15m').text, /15 phút/);
+    assert.match(requestEffectPreview('allow_domain', {domain: 'chess.com'}).text, /chess\.com/);
+    assert.equal(requestEffectPreview('deny').tone, 'danger');
+
+    const syncPending = policySyncSummary(
+        {id: 'd1', last_seen: 1000},
+        {published: true, policy: {policy_version: 3, issued_at: new Date(2000 * 1000).toISOString()}},
+    );
+    assert.equal(syncPending.state, 'pending_sync');
+    const syncDone = policySyncSummary(
+        {id: 'd1', last_seen: 3000},
+        {published: true, policy: {policy_version: 3, issued_at: new Date(2000 * 1000).toISOString()}},
+    );
+    assert.equal(syncDone.state, 'synced');
+
+    const repContainer = new Element('div');
+    const sampleReport = {
+        timezone: 'Asia/Ho_Chi_Minh', start: '2026-12-18', days: 7, blocked_attempts: 3,
+        daily: [{day: '2026-12-23', overall_seconds: 1800, app_seconds: 1200, domain_seconds: 600, blocked_apps: 1, blocked_domains: 2}],
+        weekly: [{week_start: '2026-12-21', overall_seconds: 1800}],
+        top_apps: [{subject: 'study.exe', duration_sec: 1200}],
+        top_domains: [{subject: 'khanacademy.org', duration_sec: 600}],
+        domain_queries_top: [{subject: 'cdn.example', count: 14}],
+        blocked_apps_top: [{subject: 'game.exe', count: 1}],
+        blocked_domains_top: [{subject: 'blocked.example', count: 2}],
+        category_seconds: {education: 600},
+    };
+    renderActivityReports(repContainer, {report: sampleReport, requests: [], subtab: 'domains'});
+    assert.match(repContainer.textContent, /không đồng nghĩa lượt truy cập chủ động/);
+    assert.match(repContainer.textContent, /cdn\.example/);
+    renderActivityReports(repContainer, {report: sampleReport, requests: [], subtab: 'blocked'});
+    assert.match(repContainer.textContent, /game\.exe/);
+    assert.match(repContainer.textContent, /blocked\.example/);
+
+    const devContainer = new Element('div');
+    renderDevicesList(devContainer, {
+        devices: [{id: '11111111-1111-4111-8111-111111111111', last_seen: Math.floor(Date.now() / 1000) - 10, latest_policy_version: 3, manual_lock_state: 'locked', has_pin: true, pending_commands_count: 1}],
+        selectedDeviceId: '11111111-1111-4111-8111-111111111111',
+        childName: 'Bé Minh',
+    });
+    assert.match(devContainer.textContent, /Trực tuyến/);
+    assert.match(devContainer.textContent, /Đang khóa thủ công/);
+    assert.match(devContainer.textContent, /Đã thiết lập/);
+
+    const auditContainer = new Element('div');
+    const hostile = '<img src=x onerror=alert(1)>';
+    renderAuditHistory(auditContainer, [{
+        ts: '2026-12-23T10:00:00Z',
+        actor: {role: 'parent', principal_id: 'parent-1'},
+        source_ip: '192.168.1.20',
+        action: 'policy_changed',
+        before: {policy: {policy_version: 1, daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200}}},
+        after: {policy: {policy_version: 2, daily_quotas: {weekday_seconds: 180, weekend_seconds: 7200}}},
+    }], {childName: hostile});
+    assert.match(auditContainer.textContent, /192\.168\.1\.20/);
+    assert.match(auditContainer.textContent, /90 phút/);
+    assert.match(auditContainer.textContent, /3 phút/);
+    assert.ok(auditContainer.textContent.includes(hostile));
+    const allNodes = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? allNodes(n) : [])];
+    assert.ok(!allNodes(auditContainer).some(n => n.tag === 'img'));
+    assert.ok(!allNodes(auditContainer).some(n => n.tag === 'pre'), 'Audit history must not render raw JSON <pre> blocks');
+});
+
+test('UX refinement guarantees: no academic jargon in HTML, honest missing telemetry, visual weekly grid, and structured PIN audit', async () => {
+    const elements = dom();
+    for (const rel of ['parent-app/index.html', 'parent-app/v1-auth.html', 'child-app/index.html', 'child-app/v1.html']) {
+        const html = await fs.readFile(path.join(root, rel), 'utf8');
+        for (const forbidden of [/\bNT[1-6]\b/, /3p \(Kiểm thử\)/, /Ed25519/, /AES-GCM/, /DPAPI/, /\bACL\b/, /Public Suffix List/, /WebSocket/, /Nhịp tim/i, /\(UUID\)/]) {
+            assert.equal(forbidden.test(html), false, `${rel} still contains academic/technical term matching ${forbidden}`);
+        }
+    }
+
+    const {renderOverview, renderAuditHistory, hasReportTelemetry} = await moduleAt('parent-app/parent-views.js');
+    const noTelReport = {
+        timezone: 'Asia/Ho_Chi_Minh', start: '2026-12-18', days: 7, has_telemetry: false,
+        blocked_attempts: 0, daily: [{day: '2026-12-24', overall_seconds: 0, app_seconds: 0, domain_seconds: 0, blocked_apps: 0, blocked_domains: 0, has_telemetry: false}],
+        weekly: [{week_start: '2026-12-21', overall_seconds: 0, has_telemetry: false}],
+        top_apps: [], top_domains: [], category_seconds: {},
+        today_quota: {effective_limit_seconds: 5400, base_limit_seconds: 5400, grant_seconds: 0, used_seconds: 0, remaining_seconds: 5400, policy_version: 1, has_telemetry: false},
+    };
+    assert.equal(hasReportTelemetry(noTelReport, [{id: 'd1', last_seen: null}], {id: 'd1', last_seen: null}), false);
+    const kpiBox = new Element('div');
+    const chartBox = new Element('section');
+    renderOverview({
+        quotaCardsEl: kpiBox, chartCardEl: chartBox,
+        childrenCount: 1, childName: 'Bé Minh',
+        devices: [{id: 'd1', last_seen: null}],
+        selectedDevice: {id: 'd1', last_seen: null},
+        policyEnvelope: {published: true, policy: {policy_version: 1, issued_at: new Date().toISOString()}},
+        report: noTelReport, requests: [],
+    });
+    assert.match(kpiBox.textContent, /Chưa có dữ liệu/);
+    assert.equal(kpiBox.textContent.includes('0 phút'), false);
+    assert.match(chartBox.textContent, /Chưa có dữ liệu hoạt động/);
+
+    const pinAuditEl = new Element('div');
+    renderAuditHistory(pinAuditEl, [{
+        ts: '2026-12-24T07:30:00Z',
+        actor: {role: 'parent', principal_id: 'p1'},
+        source_ip: '127.0.0.1',
+        action: 'credentials_reset',
+        before: null,
+        after: {policy: null, role: null, device_id: 'd1', enabled: true, grant_seconds: null},
+    }], {childName: 'Bé Minh', devices: [{id: 'd1', last_seen: null}]});
+    assert.match(pinAuditEl.textContent, /mã PIN/i);
+    assert.equal(pinAuditEl.textContent.includes('"policy": null'), false);
+    assert.equal(pinAuditEl.textContent.includes('grant_seconds'), false);
+
+    // Visual weekly schedule renders 336 gridcell buttons (not checkbox table)
+    const {PolicyEditor} = await moduleAt('parent-app/policy-editor.js');
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const cats = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'p1', parent_id: 'p', child_id: 'c', device_id: 'd1', policy_version: 1,
+            key_id: 'k1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 180, weekend_seconds: 3600},
+            weekly_schedule: '1'.repeat(336), app_rules: [], app_group_rules: [], domain_rules: [],
+            category_rules: cats.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [],
+        },
+    });
+    const schedRoot = elements.get('#schedule');
+    const allSched = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? allSched(n) : [])];
+    const gridCells = allSched(schedRoot).filter(n => n.attributes?.role === 'gridcell');
+    assert.equal(gridCells.length, 336);
+    assert.equal(allSched(schedRoot).some(n => n.tag === 'input'), false);
 });

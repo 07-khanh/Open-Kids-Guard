@@ -1,9 +1,21 @@
 {
   "manifest_version": 3,
-  "name": "MMT – Theo dõi và lọc web",
-  "description": "Duyệt web tự do có lọc, cảnh báo 18+ và theo dõi hạn mức web.",
+  "name": "OpenGuard Kids — Bảo vệ trình duyệt",
+  "description": "Đồng bộ quy tắc lọc web, thông báo lý do chặn và thời gian sử dụng với OpenGuard Kids.",
   "version": "1.3.0",
-  "action": { "default_popup": "notices.html" },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "notices.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
   "permissions": [
     "alarms",
     "declarativeNetRequest",

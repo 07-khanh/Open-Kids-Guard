@@ -181,26 +181,27 @@ class BlockNoticeManager:
         self._accent_bar = None
         self._history_box = None
 
+        from agent.ui_theme import COLORS, FONTS, apply_brand_icon, draw_brand_shield, make_button, make_card
+
         # Graceful fallback for lightweight unit-test Tk fakes lacking Frame.
         if not hasattr(self.tk, 'Frame'):
             if hasattr(popup, 'configure'):
-                popup.configure(bg='#F5F7FA')
+                popup.configure(bg=COLORS['canvas'])
             self.tk.Label(popup, textvariable=self._headline_var, wraplength=480,
-                          font=('Segoe UI', 12, 'bold'), fg='#1E2433', bg='#F5F7FA',
+                          font=FONTS['brand'], fg=COLORS['text_primary'], bg=COLORS['canvas'],
                           padx=20, pady=12).pack(anchor='w')
             self.tk.Label(popup, textvariable=self._detail_var, wraplength=480,
-                          font=('Segoe UI', 10), fg='#64748B', bg='#F5F7FA',
+                          font=FONTS['body'], fg=COLORS['text_secondary'], bg=COLORS['canvas'],
                           justify='left', padx=20, pady=4).pack(anchor='w')
             self.tk.Label(popup, textvariable=self._history_var, wraplength=480,
-                          font=('Segoe UI', 9), fg='#64748B', bg='#F5F7FA',
+                          font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['canvas'],
                           justify='left', padx=20, pady=8).pack(anchor='w')
             self.tk.Button(popup, text='Đã hiểu', command=self.dismiss,
-                           font=('Segoe UI', 10, 'bold'), bg='#3B66F5', fg='#FFFFFF',
+                           font=FONTS['button'], bg=COLORS['primary'], fg=COLORS['on_primary'],
                            padx=18, pady=6).pack(pady=12)
             self.window = popup
             return
 
-        from agent.ui_theme import COLORS, FONTS, apply_brand_icon, draw_brand_shield, make_button, make_card
         popup.configure(bg=COLORS['canvas'])
         if hasattr(popup, 'resizable'):
             popup.resizable(False, False)

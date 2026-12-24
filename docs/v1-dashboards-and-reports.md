@@ -80,7 +80,10 @@ household dates including today. `days` is 1–90; optional `start=YYYY-MM-DD`
 selects a bounded date range entirely within the last ninety household days.
 Timezone comes from the owned household, never from a caller-supplied zone.
 `daily` and Monday-based `weekly` contain overall/attributed/app/domain seconds
-and separate app/domain block counts. Reports use an authenticated WAL read snapshot instead of reserving the urgent-command writer lock; a concurrent-write regression verifies delivery remains available while a report is open. `top_apps` and `top_domains` are independent
+and separate app/domain block counts, plus boolean `has_telemetry` flags (also
+included at top level and on `today_quota`) so dashboards distinguish missing
+telemetry ("Chưa có dữ liệu") from confirmed zero activity ("0 phút"). Reports
+use an authenticated WAL read snapshot instead of reserving the urgent-command writer lock; a concurrent-write regression verifies delivery remains available while a report is open. `top_apps` and `top_domains` are independent
 ten-item rankings sorted by duration, then name. `category_seconds` aggregates
 domain intervals; `blocked_attempts` counts blocked events, not time.
 

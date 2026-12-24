@@ -1,62 +1,51 @@
 """Shared OpenGuard Kids desktop UI theme for Tkinter/ttk companions.
 
-Maps the parent web design-system tokens (royal blue #3B66F5, warm amber
-#F6B91E, emerald #2EC46C, #F5F7FA canvas, #FFFFFF bordered cards, Segoe UI /
-tabular typography) onto lightweight, zero-dependency pure Tkinter/ttk widgets.
+Consumes generated design tokens from ``agent.design_tokens`` (canonical source:
+``design-system/tokens.json`` & ``design-system/terminology.json``) and maps
+them onto lightweight, zero-dependency pure Tkinter/ttk widgets.
 """
 from __future__ import annotations
 
 import os
 import sys
 
-# Design-system color tokens (aligned with backend/app/assets/v1.css)
-COLORS = {
-    'canvas': '#F5F7FA',
-    'surface': '#FFFFFF',
-    'subtle': '#F8F9FC',
-    'border': '#E5E8EF',
-    'border_subtle': '#EDF0F5',
-    'border_strong': '#CBD5E1',
-    'text_primary': '#1E2433',
-    'text_secondary': '#64748B',
-    'text_muted': '#94A3B8',
-    'primary': '#3B66F5',
-    'primary_hover': '#2B54E0',
-    'primary_soft': '#EEF2FF',
-    'primary_tint': '#F0F4FF',
-    'amber': '#F6B91E',
-    'amber_soft': '#FEF6E0',
-    'amber_hover': '#D97706',
-    'amber_ink': '#92400E',
-    'success': '#2EC46C',
-    'success_soft': '#E9F9F0',
-    'success_hover': '#16A34A',
-    'success_ink': '#166534',
-    'danger': '#EF4444',
-    'danger_soft': '#FEECEC',
-    'danger_ink': '#B91C1C',
-    'neutral_bg': '#F1F5F9',
-    'neutral_ink': '#475569',
-    'track': '#EEF1F6',
-    'disabled_bg': '#EEF1F6',
-    'disabled_fg': '#94A3B8',
-}
+from agent.design_tokens import COLORS, DESKTOP_TYPOGRAPHY, RADII, SPACING, TERMINOLOGY
 
-FONT_FAMILY = 'Segoe UI' if os.name == 'nt' else ('SF Pro Text' if sys.platform == 'darwin' else 'DejaVu Sans')
-MONO_FAMILY = 'Consolas' if os.name == 'nt' else ('Menlo' if sys.platform == 'darwin' else 'DejaVu Sans Mono')
+_desk = DESKTOP_TYPOGRAPHY
+FONT_FAMILY = (
+    str(_desk['windowsFamily'])
+    if os.name == 'nt'
+    else (str(_desk['macFamily']) if sys.platform == 'darwin' else str(_desk['linuxFamily']))
+)
+MONO_FAMILY = (
+    str(_desk['windowsMono'])
+    if os.name == 'nt'
+    else (str(_desk['macMono']) if sys.platform == 'darwin' else str(_desk['linuxMono']))
+)
+
+_scale = _desk['scale']
+assert isinstance(_scale, dict)
+
+
+def _font_tuple(family: str, key: str) -> tuple:
+    entry = _scale[key]
+    size = int(entry['size'])
+    weight = str(entry['weight'])
+    return (family, size, weight) if weight != 'normal' else (family, size)
+
 
 FONTS = {
-    'brand': (FONT_FAMILY, 12, 'bold'),
-    'title': (FONT_FAMILY, 14, 'bold'),
-    'section': (FONT_FAMILY, 11, 'bold'),
-    'card_label': (FONT_FAMILY, 9, 'bold'),
-    'hero': (FONT_FAMILY, 22, 'bold'),
-    'body': (FONT_FAMILY, 10),
-    'body_bold': (FONT_FAMILY, 10, 'bold'),
-    'caption': (FONT_FAMILY, 9),
-    'pill': (FONT_FAMILY, 9, 'bold'),
-    'button': (FONT_FAMILY, 10, 'bold'),
-    'mono': (MONO_FAMILY, 9),
+    'brand': _font_tuple(FONT_FAMILY, 'brand'),
+    'title': _font_tuple(FONT_FAMILY, 'title'),
+    'section': _font_tuple(FONT_FAMILY, 'section'),
+    'card_label': _font_tuple(FONT_FAMILY, 'cardLabel'),
+    'hero': _font_tuple(FONT_FAMILY, 'hero'),
+    'body': _font_tuple(FONT_FAMILY, 'body'),
+    'body_bold': _font_tuple(FONT_FAMILY, 'bodyBold'),
+    'caption': _font_tuple(FONT_FAMILY, 'caption'),
+    'pill': _font_tuple(FONT_FAMILY, 'pill'),
+    'button': _font_tuple(FONT_FAMILY, 'button'),
+    'mono': _font_tuple(MONO_FAMILY, 'mono'),
 }
 
 _DPI_ENABLED = False
@@ -239,31 +228,31 @@ def make_card(tk_module, parent, *, padx: int = 18, pady: int = 16, border: str 
 _BUTTON_VARIANTS = {
     'primary': {
         'bg': COLORS['primary'],
-        'fg': '#FFFFFF',
+        'fg': COLORS['on_primary'],
         'hover_bg': COLORS['primary_hover'],
-        'hover_fg': '#FFFFFF',
+        'hover_fg': COLORS['on_primary'],
         'border': COLORS['primary'],
     },
     'soft': {
         'bg': COLORS['primary_tint'],
         'fg': COLORS['primary'],
         'hover_bg': COLORS['primary'],
-        'hover_fg': '#FFFFFF',
+        'hover_fg': COLORS['on_primary'],
         'border': COLORS['primary_soft'],
     },
     'soft_success': {
         'bg': COLORS['success_soft'],
         'fg': COLORS['success_ink'],
         'hover_bg': COLORS['success_hover'],
-        'hover_fg': '#FFFFFF',
-        'border': '#A7F3D0',
+        'hover_fg': COLORS['on_primary'],
+        'border': COLORS['success_border'],
     },
     'soft_amber': {
         'bg': COLORS['amber_soft'],
         'fg': COLORS['amber_ink'],
         'hover_bg': COLORS['amber_hover'],
-        'hover_fg': '#FFFFFF',
-        'border': '#FDE68A',
+        'hover_fg': COLORS['on_primary'],
+        'border': COLORS['amber_border'],
     },
     'outline': {
         'bg': COLORS['surface'],
@@ -372,11 +361,11 @@ class StatusPill:
     """Accessible semantic status badge (dot + text on soft tinted pill)."""
 
     TONES = {
-        'online': (COLORS['success_soft'], COLORS['success_ink'], '#A7F3D0'),
-        'offline': (COLORS['amber_soft'], COLORS['amber_ink'], '#FDE68A'),
-        'danger': (COLORS['danger_soft'], COLORS['danger_ink'], '#FECACA'),
+        'online': (COLORS['success_soft'], COLORS['success_ink'], COLORS['success_border']),
+        'offline': (COLORS['amber_soft'], COLORS['amber_ink'], COLORS['amber_border']),
+        'danger': (COLORS['danger_soft'], COLORS['danger_ink'], COLORS['danger_border']),
         'neutral': (COLORS['neutral_bg'], COLORS['neutral_ink'], COLORS['border']),
-        'info': (COLORS['primary_soft'], COLORS['primary'], '#C7D2FE'),
+        'info': (COLORS['primary_soft'], COLORS['primary'], COLORS['primary_outline']),
     }
 
     def __init__(self, tk_module, parent, text: str = 'Đang kết nối…', tone: str = 'neutral'):

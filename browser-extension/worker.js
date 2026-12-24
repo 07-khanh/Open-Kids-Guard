@@ -1,6 +1,9 @@
 if (typeof globalThis.MMTPolicyEval === "undefined" && typeof importScripts === "function") {
     importScripts("policy_eval.js");
 }
+if (typeof globalThis.OGKDesign === "undefined" && typeof importScripts === "function") {
+    importScripts("ogk-design.js");
+}
 
 const ALARM = "mmt-web-usage";
 const HOST_CAPTURE = "^https?://([a-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$";
@@ -62,13 +65,15 @@ function isOwnedDynamicRuleId(id) {
 async function setBadge(state) {
     const action = chrome.action;
     if (!action) return;
-    const config = {
-        connected: { text: "ON", color: "#15803d", title: "OGK-Agent: Đang bật bảo vệ trang đã lưu đệm" },
-        offline_cached: { text: "OFFL", color: "#b45309", title: "OGK-Agent: Ngoại tuyến — đang dùng bản sao chính sách trong phiên này" },
-        awaiting_policy: { text: "WAIT", color: "#1d4ed8", title: "OGK-Agent: Đã kết nối — đang chờ phụ huynh phát hành chính sách" },
-        expired: { text: "EXP", color: "#b45309", title: "OGK-Agent: Chính sách đã hết hạn — đã tạm ngưng chặn trang đã lưu đệm" },
-        disconnected: { text: "OFF", color: "#b45309", title: "OGK-Agent: Chưa kết nối — mở Góc Của Con để bật chặn trang đã lưu đệm" },
-    }[state] || { text: "OFF", color: "#b45309", title: "OGK-Agent" };
+    const badges = globalThis.OGKDesign?.extensionBadges || {};
+    const fallback = {
+        connected: { text: "ON", color: "#15803D", title: "OpenGuard Kids: Bảo vệ trình duyệt đang hoạt động" },
+        offline_cached: { text: "OFFL", color: "#B45309", title: "OpenGuard Kids: Ngoại tuyến — đang dùng quy tắc đã lưu" },
+        awaiting_policy: { text: "WAIT", color: "#3B66F5", title: "OpenGuard Kids: Đã kết nối — đang chờ phụ huynh áp dụng quy tắc" },
+        expired: { text: "EXP", color: "#B45309", title: "OpenGuard Kids: Quy tắc ngoại tuyến đã hết hạn — tạm ngưng chặn" },
+        disconnected: { text: "OFF", color: "#B45309", title: "OpenGuard Kids: Chưa kết nối — mở Góc của con để kết nối lại" },
+    };
+    const config = badges[state] || fallback[state] || badges.disconnected || fallback.disconnected;
     try {
         await action.setBadgeText?.({ text: config.text });
         await action.setBadgeBackgroundColor?.({ color: config.color });

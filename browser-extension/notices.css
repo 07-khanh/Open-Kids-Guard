@@ -1,0 +1,100 @@
+/* OpenGuard Kids Browser Extension — Popup layout.
+ * Consumes generated design tokens from ./tokens.css (source: design-system/tokens.json).
+ */
+
+.popup-body {
+  width: var(--layout-extension-popup);
+  min-width: 320px;
+  max-width: 100%;
+  padding: var(--space-md);
+  background: var(--bg-canvas);
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-md);
+}
+
+.popup-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.popup-status-card {
+  padding: var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+.popup-status-card .popup-detail {
+  width: 100%;
+}
+
+.popup-status-text {
+  margin: var(--space-xs) 0 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.popup-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.popup-action {
+  margin-top: var(--space-xs);
+  width: 100%;
+}
+
+.popup-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.popup-section-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.popup-notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.popup-notice-item {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.popup-notice-host {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.popup-notice-meta {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}

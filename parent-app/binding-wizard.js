@@ -248,13 +248,12 @@ export class BindingViewController {
         // Bound success state banner (when detected)
         if (boundDevice) {
             const successBox = node('div', undefined, {class: 'binding-success', role: 'status'});
-            const shortId = String(boundDevice.id).slice(0, 8);
             successBox.append(
-                node('h3', `✓ Đã ghép đôi thành công: Máy ${shortId}…`),
-                node('p', 'Bước tiếp theo: phát hành Chính sách v1 (hạn mức & lịch tuần) để dịch vụ OGK-Agent hoàn tất khởi tạo, và đặt mã PIN cho cổng minh bạch của con.'),
+                node('h3', `✓ Đã kết nối thành công thiết bị của ${childName}`),
+                node('p', 'Bước tiếp theo: kiểm tra giới hạn thời gian, lưu & áp dụng quy tắc ban đầu và đặt mã PIN cho Góc của con.'),
             );
             const actions = node('div', undefined, {class: 'binding-success-actions'});
-            const policyBtn = node('button', 'Phát hành Chính sách v1 ngay', {type: 'button'});
+            const policyBtn = node('button', 'Thiết lập & áp dụng quy tắc', {type: 'button'});
             policyBtn.onclick = () => this.onOpenPolicy?.(boundDevice.id);
             const pinLink = node('a', 'Đặt mã PIN cho thiết bị này', {
                 href: `v1-auth.html?device_id=${encodeURIComponent(boundDevice.id)}`,

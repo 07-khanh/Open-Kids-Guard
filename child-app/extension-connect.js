@@ -26,8 +26,8 @@ export async function connectExtensionBridge({
     if (dataset.mmtWebBridge !== 'ready') {
         const stale = dataset.mmtWebBridge === 'stale';
         const message = stale
-            ? 'The browser extension was disabled, re-enabled, or reloaded while this tab was open, so its page bridge is stale. Reload this page (F5 / Ctrl+R), sign in again, and click Connect. Agent DNS enforcement remains active independently.'
-            : 'No response from the browser extension in this tab. Confirm it is installed and enabled in Edge/Chrome. If you just enabled or reloaded it while this tab was open, reload this page (F5 / Ctrl+R), sign in again, and click Connect. Agent DNS enforcement remains active independently.';
+            ? 'Tiện ích trình duyệt vừa được bật lại hoặc tải lại khi trang này đang mở. Hãy tải lại trang (F5 / Ctrl+R), đăng nhập lại rồi nhấn "Tiện ích". Việc lọc trang web trên máy tính vẫn đang hoạt động bình thường.'
+            : 'Chưa nhận được phản hồi từ tiện ích trình duyệt. Hãy kiểm tra tiện ích OpenGuard Kids đã bật trên Chrome/Edge, sau đó tải lại trang (F5 / Ctrl+R) và thử kết nối lại. Việc lọc trang web trên máy tính vẫn đang hoạt động bình thường.';
         setStatus(message, 'error');
         return {connected: false, reason: stale ? 'stale_bridge' : 'no_bridge'};
     }
@@ -36,16 +36,16 @@ export async function connectExtensionBridge({
     win.dispatchEvent(new CustomEvent('mmt-web-connect', {
         detail: {token: result.extension_token, protocol: 'v1'},
     }));
-    setStatus('Connecting to browser extension…', 'info');
+    setStatus('Đang kết nối tiện ích trình duyệt…', 'info');
 
     const connectDeadline = Date.now() + connectTimeoutMs;
     while (Date.now() < connectDeadline) {
         if (dataset.mmtWebTracking === 'connected') {
-            setStatus('Browser extension connected. Open its toolbar icon to confirm policy version and cached-page protection.', 'success');
+            setStatus('Đã kết nối tiện ích trình duyệt thành công.', 'success');
             return {connected: true, reason: 'connected'};
         }
         if (dataset.mmtWebTracking === 'rejected') {
-            setStatus('The browser extension rejected the connection (origin, path, token, or server check failed). Confirm this page is loaded over HTTPS /child/ and try again.', 'error');
+            setStatus('Tiện ích trình duyệt từ chối kết nối (kiểm tra địa chỉ trang hoặc phiên đăng nhập). Hãy tải lại trang và thử lại.', 'error');
             return {connected: false, reason: 'rejected'};
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
@@ -54,8 +54,8 @@ export async function connectExtensionBridge({
     const state = dataset.mmtWebTracking;
     const stale = state === 'stale';
     const message = stale
-        ? 'The browser extension bridge became stale during connection. Reload this page (F5 / Ctrl+R), sign in again, and click Connect. Agent DNS enforcement remains active independently.'
-        : 'Timed out waiting for the browser extension to confirm connection. Confirm it is enabled in Edge/Chrome, or reload this page (F5 / Ctrl+R), sign in again, and click Connect. Agent DNS enforcement remains active independently.';
+        ? 'Kết nối tới tiện ích trình duyệt bị gián đoạn. Hãy tải lại trang (F5 / Ctrl+R), đăng nhập lại rồi nhấn "Tiện ích".'
+        : 'Hết thời gian chờ tiện ích trình duyệt phản hồi. Hãy kiểm tra tiện ích đã bật trên Chrome/Edge hoặc tải lại trang (F5 / Ctrl+R) rồi thử lại.';
     setStatus(message, 'error');
     return {connected: false, reason: stale ? 'stale_bridge' : 'timeout'};
 }

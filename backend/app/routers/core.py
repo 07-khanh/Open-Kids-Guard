@@ -137,8 +137,40 @@ def children(account=Depends(auth.principal), db=Depends(auth.transaction)):
 @router.get('/children/{child_id}/devices')
 def child_devices(child_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
     child = auth.owned_child(db, account, child_id)
-    return [{'id': row.id, 'child_id': row.child_id, 'last_seen': row.last_seen} for row in
-            db.query(m.Device).filter_by(child_id=child.id, revoked=0).order_by(m.Device.id)]
+    now_iso = service.stamp().isoformat()
+    devices = db.query(m.Device).filter_by(child_id=child.id, revoked=0).order_by(m.Device.id).all()
+    results = []
+    for row in devices:
+        pol = service.latest_policy(db, row.id)
+        pol_issued = None
+        if pol is not None:
+            try:
+                pol_issued = json.loads(pol.envelope).get('policy', {}).get('issued_at')
+            except ValueError:
+                pol_issued = None
+        cmds = db.query(m.PendingCommand).filter_by(device_id=row.id).order_by(m.PendingCommand.sequence).all()
+        pending_count = 0
+        manual_lock = 'normal'
+        for cmd in cmds:
+            try:
+                doc = json.loads(cmd.document)
+            except ValueError:
+                continue
+            if cmd.status == 'pending' and str(doc.get('expires_at', '')) > now_iso:
+                pending_count += 1
+            elif cmd.status == 'applied' and doc.get('action') in {'lock_now', 'unlock'}:
+                manual_lock = 'locked' if doc['action'] == 'lock_now' else 'unlocked'
+        results.append({
+            'id': row.id,
+            'child_id': row.child_id,
+            'last_seen': row.last_seen,
+            'latest_policy_version': pol.version if pol is not None else None,
+            'latest_policy_issued_at': pol_issued,
+            'pending_commands_count': pending_count,
+            'manual_lock_state': manual_lock,
+            'has_pin': db.get(m.ChildPIN, row.id) is not None,
+        })
+    return results
 
 
 @router.get('/devices/{device_id}/policy')
@@ -149,9 +181,13 @@ def dashboard_policy(device_id: UUID, account=Depends(auth.principal), db=Depend
 
 @router.get('/children/{child_id}/reports')
 def aggregate_reports(child_id: UUID, start: date | None = None, days: int = 7,
+                      device_id: UUID | None = None,
                       account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     from ..services.core_reports import report
-    return report(db, auth.owned_child(db, account, child_id), start, days)
+    child = auth.owned_child(db, account, child_id)
+    if device_id is None:
+        return report(db, child, start, days)
+    return report(db, child, start, days, device_id=device_id)
 
 
 @router.post('/children/{child_id}/requests', status_code=201)
@@ -330,7 +366,7 @@ def collection_health(payload: s.CollectionHealth, device=Depends(auth.agent), d
 
 
 @router.get('/children/{child_id}/collection-health')
-def read_collection_health(child_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
+def read_collection_health(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
     child = auth.owned_child(db, account, child_id)
     return [{'device_id': row.device_id, 'gaps': json.loads(row.document)}
         for row in db.query(m.CollectionHealth).join(m.Device, m.Device.id == m.CollectionHealth.device_id).filter(

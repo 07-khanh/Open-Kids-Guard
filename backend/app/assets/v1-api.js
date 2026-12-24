@@ -17,36 +17,36 @@ export function formatAPIError(status, detail) {
     if (status === 401) {
         return {
             kind: 'session',
-            message: `401: ${raw || 'Session required'} — your session expired or was signed out. Nothing was sent; sign in again in this tab.`,
+            message: `401: ${raw || 'Phiên đăng nhập đã hết hạn'} — chưa có dữ liệu nào được gửi đi. Vui lòng đăng nhập lại trong thẻ này.`,
         };
     }
     if (status === 403 && raw && /(csrf|session required|child session|parent required)/i.test(raw)) {
         return {
             kind: 'csrf',
-            message: `403: ${raw} — this tab's session is stale (another dashboard tab signed in or out). Nothing was sent; sign in again in this tab.`,
+            message: `403: ${raw} — phiên làm việc của thẻ này đã cũ (do thẻ khác vừa đăng nhập hoặc đăng xuất). Chưa có dữ liệu nào được gửi đi; vui lòng đăng nhập lại.`,
         };
     }
     if (status === 403) {
         return {
             kind: 'forbidden',
-            message: `403: ${raw || 'Action not permitted for this session.'}`,
+            message: `403: ${raw || 'Bạn không có quyền thực hiện thao tác này.'}`,
         };
     }
     if (status === 422) {
         return {
             kind: 'validation',
-            message: `422: ${raw || 'Check the fields and try again.'}`,
+            message: `422: ${raw || 'Vui lòng kiểm tra lại thông tin đã nhập và thử lại.'}`,
         };
     }
     if (status >= 500) {
         return {
             kind: 'server',
-            message: `${status}: ${raw || 'Server error'}. Delivery is uncertain — refresh your history before resending to avoid duplicates.`,
+            message: `${status}: ${raw || 'Lỗi máy chủ'}. Trạng thái gửi chưa xác định — hãy làm mới dữ liệu trước khi thử lại để tránh trùng lặp.`,
         };
     }
     return {
         kind: 'http',
-        message: `${status}: ${raw || 'Request failed. Check the fields and sign in again if your session expired.'}`,
+        message: `${status}: ${raw || 'Không thể hoàn tất yêu cầu. Hãy kiểm tra lại thông tin hoặc đăng nhập lại.'}`,
     };
 }
 export class API {
@@ -61,7 +61,7 @@ export class API {
             });
         } catch (cause) {
             throw new APIError(
-                'Network error: could not reach the server. Delivery is uncertain — refresh your history before resending to avoid duplicates.',
+                'Lỗi kết nối: không thể liên hệ máy chủ gia đình. Trạng thái gửi chưa xác định — hãy làm mới dữ liệu trước khi thử lại để tránh trùng lặp.',
                 {status: null, detail: cause?.message || 'network_error', kind: 'network'}
             );
         }

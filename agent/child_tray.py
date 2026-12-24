@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from agent.design_tokens import TERMINOLOGY as _TERMS
 from agent.ui_theme import (
     COLORS,
     FONTS,
@@ -32,25 +33,8 @@ from agent.ui_theme import (
 from shared.contracts.ipc import LocalSession
 
 
-_AUDIT_ACTIONS = {
-    'policy_changed': 'Cập nhật quy tắc',
-    'override_granted': 'Thêm giờ / Ngoại lệ lịch',
-    'command_issued': 'Lệnh điều khiển',
-    'request_reviewed': 'Phản hồi yêu cầu',
-    'device_enrolled': 'Ghép đôi thiết bị',
-    'device_revoked': 'Thu hồi thiết bị',
-    'credentials_reset': 'Đặt lại mã PIN / mật khẩu',
-    'role_changed': 'Thay đổi vai trò',
-    'child_created': 'Tạo hồ sơ trẻ',
-    'pairing_created': 'Tạo mã ghép đôi',
-    'data_deleted': 'Xóa dữ liệu hồ sơ',
-}
-
-_ACTOR_ROLES = {
-    'parent': 'Phụ huynh',
-    'child-view': 'Trẻ em',
-    'admin': 'Quản trị viên',
-}
+_AUDIT_ACTIONS = dict(_TERMS['audit']['actions'])
+_ACTOR_ROLES = dict(_TERMS['audit']['roles'])
 
 _ACTIVITY_TYPES = {
     'app_start': 'Mở ứng dụng',
@@ -64,23 +48,8 @@ _ACTIVITY_TYPES = {
     'override_granted': 'Thêm giờ / Mở khóa',
 }
 
-_REQUEST_STATUSES = {
-    'pending': 'Đang chờ',
-    'approved': 'Đã đồng ý',
-    'denied': 'Từ chối',
-    'answered': 'Đã phản hồi',
-}
-
-_CMD_ACTIONS = {
-    'lock_now': 'Khóa máy ngay',
-    'unlock': 'Mở khóa thủ công',
-    'add_15m': 'Cộng thêm 15 phút',
-    'schedule_exception': 'Ngoại lệ khung giờ',
-    'reply': 'Phản hồi văn bản',
-    'deny': 'Từ chối',
-    'allow_domain': 'Mở khóa tên miền',
-    'allow_app': 'Cho phép ứng dụng',
-}
+_REQUEST_STATUSES = dict(_TERMS['requests']['statuses'])
+_CMD_ACTIONS = dict(_TERMS['commands']['actions'])
 
 
 def is_safe_child_dashboard_url(url: str | None) -> bool:

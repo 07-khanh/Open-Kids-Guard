@@ -58,9 +58,12 @@ def _render_kids_html(info: dict) -> str:
           <a class="nav-link" href="/kids/SHA256SUMS.txt">SHA256SUMS.txt</a>
         </div>
         <div class="kids-verify-box">
-          <p class="kids-hash-line"><strong>Chứng chỉ SHA-256:</strong> <code>{fp}</code></p>
-          <p class="kids-hash-line"><strong>Mã ghim TLS SPKI:</strong> <code>{pins}</code></p>
-          <p class="kids-hash-line"><strong>Mã khóa ký số:</strong> <code>{key_ids}</code></p>
+          <p class="kids-hash-line"><strong>Vân tay chứng chỉ máy chủ (SHA-256):</strong> <code>{fp}</code></p>
+          <details class="tech-details" style="margin-top:8px;">
+            <summary>Thông tin xác thực nâng cao</summary>
+            <p class="kids-hash-line"><strong>Mã ghim chứng chỉ:</strong> <code>{pins}</code></p>
+            <p class="kids-hash-line"><strong>Mã khóa xác thực quy tắc:</strong> <code>{key_ids}</code></p>
+          </details>
         </div>
         """
     else:
@@ -82,7 +85,7 @@ def _render_kids_html(info: dict) -> str:
   <header class="app-header">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 36 36" width="28" height="28"><path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.4" stroke-linejoin="round"/><path d="M18 11L24 16V23.5H20V19H16V23.5H12V16L18 11Z" fill="#F6B91E"/></svg>
+        <img src="/assets/brand/logo-shield.svg" width="28" height="28" alt="">
       </span>
       <h1>Cài đặt OGK-Agent</h1>
     </div>

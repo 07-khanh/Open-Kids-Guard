@@ -3,21 +3,38 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>MMT · Truy cập web</title>
+    <title>OpenGuard Kids · Thông báo truy cập web</title>
+    <link rel="stylesheet" href="tokens.css">
     <link rel="stylesheet" href="blocked.css">
+    <script src="ogk-design.js" defer></script>
     <script src="blocked.js" defer></script>
 </head>
 <body>
-    <main class="card">
-        <p class="brand">OGK-Agent</p>
-        <h1 id="heading">Trang web đang bị chặn</h1>
-        <p id="domain" class="host" hidden></p>
-        <p id="explanation">Kiểm tra quy tắc trong Góc Của Con.</p>
-        <p id="meta" hidden></p>
-        <p id="used" hidden></p>
-        <div class="actions">
-            <a id="request" class="primary" hidden>Xin phép</a>
-            <button id="back" type="button">Quay lại</button>
+    <main class="blocked-shell">
+        <div class="ogk-card blocked-card">
+            <header class="blocked-header">
+                <div class="ogk-brand">
+                    <img class="ogk-brand-icon" src="icons/icon-48.png" width="36" height="36" alt="">
+                    <div>
+                        <div class="ogk-brand-name">OpenGuard Kids</div>
+                        <div class="ogk-brand-sub">Bảo vệ trình duyệt</div>
+                    </div>
+                </div>
+                <span id="kind-badge" class="ogk-badge ogk-badge-warning">Đang bị chặn</span>
+            </header>
+
+            <section class="blocked-body">
+                <h1 id="heading">Trang web đang bị chặn</h1>
+                <p id="domain" class="blocked-host" hidden></p>
+                <p id="explanation" class="blocked-explanation">Em có thể xem quy tắc hiện tại hoặc gửi yêu cầu cho bố mẹ trong Góc của con.</p>
+                <p id="used" class="ogk-callout ogk-callout-warning" hidden></p>
+                <p id="meta" class="blocked-meta" hidden></p>
+            </section>
+
+            <div class="blocked-actions">
+                <a id="request" class="ogk-btn ogk-btn-primary" hidden>Gửi yêu cầu cho bố mẹ</a>
+                <button id="back" class="ogk-btn" type="button">Quay lại</button>
+            </div>
         </div>
     </main>
 </body>

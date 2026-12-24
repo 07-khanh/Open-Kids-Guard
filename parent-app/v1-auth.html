@@ -6,37 +6,97 @@
   <title>OpenGuard Kids — Cài đặt mã PIN thiết bị</title>
   <link rel="stylesheet" href="/assets/v1.css">
 </head>
-<body>
-  <header class="app-header">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 36 36" width="28" height="28"><path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.4" stroke-linejoin="round"/><path d="M18 11L24 16V23.5H20V19H16V23.5H12V16L18 11Z" fill="#F6B91E"/></svg>
-      </span>
-      <h1>Cài đặt mã PIN thiết bị</h1>
-    </div>
-    <div class="toolbar">
-      <a class="nav-link" href="/parent/">Quay lại Bảng điều khiển</a>
+<body class="pin-page-body">
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <div class="pin-shell">
+    <div class="binding-nav">
+      <a class="nav-link" href="/parent/">← Quay lại Bảng điều khiển</a>
       <button id="logout" type="button" class="btn-secondary">Đăng xuất</button>
     </div>
-  </header>
 
-  <p id="status" role="status" aria-live="polite"></p>
-  <p id="script-warning" class="form-feedback" data-state="error" role="alert">Đang tải tập lệnh. Nếu thông báo này giữ nguyên, hãy tải lại trang (Ctrl+Shift+R).</p>
+    <div class="pin-card">
+      <div class="pin-header">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="/assets/brand/logo-shield.svg" width="28" height="28" alt="">
+        </span>
+        <div>
+          <h1>Cài đặt mã PIN thiết bị</h1>
+          <p class="brand-sub">Thiết lập hoặc đặt lại mã PIN 6–12 chữ số cho Góc của con. Mã PIN này riêng biệt với mật khẩu tài khoản phụ huynh.</p>
+        </div>
+      </div>
 
-  <div class="summary-cards">
-    <form id="login" method="post" action="" class="card">
-      <h2>1. Xác thực phụ huynh</h2>
-      <label class="field-full">Tên đăng nhập<input name="username" required autocomplete="username"></label>
-      <label class="field-full">Mật khẩu<input type="password" name="password" required autocomplete="current-password"></label>
-      <button type="submit" disabled>Đăng nhập</button>
-    </form>
+      <p id="script-warning" class="form-feedback" data-state="error" role="alert">Đang tải ứng dụng. Nếu thông báo này không tự tắt, hãy tải lại trang (Ctrl+Shift+R).</p>
 
-    <form id="pin" method="post" action="" class="card">
-      <h2>2. Đặt mã PIN cho máy con</h2>
-      <label class="field-full">Mã thiết bị (UUID)<input name="device_id" required autocomplete="off" placeholder="Mã thiết bị"></label>
-      <label class="field-full">Mã PIN mới (6–12 chữ số)<input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Ví dụ: 123456"></label>
-      <button type="submit" disabled>Lưu mã PIN</button>
-    </form>
+      <!-- Bước 1: Xác nhận phụ huynh -->
+      <section class="pin-step" id="auth-step" aria-label="Xác thực phụ huynh">
+        <div class="pin-step-head">
+          <span class="step-badge" id="auth-step-badge" aria-hidden="true">1</span>
+          <div>
+            <h2>Xác thực tài khoản phụ huynh</h2>
+            <p class="section-sub" id="auth-step-sub">Xác nhận lại mật khẩu phụ huynh trước khi thay đổi mã PIN trên máy con.</p>
+          </div>
+        </div>
+        <div id="auth-verified-bar" class="pin-verified-bar" hidden>
+          <span>✓ Đã xác thực phụ huynh cho phiên thay đổi mã PIN này.</span>
+          <button type="button" id="reauth-toggle" class="link-btn">Đăng nhập tài khoản khác</button>
+        </div>
+        <form id="login" method="post" action="" class="pin-form">
+          <div class="form-row">
+            <label>Tên đăng nhập<input name="username" required autocomplete="username" placeholder="parent"></label>
+            <label>Mật khẩu phụ huynh<input type="password" name="password" required autocomplete="current-password"></label>
+          </div>
+          <div class="action-bar" style="margin-top:4px;">
+            <button type="submit" disabled>Xác nhận &amp; tiếp tục</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Bước 2: Chọn thiết bị & đặt mã PIN mới -->
+      <section class="pin-step" id="pin-step" aria-label="Đặt mã PIN cho thiết bị của con">
+        <div class="pin-step-head">
+          <span class="step-badge" aria-hidden="true">2</span>
+          <div>
+            <h2>Chọn thiết bị &amp; nhập mã PIN mới</h2>
+            <p class="section-sub">Đổi mã PIN sẽ đăng xuất phiên Góc của con và tiện ích trình duyệt cũ, không làm gián đoạn việc đếm giờ hay bảo vệ thiết bị.</p>
+          </div>
+        </div>
+
+        <form id="pin" method="post" action="" class="pin-form">
+          <div id="device-picker-wrap" class="form-row">
+            <label>Hồ sơ trẻ
+              <select id="pin-child" aria-label="Chọn hồ sơ trẻ"></select>
+            </label>
+            <label>Thiết bị áp dụng
+              <select id="pin-device" aria-label="Chọn thiết bị"></select>
+            </label>
+          </div>
+
+          <div id="selected-device-summary" class="info-callout" hidden></div>
+
+          <details id="manual-device-fallback" class="tech-details" style="margin-top:0;">
+            <summary>Nhập mã thiết bị thủ công (khi không tải được danh sách)</summary>
+            <label class="field-full" style="margin-top:8px;">Mã thiết bị<input name="device_id" autocomplete="off" placeholder="Nhập mã thiết bị nếu cần"></label>
+          </details>
+
+          <div class="form-row">
+            <label>Mã PIN mới (6–12 chữ số)
+              <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Nhập 6–12 chữ số">
+            </label>
+            <label>Xác nhận mã PIN mới
+              <input type="password" name="pin_confirm" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Nhập lại mã PIN">
+            </label>
+          </div>
+
+          <p id="pin-feedback" class="form-feedback" role="status" aria-live="polite"></p>
+
+          <div class="action-bar" style="margin-top:4px;">
+            <button type="submit" disabled>Lưu mã PIN mới</button>
+            <a class="nav-link" href="/parent/">Hủy</a>
+          </div>
+        </form>
+      </section>
+    </div>
   </div>
 
   <script type="module" src="v1-auth.js"></script>

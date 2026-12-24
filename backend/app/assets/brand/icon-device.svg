@@ -1,0 +1,7 @@
+<!-- GENERATED FILE — DO NOT EDIT MANUALLY. Source: design-system/brand/icon-device.svg + design-system/tokens.json -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="none">
+  <rect x="6" y="8" width="36" height="24" rx="5" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.5"/>
+  <path d="M16 40h16M24 32v8" stroke="#3B66F5" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="35" cy="14" r="6" fill="#F6B91E"/>
+  <path d="M35 11.5v5M32.5 14h5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+</svg>

@@ -113,13 +113,13 @@ def test_dashboard_routes_templates_policy_controls_csrf_and_owned_devices(serve
         assert 'id="script-warning"' in response.text
     for path in (
         '/assets/v1-api.js', '/assets/v1-reports.js', '/assets/v1.css', '/assets/qr-svg.js',
-        '/parent/policy-editor.js', '/parent/device-status.js', '/parent/binding-wizard.js', '/parent/script.js', '/parent/v1-auth.js',
-        '/child/v1.js', '/child/request-submit.js', '/child/extension-connect.js',
+        '/parent/policy-editor.js', '/parent/parent-views.js', '/parent/device-status.js', '/parent/binding-wizard.js', '/parent/script.js', '/parent/v1-auth.js',
+        '/child/child.css', '/child/child-views.js', '/child/v1.js', '/child/request-submit.js', '/child/extension-connect.js',
     ):
         asset = client.get(path)
         assert asset.status_code == 200, path
         assert 'no-store' in asset.headers.get('cache-control', ''), (path, asset.headers.get('cache-control'))
-    for path in ('parent-app/script.js', 'parent-app/device-status.js', 'child-app/v1.js', 'child-app/request-submit.js'):
+    for path in ('parent-app/script.js', 'parent-app/parent-views.js', 'parent-app/device-status.js', 'child-app/v1.js', 'child-app/child-views.js', 'child-app/request-submit.js'):
         source = (ROOT/path).read_text(encoding='utf-8')
         assert 'localStorage' not in source and 'Basic ' not in source
     assert 'script.js' not in (ROOT/'child-app/index.html').read_text(encoding='utf-8')
@@ -403,3 +403,140 @@ def test_reports_include_today_quota_summary_with_grants_for_parent_and_child_pa
         assert tq['remaining_seconds'] == tq['effective_limit_seconds'] - 600
         assert len(tq['weekly_schedule']) == 336
     assert parent_report['today_quota'] == child_report['today_quota']
+
+
+def test_child_role_authorization_boundaries_block_sibling_parent_and_diagnostics(server):
+    client, _sessions, ids = server
+    parent = login(client)
+    own_tokens, _ = enroll(client, ids, parent)
+    sibling_tokens, _ = enroll(client, ids, parent, child='sibling')
+    own_policy = publish(client, ids, own_tokens, parent)['policy']
+    publish(client, {**ids, 'child': ids['sibling']}, sibling_tokens, parent)
+
+    child_headers = child_login(client, own_tokens)
+
+    # Allowed: own child profile, own devices, own read-only policy, own reports, requests, and audit.
+    children = client.get('/api/v1/children').json()
+    assert [c['id'] for c in children] == [ids['child']]
+    assert client.get(f'/api/v1/children/{ids["child"]}/devices').status_code == 200
+    assert client.get(f'/api/v1/devices/{own_tokens["device_id"]}/policy').status_code == 200
+    assert client.get(f'/api/v1/children/{ids["child"]}/reports').status_code == 200
+    assert client.get(f'/api/v1/children/{ids["child"]}/requests').status_code == 200
+    assert client.get(f'/api/v1/children/{ids["child"]}/audit').status_code == 200
+    req = client.post(f'/api/v1/children/{ids["child"]}/requests', headers=child_headers, json={'reason': 'Xin them gio'})
+    assert req.status_code == 201
+    req_id = req.json()['request_id']
+
+    # Denied (404): sibling child data and devices are completely invisible.
+    for path in (
+        f'/api/v1/children/{ids["sibling"]}/devices',
+        f'/api/v1/children/{ids["sibling"]}/reports',
+        f'/api/v1/children/{ids["sibling"]}/requests',
+        f'/api/v1/children/{ids["sibling"]}/audit',
+        f'/api/v1/devices/{sibling_tokens["device_id"]}/policy',
+    ):
+        assert client.get(path).status_code == 404, path
+    assert client.post(
+        f'/api/v1/children/{ids["sibling"]}/requests',
+        headers=child_headers,
+        json={'reason': 'Cross-child probe'},
+    ).status_code == 404
+
+    # Denied (403): internal diagnostics, enrollment, parent controls, and admin endpoints.
+    for method, path, body in (
+        ('GET', f'/api/v1/children/{ids["child"]}/collection-health', None),
+        ('GET', '/api/v1/server/binding-info', None),
+        ('GET', '/api/v1/deletions', None),
+        ('GET', '/api/v1/audit', None),
+        ('GET', '/api/v1/admin/accounts', None),
+        ('GET', f'/api/v1/devices/{own_tokens["device_id"]}/commands', None),
+        ('POST', '/api/v1/children', {'name': 'Sneaky'}),
+        ('DELETE', f'/api/v1/children/{ids["child"]}', None),
+        ('POST', f'/api/v1/children/{ids["child"]}/pairing', {}),
+        ('POST', f'/api/v1/devices/{own_tokens["device_id"]}/pairing', {}),
+        ('DELETE', f'/api/v1/devices/{own_tokens["device_id"]}', None),
+        ('PUT', f'/api/v1/devices/{own_tokens["device_id"]}/policy', own_policy),
+        ('PUT', f'/api/v1/devices/{own_tokens["device_id"]}/child-pin', {'pin': '654321'}),
+        ('POST', f'/api/v1/devices/{own_tokens["device_id"]}/commands', {'action': 'unlock'}),
+        ('POST', f'/api/v1/children/{ids["child"]}/requests/{req_id}/review', {'action': 'add_15m', 'feedback': 'self'}),
+        ('PATCH', f'/api/v1/children/{ids["child"]}/requests/{req_id}', {'feedback': 'self'}),
+    ):
+        resp = client.request(method, path, headers=child_headers, json=body)
+        assert resp.status_code == 403, (method, path, resp.status_code, resp.text)
+
+
+def test_reports_device_filter_blocked_breakdowns_and_enriched_devices(server):
+    client, sessions, ids = server
+    parent = login(client)
+    dev_a, _ = enroll(client, ids, parent)
+    dev_b, _ = enroll(client, ids, parent)
+    sibling_dev, _ = enroll(client, ids, parent, child='sibling')
+    pol_a = publish(client, ids, dev_a, parent)['policy']
+    pol_b = publish(client, ids, dev_b, parent)['policy']
+    publish(client, {**ids, 'child': ids['sibling']}, sibling_dev, parent)
+
+    now = core.stamp()
+    batch(client, dev_a, pol_a, [
+        (now, 'app_stop', 'study.exe', 120),
+        (now, 'blocked_app', 'game.exe', 0),
+        (now, 'blocked_domain', 'bad.example', 0),
+        (now, 'domain_query', 'dnsonly.example', 0),
+    ])
+    batch(client, dev_b, pol_b, [
+        (now, 'app_stop', 'music.exe', 60),
+    ])
+
+    # Device-scoped filter returns only dev_a activity and blocked breakdowns.
+    rep_a = client.get(f'/api/v1/children/{ids["child"]}/reports?device_id={dev_a["device_id"]}').json()
+    assert rep_a['device_id'] == dev_a['device_id']
+    assert [r['subject'] for r in rep_a['top_apps']] == ['study.exe']
+    assert rep_a['blocked_apps_top'] == [{'subject': 'game.exe', 'count': 1}]
+    assert rep_a['blocked_domains_top'] == [{'subject': 'bad.example', 'count': 1}]
+    assert rep_a['domain_queries_top'] == [{'subject': 'dnsonly.example', 'count': 1}]
+    # DNS query with 0s duration must never be counted as browsing duration.
+    assert rep_a['top_domains'] == []
+
+    # Cross-child device filter is rejected (404, anti-IDOR).
+    assert client.get(f'/api/v1/children/{ids["child"]}/reports?device_id={sibling_dev["device_id"]}').status_code == 404
+
+    # Enriched devices endpoint reports policy version, pending commands, lock state, and PIN status.
+    client.post(f'/api/v1/devices/{dev_a["device_id"]}/commands', headers=parent, json={'action': 'lock_now'})
+    devices = client.get(f'/api/v1/children/{ids["child"]}/devices').json()
+    row_a = next(d for d in devices if d['id'] == dev_a['device_id'])
+    assert row_a['latest_policy_version'] == 1
+    assert row_a['pending_commands_count'] == 1
+    assert row_a['manual_lock_state'] == 'normal'
+    assert row_a['has_pin'] is True
+    # Re-pairing revokes the device PIN until re-provisioned.
+    client.post(f'/api/v1/devices/{dev_a["device_id"]}/pairing', headers=parent, json={})
+    devices_after = client.get(f'/api/v1/children/{ids["child"]}/devices').json()
+    assert next(d for d in devices_after if d['id'] == dev_a['device_id'])['has_pin'] is False
+
+
+def test_reports_distinguish_missing_telemetry_from_confirmed_zero_usage(server):
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    publish(client, ids, tokens, parent)
+
+    # Before any heartbeat or activity, report explicitly marks has_telemetry=False.
+    before = client.get(f'/api/v1/children/{ids["child"]}/reports').json()
+    assert before['has_telemetry'] is False
+    assert before['today_quota']['has_telemetry'] is False
+    assert all(day['has_telemetry'] is False for day in before['daily'])
+
+    # Once a zero-second heartbeat arrives for today, today is confirmed zero (has_telemetry=True).
+    zone = ZoneInfo('Asia/Ho_Chi_Minh')
+    today = core.stamp().astimezone(zone).date()
+    period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{ids["child"]}:{today.isoformat()}'))
+    with sessions.begin() as db:
+        db.add(m.HeartbeatUsage(device_id=tokens['device_id'], period_id=period, used_seconds=0))
+
+    after = client.get(f'/api/v1/children/{ids["child"]}/reports').json()
+    assert after['has_telemetry'] is True
+    assert after['today_quota']['has_telemetry'] is True
+    assert after['today_quota']['used_seconds'] == 0
+    assert after['daily'][-1]['has_telemetry'] is True
+    assert after['daily'][0]['has_telemetry'] is False
+
+

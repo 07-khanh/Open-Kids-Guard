@@ -1,40 +1,100 @@
-import {API, node, table} from '/assets/v1-api.js';
-import {loadTransparency, transparencySignature} from '/assets/v1-reports.js';
+import {API, node, pages} from '/assets/v1-api.js';
+import {transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
-import {deviceConnectionState, refreshDeviceStatus} from './device-status.js';
-import {formatCommandAction, renderCommandBadge} from './onboarding-guide.js';
+import {deviceConnectionState, formatDeviceLabel, formatDeviceName, refreshDeviceStatus} from './device-status.js';
 import {BindingViewController} from './binding-wizard.js';
+import {
+    formatTimestamp,
+    policySyncSummary,
+    renderActivityReports,
+    renderAuditHistory,
+    renderCommandHistoryTable,
+    renderDevicesList,
+    renderEnrollmentRecords,
+    renderOverview,
+    renderUnifiedRequestsInbox,
+} from './parent-views.js';
 
-const api = new API(), editor = new PolicyEditor(document.querySelector('#policy'));
-const child = document.querySelector('#child'), device = document.querySelector('#device');
+const api = new API();
+const policyForm = document.querySelector('#policy');
+const editor = new PolicyEditor(policyForm);
+
+const child = document.querySelector('#child');
+const device = document.querySelector('#device');
 const authScreen = document.querySelector('#auth-screen');
 const workspace = document.querySelector('#workspace');
 const bindingViewEl = document.querySelector('#binding-view');
 const sidebarEl = document.querySelector('#app-sidebar');
 const sidebarToggle = document.querySelector('#sidebar-toggle');
+const sidebarClose = document.querySelector('#sidebar-close');
 const sidebarBackdrop = document.querySelector('#sidebar-backdrop');
 const pageTitleEl = document.querySelector('#page-title');
-const emptyDeviceCta = document.querySelector('#empty-device-cta');
-const emptyDeviceCopy = document.querySelector('#empty-device-copy');
-const emptyStartBinding = document.querySelector('#empty-start-binding');
+const onboardingCardEl = document.querySelector('#onboarding-card');
+const offlineBannerEl = document.querySelector('#offline-notice-banner');
+const overviewErrorEl = document.querySelector('#overview-error-banner');
+const overviewActiveEl = document.querySelector('#overview-active-content');
+const overviewQuickControlsEl = document.querySelector('#overview-quick-controls');
+const overviewContextSubEl = document.querySelector('#overview-context-sub');
 const deviceStatus = document.querySelector('#device-status');
 const deviceConnBadge = document.querySelector('#device-conn-badge');
-const copyChildLink = document.querySelector('#copy-child-link');
 const pinSettingsLink = document.querySelector('#pin-settings-link');
 const headerActions = document.querySelector('#header-actions');
 const quotaCards = document.querySelector('#quota-cards');
+const overviewPolicyPill = document.querySelector('#overview-policy-pill');
+const overviewChartCard = document.querySelector('#overview-chart-card');
+const overviewAppsCard = document.querySelector('#overview-apps-card');
+const overviewRequestsCard = document.querySelector('#overview-requests-card');
 const pendingReqBadge = document.querySelector('#pending-req-badge');
+const topbarReqCount = document.querySelector('#topbar-req-count');
+const topbarRequestsBtn = document.querySelector('#topbar-requests-btn');
+const reportsViewEl = document.querySelector('#reports-view');
+const reportRangeEl = document.querySelector('#range');
+const reportStartEl = document.querySelector('#report-start');
+const reportDeviceFilterEl = document.querySelector('#report-device-filter');
+const devicesListEl = document.querySelector('#devices-list');
+const deviceCommandsListEl = document.querySelector('#device-commands-list');
+const enrollmentRecordsEl = document.querySelector('#enrollment-records');
+const requestControlsEl = document.querySelector('#request-controls');
+const auditHistoryEl = document.querySelector('#audit-history');
+const auditActionFilterEl = document.querySelector('#audit-action-filter');
+const policySyncBadge = document.querySelector('#policy-sync-badge');
+const policySyncBadgeApps = document.querySelector('#policy-sync-badge-apps');
+const scheduleEditorWrap = document.querySelector('#schedule-editor-wrap');
+const deleteChildNameEl = document.querySelector('#delete-child-name');
+const profileModalBackdrop = document.querySelector('#profile-modal-backdrop');
+const profileModalClose = document.querySelector('#profile-modal-close');
+const profileListEl = document.querySelector('#profile-list');
+const toggleExceptionBtn = document.querySelector('#toggle-exception-btn');
+const exceptionDrawer = document.querySelector('#exception-drawer');
 const status = document.querySelector('#status');
-let generation = 0, deviceGeneration = 0, polling = false, latestDevices = [], latestSelectedDevice = null;
-let lastTransparencySig = '', lastPendingRequestKey = '', lastHeartbeatKey = '', lastTransparencyPollAt = 0;
 
-const fmtMinutes = seconds => {
-    const total = Math.max(0, Math.round(seconds || 0));
-    const hrs = Math.floor(total / 3600);
-    const mins = Math.floor((total % 3600) / 60);
-    return hrs > 0 ? `${hrs}g ${mins}p (${Math.round(total / 60)} phút)` : `${Math.round(total / 60)} phút`;
+let generation = 0;
+let deviceGeneration = 0;
+let polling = false;
+let isLoadingChild = false;
+let lastLoadError = '';
+let latestChildren = [];
+let latestDevices = [];
+let latestSelectedDevice = null;
+let latestPolicyEnvelope = null;
+let latestReport = null;
+let latestFilteredReport = null;
+let latestAudit = [];
+let latestRequests = [];
+let latestCommands = [];
+let activeTab = 'overview';
+const subtabs = {
+    reports: 'usage',
+    'apps-web': 'apps',
+    requests: 'pending',
+    'audit-privacy': 'audit',
 };
+
+let lastTransparencySig = '';
+let lastPendingRequestKey = '';
+let lastHeartbeatKey = '';
+let lastTransparencyPollAt = 0;
 
 let statusTimer = null;
 const message = (text, state = 'info') => {
@@ -42,22 +102,235 @@ const message = (text, state = 'info') => {
     status.setAttribute('data-state', state);
     if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
     if (text && state !== 'error') {
-        statusTimer = setTimeout(() => { status.textContent = ''; }, 6000);
+        statusTimer = setTimeout(() => { status.textContent = ''; }, 5000);
     }
 };
 const run = async action => { try { await action(); } catch (error) { message(error.message, 'error'); } };
-const devicePath = () => { if (!device.value) throw Error('Hãy ghép đôi và chọn thiết bị trước.'); return `devices/${encodeURIComponent(device.value)}`; };
+const devicePath = () => {
+    if (!device.value) throw Error('Hãy kết nối và chọn thiết bị trước.');
+    return `devices/${encodeURIComponent(device.value)}`;
+};
+const selectedChildName = () => child.options?.[child.selectedIndex]?.textContent || '';
 
 function setSidebarOpen(open) {
     if (!sidebarEl) return;
-    sidebarEl.classList.toggle('is-open', Boolean(open));
-    if (sidebarBackdrop) sidebarBackdrop.hidden = !open;
-    sidebarToggle?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const next = Boolean(open);
+    sidebarEl.classList.toggle('is-open', next);
+    if (sidebarBackdrop) sidebarBackdrop.hidden = !next;
+    sidebarToggle?.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (next) sidebarClose?.focus?.();
 }
 sidebarToggle?.addEventListener('click', () => setSidebarOpen(!sidebarEl?.classList.contains('is-open')));
+sidebarClose?.addEventListener('click', () => { setSidebarOpen(false); sidebarToggle?.focus?.(); });
 sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
 
-const selectedChildName = () => child.options?.[child.selectedIndex]?.textContent || 'trẻ';
+// Profile Management Modal
+function renderProfileModalList() {
+    if (!profileListEl) return;
+    profileListEl.replaceChildren();
+    if (!latestChildren.length) {
+        profileListEl.append(node('p', 'Chưa có hồ sơ trẻ nào. Nhập tên con bên dưới để tạo hồ sơ đầu tiên.', {class: 'empty-state'}));
+        return;
+    }
+    for (const row of latestChildren) {
+        const isCurrent = row.id === child.value;
+        const item = node('div', undefined, {class: `profile-list-item${isCurrent ? ' is-current' : ''}`});
+        const left = node('div', undefined, {class: 'profile-list-info'});
+        left.append(
+            node('span', String(row.name || '?').slice(0, 1).toUpperCase(), {class: 'profile-avatar', 'aria-hidden': 'true'}),
+            node('strong', row.name),
+        );
+        if (isCurrent) {
+            item.append(left, node('span', 'Đang chọn', {class: 'badge badge-applied'}));
+        } else {
+            const pick = node('button', 'Chọn hồ sơ', {type: 'button', class: 'btn-secondary'});
+            pick.onclick = () => run(async () => {
+                child.value = row.id;
+                closeProfileModal();
+                await loadChild();
+            });
+            item.append(left, pick);
+        }
+        profileListEl.append(item);
+    }
+}
+
+function openProfileModal() {
+    if (!profileModalBackdrop) return;
+    renderProfileModalList();
+    profileModalBackdrop.hidden = false;
+    profileModalBackdrop.querySelector('input[name="name"]')?.focus?.();
+}
+
+function closeProfileModal() {
+    if (!profileModalBackdrop) return;
+    profileModalBackdrop.hidden = true;
+}
+
+document.querySelector('#manage-profiles-btn')?.addEventListener('click', openProfileModal);
+document.querySelector('#devices-manage-profiles')?.addEventListener('click', openProfileModal);
+profileModalClose?.addEventListener('click', closeProfileModal);
+profileModalBackdrop?.addEventListener('click', event => {
+    if (event.target === profileModalBackdrop) closeProfileModal();
+});
+
+// Collapsible Schedule Exception Drawer on Overview
+toggleExceptionBtn?.addEventListener('click', () => {
+    if (!exceptionDrawer) return;
+    const willOpen = exceptionDrawer.hidden;
+    exceptionDrawer.hidden = !willOpen;
+    toggleExceptionBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    toggleExceptionBtn.textContent = willOpen ? 'Ẩn ngoại lệ lịch' : '+ Cho phép ngoài lịch';
+});
+
+const TAB_TITLES = {
+    overview: 'Tổng quan',
+    reports: 'Báo cáo hoạt động',
+    'screen-time': 'Thời gian sử dụng',
+    'apps-web': 'Ứng dụng & Website',
+    requests: 'Yêu cầu của trẻ',
+    devices: 'Thiết bị',
+    'audit-privacy': 'Nhật ký & Quyền riêng tư',
+};
+
+const tabs = [...document.querySelectorAll('.sidebar-nav [role="tab"]')];
+const panels = [...document.querySelectorAll('.main-content [role="tabpanel"]')];
+
+function activateSubtab(group, name) {
+    if (!subtabs[group]) return;
+    subtabs[group] = name;
+    document.querySelectorAll(`[data-subnav="${group}"] [role="tab"]`).forEach(btn => {
+        const active = btn.dataset.subtab === name;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    if (group === 'reports') {
+        renderReportsView();
+    } else if (group === 'apps-web') {
+        for (const key of ['apps', 'websites', 'categories']) {
+            const el = document.querySelector(`#apps-web-sub-${key}`);
+            if (el) el.hidden = key !== name;
+        }
+    } else if (group === 'requests') {
+        renderRequestsInboxView();
+    } else if (group === 'audit-privacy') {
+        for (const key of ['audit', 'privacy']) {
+            const el = document.querySelector(`#audit-privacy-sub-${key}`);
+            if (el) el.hidden = key !== name;
+        }
+    }
+}
+
+document.querySelectorAll('[data-subnav]').forEach(bar => {
+    const group = bar.dataset.subnav;
+    const btns = [...bar.querySelectorAll('[role="tab"]')];
+    btns.forEach((btn, idx) => {
+        btn.addEventListener('click', () => activateSubtab(group, btn.dataset.subtab));
+        btn.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            let next = idx;
+            if (event.key === 'ArrowRight') next = (idx + 1) % btns.length;
+            else if (event.key === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+            else if (event.key === 'Home') next = 0;
+            else if (event.key === 'End') next = btns.length - 1;
+            btns[next].focus();
+            activateSubtab(group, btns[next].dataset.subtab);
+        });
+    });
+});
+
+function activateTab(tabName, subtabName = null) {
+    activeTab = tabName;
+    tabs.forEach(tab => {
+        const active = tab.dataset.tab === tabName;
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        tab.tabIndex = active ? 0 : -1;
+    });
+    panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tabName; });
+    if (pageTitleEl && TAB_TITLES[tabName]) pageTitleEl.textContent = TAB_TITLES[tabName];
+    if (subtabName && subtabs[tabName]) activateSubtab(tabName, subtabName);
+    setSidebarOpen(false);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+}
+
+tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => activateTab(tab.dataset.tab));
+    tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        let next = index;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        tabs[next].focus();
+        activateTab(tabs[next].dataset.tab);
+    });
+});
+document.querySelectorAll('[data-jump-tab]').forEach(btn => {
+    btn.addEventListener('click', () => activateTab(btn.dataset.jumpTab, btn.dataset.jumpSubtab || null));
+});
+topbarRequestsBtn?.addEventListener('click', () => activateTab('requests', 'pending'));
+activateTab('overview');
+
+// Schedule desktop/mobile mode toggle (keep button pressed state synced with viewport default)
+function syncScheduleToggleState(mode) {
+    if (scheduleEditorWrap) scheduleEditorWrap.setAttribute('data-mode', mode);
+    const effective = mode === 'auto'
+        ? (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)')?.matches ? 'intervals' : 'matrix')
+        : mode;
+    document.querySelectorAll('[data-schedule-mode]').forEach(other => {
+        other.setAttribute('aria-pressed', other.dataset.scheduleMode === effective ? 'true' : 'false');
+    });
+}
+document.querySelectorAll('[data-schedule-mode]').forEach(btn => {
+    btn.addEventListener('click', () => syncScheduleToggleState(btn.dataset.scheduleMode));
+});
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(max-width: 1023px)');
+    syncScheduleToggleState('auto');
+    mq.addEventListener?.('change', () => {
+        if (scheduleEditorWrap?.getAttribute('data-mode') === 'auto') syncScheduleToggleState('auto');
+    });
+}
+
+// Numeric quota quick-set chips
+document.querySelectorAll('[data-quota-field]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const field = policyForm?.elements?.[btn.dataset.quotaField];
+        if (!field) return;
+        field.value = btn.dataset.quotaVal;
+        editor.setDirty(true);
+    });
+});
+
+// Section-level Add Rule buttons
+document.querySelector('#add-app-rule-btn')?.addEventListener('click', () => editor.addRule('app'));
+document.querySelector('#add-domain-rule-btn')?.addEventListener('click', () => editor.addRule('domain'));
+document.querySelector('#add-app-group-btn')?.addEventListener('click', () => editor.addRule('app_group'));
+
+// Apps & Domains live search/filter bindings
+document.querySelector('#app-search')?.addEventListener('input', e => editor.setFilter('appSearch', e.target.value));
+document.querySelector('#app-action-filter')?.addEventListener('change', e => editor.setFilter('appAction', e.target.value));
+document.querySelector('#app-group-filter')?.addEventListener('change', e => editor.setFilter('appGroup', e.target.value));
+document.querySelector('#domain-search')?.addEventListener('input', e => editor.setFilter('domainSearch', e.target.value));
+document.querySelector('#domain-action-filter')?.addEventListener('change', e => editor.setFilter('domainAction', e.target.value));
+document.querySelector('#reset-categories-6-11')?.addEventListener('click', () => {
+    editor.applyDefaultCategories6To11();
+    message('Đã khôi phục cấu hình mặc định cho trẻ 6–11 tuổi. Nhấn "Lưu & áp dụng" để kích hoạt.', 'info');
+});
+document.querySelector('#policy-discard')?.addEventListener('click', () => run(async () => {
+    await loadPolicy();
+    message('Đã hủy các thay đổi chưa lưu.', 'info');
+}));
+
+auditActionFilterEl?.addEventListener('change', () => {
+    renderAuditHistory(auditHistoryEl, latestAudit, {
+        actionFilter: auditActionFilterEl.value,
+        childName: selectedChildName(),
+        devices: latestDevices,
+    });
+});
 
 const bindingView = new BindingViewController(bindingViewEl, {
     api,
@@ -73,7 +346,7 @@ const bindingView = new BindingViewController(bindingViewEl, {
             device.value = deviceId;
             await Promise.all([loadPolicy(), commands()]);
         }
-        activateTab('policy');
+        activateTab('screen-time');
     },
     onMessage: message,
 });
@@ -86,7 +359,7 @@ function closeBindingView({restoreWorkspace = true} = {}) {
 }
 
 async function openBindingView({mode = 'new', repairDeviceId = null, repairBaselineSeen = null, existingPairing = null} = {}) {
-    if (!child.value) throw Error('Hãy tạo và chọn hồ sơ trẻ trước khi ghép đôi.');
+    if (!child.value) throw Error('Hãy tạo và chọn hồ sơ trẻ trước khi kết nối thiết bị.');
     setSidebarOpen(false);
     const baselineIds = latestDevices.map(row => row.id);
     workspace.hidden = true;
@@ -103,16 +376,37 @@ async function openBindingView({mode = 'new', repairDeviceId = null, repairBasel
     });
     if (pairing && pairing.code) {
         document.querySelector('#pairing').textContent = mode === 'repair'
-            ? `Mã ghép đôi lại: ${pairing.code} — có hiệu lực 10 phút. Token thiết bị và mã PIN cũ đã bị thu hồi.`
-            : `Mã ghép đôi: ${pairing.code} — có hiệu lực 10 phút. Đối chiếu vân tay SHA-256 chứng chỉ máy chủ trước khi nhập mã trên máy con.`;
+            ? `Mã kết nối lại: ${pairing.code} (hiệu lực 10 phút). Phiên đăng nhập và mã PIN cũ của thiết bị đã bị thu hồi.`
+            : `Mã kết nối: ${pairing.code} (hiệu lực 10 phút). Đối chiếu vân tay SHA-256 chứng chỉ máy chủ trước khi nhập mã trên máy con.`;
         message(mode === 'repair'
-            ? 'Đã thu hồi phiên cũ và mở màn hình ghép đôi lại (10 phút).'
-            : 'Đã tạo mã ghép đôi 8 ký tự (hết hạn sau 10 phút).', mode === 'repair' ? 'warning' : 'success');
+            ? 'Đã thu hồi phiên cũ và tạo mã kết nối lại (hiệu lực 10 phút).'
+            : 'Đã tạo mã kết nối 8 ký tự (hết hạn sau 10 phút).', mode === 'repair' ? 'warning' : 'success');
     }
 }
 
 function choices(input, values, label) {
     input.replaceChildren(...values.map(value => node('option', label(value), {value: value.id})));
+}
+
+function syncReportDeviceOptions(rows) {
+    if (!reportDeviceFilterEl) return;
+    const prev = reportDeviceFilterEl.value || '';
+    const childNm = selectedChildName();
+    const options = [node('option', 'Tất cả thiết bị của con', {value: ''})];
+    for (const row of rows || []) {
+        options.push(node('option', formatDeviceLabel(row, Date.now() / 1000, {devices: rows, childName: childNm}), {value: row.id}));
+    }
+    reportDeviceFilterEl.replaceChildren(...options);
+    reportDeviceFilterEl.value = (rows || []).some(r => r.id === prev) ? prev : '';
+}
+
+function updatePolicySyncBadges() {
+    const sync = policySyncSummary(latestSelectedDevice, latestPolicyEnvelope);
+    for (const badge of [policySyncBadge, policySyncBadgeApps]) {
+        if (!badge) continue;
+        badge.className = `badge ${editor.dirty ? 'badge-warning' : sync.cls}`;
+        badge.textContent = editor.dirty ? 'Có thay đổi chưa lưu' : sync.label;
+    }
 }
 
 function updateConnectionBadge() {
@@ -121,158 +415,101 @@ function updateConnectionBadge() {
     const cls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
     deviceConnBadge.className = `badge ${cls}`;
     deviceConnBadge.textContent = conn.label;
-    if (copyChildLink) copyChildLink.hidden = !device.value;
+    deviceConnBadge.title = latestSelectedDevice?.last_seen
+        ? `Kết nối gần nhất: ${formatTimestamp(latestSelectedDevice.last_seen)}`
+        : 'Thiết bị chưa từng kết nối';
     if (pinSettingsLink) {
         pinSettingsLink.href = device.value
             ? `v1-auth.html?device_id=${encodeURIComponent(device.value)}`
             : 'v1-auth.html';
     }
+    if (deleteChildNameEl) {
+        deleteChildNameEl.textContent = selectedChildName() || 'hồ sơ đang chọn';
+    }
+    updatePolicySyncBadges();
+}
+
+function copyChildPortalUrl(targetDeviceId) {
+    if (!targetDeviceId) throw Error('Hãy chọn thiết bị trước.');
+    const childUrl = `${location.origin}/child/?device_id=${encodeURIComponent(targetDeviceId)}`;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(childUrl).then(
+            () => message(`Đã sao chép liên kết Góc của con: ${childUrl}`, 'success'),
+            () => message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info'),
+        );
+    }
+    message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info');
+}
+
+async function handleRepairDevice(dev, devName) {
+    if (!dev?.id) return;
+    if (!window.confirm(`Ghép đôi lại "${devName}"?\n\nPhiên kết nối và mã PIN hiện tại của thiết bị này sẽ bị thu hồi và thay bằng mã kết nối mới có hiệu lực 10 phút.`)) return;
+    const result = await api.call(`devices/${encodeURIComponent(dev.id)}/pairing`, {});
+    await refresh();
+    await openBindingView({
+        mode: 'repair',
+        repairDeviceId: dev.id,
+        repairBaselineSeen: dev.last_seen ?? null,
+        existingPairing: result,
+    });
+}
+
+async function handleRevokeDevice(dev, devName) {
+    if (!dev?.id) return;
+    if (!window.confirm(`Gỡ kết nối "${devName}"?\n\nThiết bị này sẽ ngừng nhận quy tắc mới; mã PIN và phiên tiện ích trình duyệt trên máy sẽ bị vô hiệu hóa ngay lập tức.`)) return;
+    await api.call(`devices/${encodeURIComponent(dev.id)}`, undefined, 'DELETE');
+    document.querySelector('#pairing').textContent = '';
+    message(`Đã gỡ kết nối "${devName}" và thu hồi quyền truy cập.`, 'warning');
+    await loadChild();
 }
 
 function updateDeviceButtons() {
-    document.querySelectorAll('[data-command], #policy button, #exception button, #repair-device, #revoke-device').forEach(button => {
+    document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => {
+        if (button.id === 'policy-discard') return;
         button.disabled = !device.value;
     });
-    if (emptyDeviceCta) {
-        const showEmpty = Boolean(child.value) && latestDevices.length === 0;
-        emptyDeviceCta.hidden = !showEmpty;
-        if (showEmpty && emptyDeviceCopy) {
-            emptyDeviceCopy.textContent = `Kết nối máy tính của ${selectedChildName()} trong 2 bước.`;
+    updateConnectionBadge();
+    if (devicesListEl) {
+        renderDevicesList(devicesListEl, {
+            devices: latestDevices,
+            selectedDeviceId: device.value,
+            childName: selectedChildName(),
+            onSelectDevice: devId => run(async () => {
+                if (device.value === devId) return;
+                device.value = devId;
+                await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy(), commands()]);
+                renderAllOverviewAndReports();
+            }),
+            onCopyChildLink: devId => run(() => copyChildPortalUrl(devId)),
+            onRepairDevice: (dev, name) => run(() => handleRepairDevice(dev, name)),
+            onRevokeDevice: (dev, name) => run(() => handleRevokeDevice(dev, name)),
+        });
+    }
+}
+
+function updateRequestCounts(requests) {
+    const all = requests || [];
+    const counts = {
+        pending: all.filter(r => r.status === 'pending').length,
+        approved: all.filter(r => r.status === 'approved').length,
+        closed: all.filter(r => r.status === 'denied' || r.status === 'answered').length,
+        all: all.length,
+    };
+    if (pendingReqBadge) {
+        pendingReqBadge.textContent = String(counts.pending);
+        pendingReqBadge.hidden = counts.pending === 0;
+    }
+    if (topbarReqCount) {
+        topbarReqCount.textContent = String(counts.pending);
+        topbarReqCount.hidden = counts.pending === 0;
+    }
+    for (const [key, count] of Object.entries(counts)) {
+        const el = document.querySelector(`#req-count-${key}`);
+        if (el) {
+            el.textContent = String(count);
+            el.hidden = count === 0;
         }
     }
-    updateConnectionBadge();
-}
-
-function renderQuotaOverview(report) {
-    if (!quotaCards) return;
-    quotaCards.replaceChildren();
-    const q = report?.today_quota;
-    if (!q) {
-        quotaCards.append(node('p', 'Chưa phát hành chính sách.', {class: 'empty-state'}));
-        return;
-    }
-    const pct = q.effective_limit_seconds > 0
-        ? Math.min(100, Math.round((q.used_seconds / q.effective_limit_seconds) * 100))
-        : 100;
-    const level = pct >= 90 ? 'high' : (pct >= 75 ? 'warn' : 'ok');
-
-    const usedCard = node('article', undefined, {class: 'summary-card highlight'});
-    const usedBody = node('div');
-    usedBody.append(
-        node('h3', 'Còn lại hôm nay'),
-        node('p', fmtMinutes(q.remaining_seconds), {class: 'summary-value'}),
-        node('p', `Đã dùng ${fmtMinutes(q.used_seconds)} / ${fmtMinutes(q.effective_limit_seconds)} (${pct}%)`, {class: 'muted'})
-    );
-    const barWrap = node('div', undefined, {class: 'quota-bar-wrap'});
-    const bar = node('div', undefined, {class: 'quota-bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100'});
-    const fill = node('div', undefined, {class: 'quota-bar-fill', 'data-level': level});
-    fill.style.width = `${pct}%`;
-    bar.append(fill);
-    barWrap.append(bar);
-    usedBody.append(barWrap);
-    usedCard.append(usedBody);
-
-    const effCard = node('article', undefined, {class: 'summary-card'});
-    const effBody = node('div');
-    const grantLine = q.grant_seconds > 0
-        ? `Gốc ${Math.round(q.base_limit_seconds / 60)} phút + ${Math.round(q.grant_seconds / 60)} phút tặng thêm`
-        : `Hạn mức gốc ${Math.round(q.base_limit_seconds / 60)} phút`;
-    effBody.append(
-        node('h3', 'Tổng hạn mức hôm nay'),
-        node('p', fmtMinutes(q.effective_limit_seconds), {class: 'summary-value'}),
-        node('p', grantLine, {class: 'muted'})
-    );
-    effCard.append(effBody);
-
-    const syncCard = node('article', undefined, {class: 'summary-card'});
-    const syncBody = node('div');
-    const blockedCount = report?.blocked_attempts ?? 0;
-    syncBody.append(
-        node('h3', 'Chính sách & Lượt chặn'),
-        node('p', `v${q.policy_version}`, {class: 'summary-value'}),
-        node('p', `${blockedCount} lượt chặn`, {class: 'muted'})
-    );
-    syncCard.append(syncBody);
-
-    quotaCards.append(usedCard, effCard, syncCard);
-}
-
-// Accessible sidebar tab controller with vertical + horizontal keyboard navigation.
-const TAB_TITLES = {
-    overview: 'Tổng quan',
-    policy: 'Chính sách & Lịch tuần',
-    reports: 'Yêu cầu & Báo cáo',
-    devices: 'Thiết bị & Dữ liệu',
-};
-const tabs = [...document.querySelectorAll('[role="tab"]')];
-const panels = [...document.querySelectorAll('[role="tabpanel"]')];
-function activateTab(tabName) {
-    tabs.forEach(tab => {
-        const active = tab.dataset.tab === tabName;
-        tab.setAttribute('aria-selected', active ? 'true' : 'false');
-        tab.tabIndex = active ? 0 : -1;
-    });
-    panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tabName; });
-    if (pageTitleEl && TAB_TITLES[tabName]) pageTitleEl.textContent = TAB_TITLES[tabName];
-    setSidebarOpen(false);
-    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
-}
-tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => activateTab(tab.dataset.tab));
-    tab.addEventListener('keydown', event => {
-        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        let next = index;
-        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
-        else if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = tabs.length - 1;
-        tabs[next].focus();
-        activateTab(tabs[next].dataset.tab);
-    });
-});
-activateTab('overview');
-
-async function syncDevices({loadOnSelectionChange = true} = {}) {
-    const selectedChild = child.value, seq = ++deviceGeneration;
-    const outcome = await refreshDeviceStatus(api, selectedChild, device, deviceStatus, {
-        isCurrent: () => seq === deviceGeneration && selectedChild === child.value,
-    });
-    if (outcome.stale) return outcome;
-    latestDevices = outcome.rows || [];
-    latestSelectedDevice = outcome.currentRow || null;
-    updateDeviceButtons();
-    if (loadOnSelectionChange && outcome.selectedChanged) {
-        if (outcome.selected) await Promise.all([loadPolicy(), commands()]);
-        else { editor.current = null; document.querySelector('#commands').replaceChildren(); }
-    }
-    if (bindingView.active) bindingView.updateDevices(latestDevices);
-    return outcome;
-}
-
-async function commands() {
-    const holder = document.querySelector('#commands');
-    if (!device.value) { holder.replaceChildren(); return; }
-    const selected = device.value, rows = await api.call(devicePath() + '/commands');
-    if (selected !== device.value) return;
-    if (!rows.length) {
-        holder.replaceChildren(node('p', 'Chưa có lệnh điều khiển nào được gửi tới thiết bị này.', {class: 'empty-state'}));
-        return;
-    }
-    const ordered = [...rows].reverse();
-    holder.replaceChildren(table(
-        ['Lệnh', 'Thứ tự', 'Hạn thực thi', 'Trạng thái xác nhận'],
-        ordered.map(row => [
-            formatCommandAction(row.command.action),
-            String(row.command.sequence),
-            new Date(row.command.expires_at).toLocaleString(),
-            renderCommandBadge(row),
-        ])
-    ));
-}
-
-async function deletions() {
-    await loadWipes(api, document.querySelector('#deletions'));
 }
 
 function hasActiveRequestDraft(controls) {
@@ -281,89 +518,215 @@ function hasActiveRequestDraft(controls) {
     return [...controls.querySelectorAll('input, textarea')].some(el => Boolean(el.value && el.value.trim()));
 }
 
+function renderRequestsInboxView() {
+    if (!requestControlsEl) return;
+    renderUnifiedRequestsInbox(requestControlsEl, {
+        requests: latestRequests,
+        filter: subtabs.requests,
+        childName: selectedChildName(),
+        devices: latestDevices,
+        selectedDeviceId: device.value,
+        onSubmitReview: ({request, action, feedback, domain, processName, sha256, selectedDeviceId, submitButton}) => run(async () => {
+            submitButton.disabled = true;
+            message('Đang lưu phản hồi…', 'info');
+            try {
+                const payload = {action, feedback};
+                if (['unlock', 'add_15m', 'allow_domain', 'allow_app'].includes(action)) {
+                    payload.device_id = ['allow_domain', 'allow_app'].includes(action)
+                        ? (selectedDeviceId || request.device_id)
+                        : (request.device_id || selectedDeviceId);
+                }
+                if (action === 'allow_domain') {
+                    if (!domain) throw Error('Hãy nhập tên miền cần cho phép.');
+                    payload.domain = domain.toLowerCase();
+                }
+                if (action === 'allow_app') {
+                    if (!processName || !/^[a-fA-F0-9]{64}$/.test(sha256)) {
+                        throw Error('Hãy nhập tên tiến trình (.exe) và mã SHA-256 hợp lệ (64 ký tự).');
+                    }
+                    payload.process_name = processName;
+                    payload.sha256 = sha256.toLowerCase();
+                }
+                await api.call(`children/${encodeURIComponent(child.value)}/requests/${request.request_id}/review`, payload);
+                message('Đã lưu quyết định và gửi phản hồi cho con.', 'success');
+                await Promise.all([refresh(), loadPolicy()]);
+            } finally { submitButton.disabled = false; }
+        }),
+    });
+}
+
+function renderReportsView() {
+    const devFilter = reportDeviceFilterEl?.value || '';
+    const matchedDev = devFilter ? latestDevices.find(d => d.id === devFilter) : latestSelectedDevice;
+    const devLabel = devFilter && matchedDev
+        ? formatDeviceName(matchedDev, latestDevices, selectedChildName())
+        : 'Tất cả thiết bị của con';
+    renderActivityReports(reportsViewEl, {
+        report: latestFilteredReport || latestReport,
+        requests: latestRequests,
+        devices: latestDevices,
+        selectedDevice: matchedDev || null,
+        subtab: subtabs.reports,
+        deviceLabel: devLabel,
+        loading: isLoadingChild,
+        error: lastLoadError,
+        onRetry: () => run(() => refresh()),
+        onJumpRequests: () => activateTab('requests', 'pending'),
+    });
+}
+
+function renderAllOverviewAndReports() {
+    if (overviewErrorEl) {
+        if (lastLoadError) {
+            overviewErrorEl.hidden = false;
+            overviewErrorEl.replaceChildren(node('span', `Không thể tải dữ liệu mới nhất: ${lastLoadError}`));
+            const retryBtn = node('button', 'Thử lại', {type: 'button', class: 'btn-secondary', style: 'margin-left:10px;'});
+            retryBtn.onclick = () => run(() => refresh());
+            overviewErrorEl.append(retryBtn);
+        } else {
+            overviewErrorEl.hidden = true;
+            overviewErrorEl.replaceChildren();
+        }
+    }
+
+    renderOverview({
+        onboardingEl: onboardingCardEl,
+        offlineBannerEl,
+        activeContentEl: overviewActiveEl,
+        quickControlsEl: overviewQuickControlsEl,
+        contextSubEl: overviewContextSubEl,
+        quotaCardsEl: quotaCards,
+        policyPillEl: overviewPolicyPill,
+        chartCardEl: overviewChartCard,
+        appsCardEl: overviewAppsCard,
+        requestsCardEl: overviewRequestsCard,
+        childrenCount: latestChildren.length,
+        childName: selectedChildName(),
+        devices: latestDevices,
+        report: latestReport,
+        requests: latestRequests,
+        selectedDevice: latestSelectedDevice,
+        policyEnvelope: latestPolicyEnvelope,
+        loading: isLoadingChild,
+        onJumpTab: (tab, sub) => activateTab(tab, sub),
+        onStartBinding: () => run(() => openBindingView({mode: 'new'})),
+        onManageProfiles: openProfileModal,
+        onOpenPin: () => {
+            const target = device.value ? `v1-auth.html?device_id=${encodeURIComponent(device.value)}` : 'v1-auth.html';
+            location.href = target;
+        },
+    });
+    editor.setDetectedApps(latestReport?.top_apps || []);
+    renderReportsView();
+    renderEnrollmentRecords(enrollmentRecordsEl, latestAudit, {
+        devices: latestDevices,
+        childName: selectedChildName(),
+    });
+    renderAuditHistory(auditHistoryEl, latestAudit, {
+        actionFilter: auditActionFilterEl?.value || '',
+        childName: selectedChildName(),
+        devices: latestDevices,
+    });
+}
+
+async function syncDevices({loadOnSelectionChange = true} = {}) {
+    const selectedChild = child.value, seq = ++deviceGeneration;
+    const outcome = await refreshDeviceStatus(api, selectedChild, device, deviceStatus, {
+        isCurrent: () => seq === deviceGeneration && selectedChild === child.value,
+        childName: selectedChildName(),
+    });
+    if (outcome.stale) return outcome;
+    latestDevices = outcome.rows || [];
+    latestSelectedDevice = outcome.currentRow || null;
+    syncReportDeviceOptions(latestDevices);
+    updateDeviceButtons();
+    if (loadOnSelectionChange && outcome.selectedChanged) {
+        if (outcome.selected) await Promise.all([loadPolicy(), commands()]);
+        else {
+            editor.current = null;
+            latestPolicyEnvelope = null;
+            latestCommands = [];
+            renderCommandHistoryTable(document.querySelector('#commands'), []);
+            renderCommandHistoryTable(deviceCommandsListEl, []);
+        }
+    }
+    if (bindingView.active) bindingView.updateDevices(latestDevices);
+    return outcome;
+}
+
+async function commands() {
+    const overviewHolder = document.querySelector('#commands');
+    if (!device.value) {
+        latestCommands = [];
+        renderCommandHistoryTable(overviewHolder, []);
+        renderCommandHistoryTable(deviceCommandsListEl, []);
+        return;
+    }
+    const selected = device.value;
+    const rows = await api.call(devicePath() + '/commands');
+    if (selected !== device.value) return;
+    latestCommands = rows;
+    renderCommandHistoryTable(overviewHolder, rows.slice(-6));
+    renderCommandHistoryTable(deviceCommandsListEl, rows);
+}
+
+async function deletions() {
+    await loadWipes(api, document.querySelector('#deletions'));
+}
+
+function buildReportQuery(days, startVal, deviceFilterVal) {
+    const params = new URLSearchParams({days: String(days)});
+    if (startVal) params.set('start', startVal);
+    if (deviceFilterVal) params.set('device_id', deviceFilterVal);
+    return params.toString();
+}
+
 async function refreshTransparency({background = false} = {}) {
     if (!child.value) return;
     const selected = child.value, seq = ++generation;
-    const holder = node('div');
-    const result = await loadTransparency(api, selected, holder, Number(document.querySelector('#range').value));
-    if (seq !== generation || selected !== child.value) return;
-    lastTransparencyPollAt = Date.now();
-    renderQuotaOverview(result.report);
-    const sig = transparencySignature(result);
-    if (!background || sig !== lastTransparencySig) {
-        lastTransparencySig = sig;
-        document.querySelector('#transparency').replaceChildren(...holder.childNodes);
-    }
-    const pending = result.requests.filter(row => row.status === 'pending');
-    if (pendingReqBadge) {
-        pendingReqBadge.textContent = String(pending.length);
-        pendingReqBadge.hidden = pending.length === 0;
-    }
-    const pendingKey = pending.map(row => row.request_id).join(',');
-    const controls = document.querySelector('#request-controls');
-    if (background && (pendingKey === lastPendingRequestKey || hasActiveRequestDraft(controls))) {
-        return;
-    }
-    lastPendingRequestKey = pendingKey;
-    controls.replaceChildren();
-    for (const request of pending) {
-        const form = node('form', undefined, {class: 'request-card'});
-        const description = node('p', request.reason, {class: 'request-reason'});
-        const action = node('select', undefined, {'aria-label': 'Quyết định xử lý yêu cầu'});
-        for (const [value, label] of [
-            ['reply', 'Phản hồi'],
-            ['deny', 'Từ chối'],
-            ['add_15m', 'Đồng ý: +15 phút'],
-            ['unlock', 'Đồng ý: Mở khóa'],
-            ['allow_domain', 'Đồng ý: Mở tên miền'],
-            ['allow_app', 'Đồng ý: Cho phép ứng dụng'],
-        ]) action.append(node('option', label, {value}));
-        const extra = node('div', undefined, {class: 'request-extra'});
-        const domain = node('input', undefined, {placeholder: 'Tên miền cho phép, vd: chess.com', 'aria-label': 'Tên miền được duyệt', hidden: ''});
-        const process = node('input', undefined, {placeholder: 'Tên tiến trình ứng dụng (.exe)', 'aria-label': 'Tên ứng dụng được duyệt', hidden: ''});
-        const hash = node('input', undefined, {placeholder: 'Mã băm SHA-256 (64 ký tự)', 'aria-label': 'Mã băm tệp thực thi được duyệt', hidden: ''});
-        const toggleExtra = () => {
-            domain.hidden = action.value !== 'allow_domain';
-            process.hidden = action.value !== 'allow_app';
-            hash.hidden = action.value !== 'allow_app';
-        };
-        action.addEventListener('change', toggleExtra);
-        toggleExtra();
-        extra.append(domain, process, hash);
+    const childPath = `children/${encodeURIComponent(selected)}`;
+    const days = Number(reportRangeEl?.value || 7);
+    const startVal = reportStartEl?.value || '';
+    const devFilterVal = reportDeviceFilterEl?.value || '';
 
-        const row = node('div', undefined, {class: 'form-row'});
-        const feedback = node('input', undefined, {required: '', maxlength: '2000', placeholder: 'Giải thích quyết định cho con…', 'aria-label': 'Phản hồi gửi con'});
-        const submit = node('button', 'Gửi quyết định', {type: 'submit'});
-        row.append(action, feedback, submit);
-        form.append(description, extra, row);
-        form.onsubmit = event => {
-            event.preventDefault();
-            run(async () => {
-                submit.disabled = true;
-                message('Đang lưu quyết định tới máy chủ…', 'info');
-                try {
-                    const payload = {action: action.value, feedback: feedback.value};
-                    if (['unlock', 'add_15m', 'allow_domain', 'allow_app'].includes(action.value)) {
-                        payload.device_id = ['allow_domain', 'allow_app'].includes(action.value) ? device.value : (request.device_id || device.value);
-                    }
-                    if (action.value === 'allow_domain') {
-                        if (!domain.value.trim()) throw Error('Hãy nhập tên miền cần cho phép.');
-                        payload.domain = domain.value.trim().toLowerCase();
-                    }
-                    if (action.value === 'allow_app') {
-                        payload.process_name = process.value.trim();
-                        payload.sha256 = hash.value.trim().toLowerCase();
-                    }
-                    await api.call(`children/${selected}/requests/${request.request_id}/review`, payload);
-                    message('Đã lưu quyết định. Lệnh đã được xếp hàng chờ máy con xác nhận; thay đổi chính sách hiển thị trong nhật ký.', 'success');
-                    await Promise.all([refresh(), loadPolicy()]);
-                } finally { submit.disabled = false; }
-            });
-        };
-        controls.append(form);
-    }
-    if (!controls.childNodes.length) {
-        controls.append(node('p', 'Không có yêu cầu nào đang chờ duyệt.', {class: 'empty-state'}));
+    const needsSeparateFiltered = Boolean(devFilterVal || startVal);
+    try {
+        const [baseReport, filteredReport, audit, requests] = await Promise.all([
+            api.call(`${childPath}/reports?days=${days}`),
+            needsSeparateFiltered ? api.call(`${childPath}/reports?${buildReportQuery(days, startVal, devFilterVal)}`) : Promise.resolve(null),
+            pages(api, `${childPath}/audit`),
+            pages(api, `${childPath}/requests`),
+        ]);
+        if (seq !== generation || selected !== child.value) return;
+        lastTransparencyPollAt = Date.now();
+        lastLoadError = '';
+        isLoadingChild = false;
+
+        latestReport = baseReport;
+        latestFilteredReport = filteredReport || baseReport;
+        latestAudit = audit;
+        latestRequests = requests;
+
+        updateRequestCounts(requests);
+
+        const sig = `${transparencySignature({report: latestFilteredReport, audit, requests})}|${devFilterVal}|${startVal}|${days}`;
+        if (!background || sig !== lastTransparencySig) {
+            lastTransparencySig = sig;
+            renderAllOverviewAndReports();
+        }
+
+        const pendingKey = requests.map(row => `${row.request_id}:${row.status}`).join(',');
+        if (background && (pendingKey === lastPendingRequestKey || hasActiveRequestDraft(requestControlsEl))) {
+            return;
+        }
+        lastPendingRequestKey = pendingKey;
+        renderRequestsInboxView();
+    } catch (err) {
+        if (seq !== generation || selected !== child.value) return;
+        isLoadingChild = false;
+        lastLoadError = err?.message || 'Không thể tải dữ liệu từ máy chủ.';
+        renderAllOverviewAndReports();
+        if (!background) throw err;
     }
 }
 
@@ -376,37 +739,59 @@ async function refresh({includeDevices = true} = {}) {
 
 async function loadPolicy() {
     editor.current = null;
+    latestPolicyEnvelope = null;
     if (device.value) {
         const id = device.value, result = await api.call(devicePath() + '/policy');
-        if (id === device.value) editor.load(result);
+        if (id === device.value) {
+            latestPolicyEnvelope = result;
+            editor.load(result);
+        }
     }
+    updatePolicySyncBadges();
 }
 
 async function loadChild() {
     closeBindingView({restoreWorkspace: Boolean(api.csrf)});
     generation++; deviceGeneration++;
-    document.querySelector('#transparency').replaceChildren();
-    document.querySelector('#request-controls').replaceChildren();
-    if (quotaCards) quotaCards.replaceChildren();
-    if (pendingReqBadge) pendingReqBadge.hidden = true;
-    editor.current = null; editor.setDirty(false);
-    latestDevices = []; latestSelectedDevice = null;
+    isLoadingChild = Boolean(child.value);
+    lastLoadError = '';
+    latestDevices = []; latestSelectedDevice = null; latestPolicyEnvelope = null;
+    latestReport = null; latestFilteredReport = null; latestAudit = []; latestRequests = []; latestCommands = [];
     lastTransparencySig = ''; lastPendingRequestKey = ''; lastHeartbeatKey = '';
+    editor.current = null; editor.setDirty(false);
+    if (requestControlsEl) requestControlsEl.replaceChildren();
+    if (auditHistoryEl) auditHistoryEl.replaceChildren();
+    if (enrollmentRecordsEl) enrollmentRecordsEl.replaceChildren();
+    if (devicesListEl) devicesListEl.replaceChildren();
+    updateRequestCounts([]);
     device.replaceChildren(); device.value = ''; deviceStatus.textContent = '';
-    document.querySelector('#commands').replaceChildren();
+    if (reportDeviceFilterEl) { reportDeviceFilterEl.replaceChildren(node('option', 'Tất cả thiết bị của con', {value: ''})); reportDeviceFilterEl.value = ''; }
+    if (reportStartEl) reportStartEl.value = '';
+    renderCommandHistoryTable(document.querySelector('#commands'), []);
+    renderCommandHistoryTable(deviceCommandsListEl, []);
     document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => {
+        if (button.id === 'policy-discard') return;
         button.disabled = !child.value;
     });
     updateConnectionBadge();
+    renderAllOverviewAndReports();
     await deletions();
     document.querySelector('#pairing').textContent = '';
-    if (!child.value) return;
+    if (!child.value) {
+        isLoadingChild = false;
+        renderAllOverviewAndReports();
+        return;
+    }
     const outcome = await syncDevices({loadOnSelectionChange: false});
     if (outcome.stale) return;
     await Promise.all([loadPolicy(), refresh({includeDevices: false})]);
 }
 
-async function children() { choices(child, await api.call('children'), row => row.name); await loadChild(); }
+async function children() {
+    latestChildren = await api.call('children');
+    choices(child, latestChildren, row => row.name);
+    await loadChild();
+}
 
 const loginForm = document.querySelector('#login');
 const loginSubmit = loginForm.querySelector('button[type="submit"], button:not([type="button"])');
@@ -423,7 +808,7 @@ loginForm.onsubmit = event => {
         if (headerActions) headerActions.hidden = false;
         form.hidden = true;
         await children();
-        message('Đã đăng nhập. Bảng điều khiển đang hiển thị dữ liệu trực tiếp từ máy chủ gia đình.', 'success');
+        message('Đã đăng nhập thành công.', 'success');
     });
 };
 if (loginSubmit) loginSubmit.disabled = false;
@@ -431,18 +816,21 @@ if (scriptWarning) scriptWarning.hidden = true;
 
 document.querySelector('#logout').onclick = () => run(async () => {
     setSidebarOpen(false);
+    closeProfileModal();
     closeBindingView({restoreWorkspace: false});
-    await api.logout(); generation++; deviceGeneration++; editor.current = null;
+    await api.logout();
+    generation++; deviceGeneration++;
+    editor.current = null; editor.setDirty(false);
+    latestChildren = []; latestDevices = []; latestSelectedDevice = null; latestPolicyEnvelope = null;
     workspace.hidden = true;
     if (headerActions) headerActions.hidden = true;
     if (authScreen) authScreen.hidden = false;
     document.querySelector('#login').hidden = false;
-    for (const id of ['transparency', 'request-controls', 'commands', 'schedule', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions']) {
+    for (const id of ['reports-view', 'request-controls', 'commands', 'device-commands-list', 'devices-list', 'enrollment-records', 'audit-history', 'schedule', 'schedule-mobile', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions', 'quota-cards', 'overview-chart-card', 'overview-apps-card', 'overview-requests-card']) {
         document.querySelector('#' + id)?.replaceChildren();
     }
-    if (quotaCards) quotaCards.replaceChildren();
     device.value = ''; deviceStatus.textContent = '';
-    document.querySelector('#policy').reset();
+    policyForm.reset();
     document.querySelector('#pairing').textContent = '';
     message('Đã đăng xuất an toàn.', 'info');
 });
@@ -450,35 +838,29 @@ document.querySelector('#logout').onclick = () => run(async () => {
 child.onchange = () => run(loadChild);
 device.onchange = () => run(async () => {
     await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy(), commands()]);
+    renderAllOverviewAndReports();
 });
 document.querySelector('#refresh').onclick = () => run(async () => {
-    message('Đang cập nhật dữ liệu mới nhất…', 'info');
+    message('Đang cập nhật dữ liệu…', 'info');
     await refresh();
-    message('Đã làm mới trạng thái thiết bị, báo cáo và lệnh.', 'success');
+    message('Đã cập nhật trạng thái và báo cáo mới nhất.', 'success');
 });
-document.querySelector('#range').onchange = () => run(refresh);
-
-copyChildLink?.addEventListener('click', () => run(async () => {
-    if (!device.value) throw Error('Hãy chọn thiết bị trước.');
-    const childUrl = `${location.origin}/child/?device_id=${encodeURIComponent(device.value)}`;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        try {
-            await navigator.clipboard.writeText(childUrl);
-            message(`Đã sao chép liên kết đăng nhập cho con: ${childUrl}`, 'success');
-            return;
-        } catch {}
-    }
-    message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info');
-}));
+reportRangeEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
+reportStartEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
+reportDeviceFilterEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
 
 document.querySelectorAll('[data-command]').forEach(button => {
     button.onclick = () => run(async () => {
         button.disabled = true;
-        message('Đang gửi lệnh tới máy chủ…', 'info');
+        message('Đang gửi lệnh điều khiển…', 'info');
         try {
             await api.call(devicePath() + '/commands', {action: button.dataset.command});
-            message('Lệnh đã được xếp hàng chờ máy con. Theo dõi trạng thái xác nhận "Đã áp dụng" trong bảng bên dưới.', 'warning');
-            await commands();
+            const conn = deviceConnectionState(latestSelectedDevice);
+            message(conn.state === 'online'
+                ? 'Lệnh đã được xếp hàng chờ máy con xác nhận áp dụng.'
+                : 'Thiết bị đang ngoại tuyến — lệnh đã được xếp hàng chờ máy con và sẽ tự động áp dụng khi kết nối lại.', 'warning');
+            await Promise.all([commands(), syncDevices({loadOnSelectionChange: false})]);
+            renderAllOverviewAndReports();
         } finally { button.disabled = false; }
     });
 });
@@ -486,24 +868,38 @@ document.querySelectorAll('[data-command]').forEach(button => {
 document.querySelector('#exception').onsubmit = event => {
     event.preventDefault();
     run(async () => {
+        if (!event.target.elements.expires.value) throw Error('Hãy chọn thời điểm hết hạn cho ngoại lệ lịch.');
         message('Đang gửi ngoại lệ lịch…', 'info');
         await api.call(devicePath() + '/commands', {
             action: 'schedule_exception',
             expires_at: new Date(event.target.elements.expires.value).toISOString(),
         });
-        message('Đã xếp hàng ngoại lệ lịch có thời hạn. Chờ máy con xác nhận áp dụng.', 'warning');
+        message('Đã xếp hàng ngoại lệ lịch chờ máy con xác nhận áp dụng.', 'warning');
+        if (exceptionDrawer) exceptionDrawer.hidden = true;
+        if (toggleExceptionBtn) {
+            toggleExceptionBtn.setAttribute('aria-expanded', 'false');
+            toggleExceptionBtn.textContent = '+ Cho phép ngoài lịch';
+        }
         await Promise.all([commands(), refresh()]);
     });
 };
 
-document.querySelector('#policy').onsubmit = event => {
+policyForm.onsubmit = event => {
     event.preventDefault();
     run(async () => {
+        const check = editor.validateBeforePublish();
+        if (!check.ok) {
+            activateTab(check.tab, check.subtab || null);
+            throw Error(check.message);
+        }
         const selected = device.value, value = editor.value();
-        if (value.device_id !== selected) throw Error('Hãy tải lại chính sách cho thiết bị đang chọn.');
-        message('Đang ký số và phát hành chính sách…', 'info');
+        if (value.device_id !== selected) throw Error('Hãy tải lại quy tắc cho thiết bị đang chọn.');
+        message('Đang lưu và áp dụng quy tắc…', 'info');
         await api.call(devicePath() + '/policy', value, 'PUT');
-        message('Đã phát hành phiên bản chính sách mới có chữ ký Ed25519. Máy con đang kết nối sẽ nhận trong vài giây (tối đa 60 giây).', 'success');
+        const conn = deviceConnectionState(latestSelectedDevice);
+        message(conn.state === 'online'
+            ? 'Đã lưu & áp dụng quy tắc mới. Thiết bị sẽ tự động cập nhật trong giây lát.'
+            : 'Đã lưu quy tắc mới. Thiết bị sẽ tự động nhận quy tắc ngay khi kết nối lại.', 'success');
         await Promise.all([loadPolicy(), refresh()]);
     });
 };
@@ -516,49 +912,32 @@ for (const [id, preset] of [['all-slots', 'all'], ['no-slots', 'none'], ['preset
 document.querySelector('#new-child').onsubmit = event => {
     event.preventDefault();
     run(async () => {
-        await api.call('children', Object.fromEntries(new FormData(event.target)));
+        const created = await api.call('children', Object.fromEntries(new FormData(event.target)));
         event.target.reset();
+        closeProfileModal();
         await children();
+        if (created?.id && [...child.options].some(o => o.value === created.id)) {
+            child.value = created.id;
+            await loadChild();
+        }
         message('Đã tạo hồ sơ trẻ mới.', 'success');
     });
 };
 
-emptyStartBinding?.addEventListener('click', () => run(() => openBindingView({mode: 'new'})));
-
 document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
-        if (sidebarEl?.classList.contains('is-open')) setSidebarOpen(false);
-        else if (bindingView.active) closeBindingView();
+        if (profileModalBackdrop && !profileModalBackdrop.hidden) {
+            closeProfileModal();
+        } else if (sidebarEl?.classList.contains('is-open')) {
+            setSidebarOpen(false);
+            sidebarToggle?.focus?.();
+        } else if (bindingView.active) {
+            closeBindingView();
+        }
     }
 });
 
-document.querySelector('#pair').onclick = () => run(async () => {
-    await openBindingView({mode: 'new'});
-});
-
-document.querySelector('#repair-device').onclick = () => run(async () => {
-    if (!device.value) throw Error('Hãy chọn thiết bị trước.');
-    if (!window.confirm('Thu hồi thông tin xác thực hiện tại của thiết bị này và tạo mã ghép đôi mới (10 phút)?')) return;
-    const targetId = device.value;
-    const baselineSeen = latestSelectedDevice?.last_seen ?? null;
-    const result = await api.call(devicePath() + '/pairing', {});
-    await refresh();
-    await openBindingView({
-        mode: 'repair',
-        repairDeviceId: targetId,
-        repairBaselineSeen: baselineSeen,
-        existingPairing: result,
-    });
-});
-
-document.querySelector('#revoke-device').onclick = () => run(async () => {
-    if (!device.value) throw Error('Hãy chọn thiết bị trước.');
-    if (!window.confirm('Thu hồi thiết bị này? Toàn bộ token, mã PIN và phiên tiện ích trình duyệt của máy sẽ ngừng hoạt động ngay lập tức.')) return;
-    await api.call(devicePath(), undefined, 'DELETE');
-    document.querySelector('#pairing').textContent = '';
-    message('Đã thu hồi thiết bị và vô hiệu hóa mã PIN.', 'warning');
-    await loadChild();
-});
+document.querySelector('#pair').onclick = () => run(() => openBindingView({mode: 'new'}));
 
 // Poll device contact, delivery state, and usage reports without discarding unsaved policy or request drafts.
 async function pollStatus() {
@@ -566,7 +945,7 @@ async function pollStatus() {
     polling = true;
     try {
         await Promise.all([syncDevices(), commands(), deletions()]);
-        const heartbeatKey = latestDevices.map(row => `${row.id}:${row.last_seen || 0}`).join(',');
+        const heartbeatKey = latestDevices.map(row => `${row.id}:${row.last_seen || 0}:${row.pending_commands_count || 0}:${row.manual_lock_state || ''}`).join(',');
         const heartbeatChanged = heartbeatKey !== lastHeartbeatKey;
         lastHeartbeatKey = heartbeatKey;
         if (child.value && (heartbeatChanged || Date.now() - lastTransparencyPollAt >= 15000)) {
@@ -579,16 +958,17 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) run(
 
 document.querySelector('#delete-child').onclick = () => run(async () => {
     const selected = child.value;
+    const childNm = selectedChildName();
     const button = document.querySelector('#delete-child');
     button.disabled = true;
     try {
-        if (!await deleteProfile(api, selected, window.confirm.bind(window))) return;
-        generation++; editor.current = null;
-        document.querySelector('#policy').reset();
-        for (const id of ['schedule', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules']) {
+        if (!await deleteProfile(api, selected, window.confirm.bind(window), childNm)) return;
+        generation++; editor.current = null; editor.setDirty(false);
+        policyForm.reset();
+        for (const id of ['schedule', 'schedule-mobile', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules']) {
             document.querySelector('#' + id)?.replaceChildren();
         }
         await children();
-        message('Đã xóa dữ liệu trên máy chủ và thu hồi quyền truy cập. Kiểm tra trạng thái chờ xóa cho từng thiết bị bên dưới.', 'warning');
+        message('Đã xóa dữ liệu trên máy chủ và gửi lệnh xóa cục bộ tới thiết bị. Theo dõi trạng thái xác nhận bên dưới.', 'warning');
     } finally { button.disabled = !child.value; }
 });

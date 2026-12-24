@@ -58,15 +58,18 @@ function exportedNames(source) {
 test('all dashboard ES module imports resolve to real exported symbols on disk', async () => {
     const jsFiles = [
         'child-app/v1.js',
+        'child-app/child-views.js',
         'child-app/request-submit.js',
         'child-app/extension-connect.js',
         'parent-app/script.js',
+        'parent-app/parent-views.js',
         'parent-app/v1-auth.js',
         'parent-app/policy-editor.js',
         'parent-app/device-status.js',
         'parent-app/lifecycle.js',
         'backend/app/assets/v1-api.js',
         'backend/app/assets/v1-reports.js',
+        'backend/app/assets/ogk-terminology.js',
     ];
     for (const rel of jsFiles) {
         const full = path.join(root, rel);
@@ -100,6 +103,8 @@ function startTestServer() {
         '.html': 'text/html; charset=utf-8',
         '.js': 'text/javascript; charset=utf-8',
         '.css': 'text/css; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.png': 'image/png',
     };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
@@ -565,10 +570,16 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
         })()`);
         await cdp.waitFor('document.querySelector("#workspace")?.hidden === false');
         await cdp.waitFor('(document.querySelector("#child-hero")?.textContent || "").includes("Thời gian còn lại")');
-        for (const width of [375, 768, 1280, 1920]) {
-            await cdp.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width <= 768});
-            const overflow = await cdp.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
-            assert.equal(overflow, 0, `Child dashboard horizontal overflow at ${width}px: ${overflow}px`);
+        // Verify child companion has 4 distinct tabs (no admin sidebar) and 0px overflow across tabs/widths.
+        assert.equal(await cdp.evalJs('document.querySelectorAll(".sidebar").length'), 0);
+        for (const tabName of ['home', 'usage', 'requests', 'rules']) {
+            await cdp.evalJs(`document.querySelector('#child-tab-${tabName}')?.click()`);
+            await cdp.waitFor(`document.querySelector('#panel-${tabName}')?.hidden === false`);
+            for (const width of [360, 390, 768, 1024, 1440]) {
+                await cdp.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width < 1024});
+                const overflow = await cdp.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+                assert.equal(overflow, 0, `Child dashboard (${tabName}) horizontal overflow at ${width}px: ${overflow}px`);
+            }
         }
 
         await cdp.navigateAndWait(`${base}/parent/`);
@@ -580,7 +591,7 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
             form.querySelector('button[type="submit"]').click();
         })()`);
         await cdp.waitFor('document.querySelector("#workspace")?.hidden === false');
-        await cdp.waitFor('(document.querySelector("#quota-overview")?.textContent || "").includes("Hạn mức gốc")');
+        await cdp.waitFor('(document.querySelector("#quota-overview")?.textContent || "").includes("Đã dùng")');
         // Distinguish applied/pending/expired/failed command badges and honest queued submission wording.
         const cmdText = await cdp.evalJs('document.querySelector("#commands")?.textContent || ""');
         assert.match(cmdText, /Đã áp dụng/);
@@ -588,17 +599,29 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
         assert.match(cmdText, /Hết hạn/);
         assert.match(cmdText, /Thất bại/);
         await cdp.evalJs('document.querySelector("[data-command=lock_now]")?.click()');
-        await cdp.waitFor('(document.querySelector("#status")?.textContent || "").includes("xếp hàng chờ máy con (pending)")');
+        await cdp.waitFor('(document.querySelector("#status")?.textContent || "").includes("xếp hàng chờ máy con")');
         // Keyboard navigation across tabs
         await cdp.evalJs('document.querySelector("[data-tab=overview]")?.focus()');
         await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39});
         await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39});
-        await cdp.waitFor('document.querySelector("#panel-policy")?.hidden === false');
-        for (const width of [375, 768, 1280, 1920]) {
-            await cdp.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width <= 768});
-            const overflow = await cdp.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
-            assert.equal(overflow, 0, `Parent dashboard horizontal overflow at ${width}px: ${overflow}px`);
+        await cdp.waitFor('document.querySelector("#panel-reports")?.hidden === false');
+
+        // Verify all 7 parent tabs & 0px horizontal overflow across 360, 390, 768, 1024, and 1440px.
+        for (const tabName of ['overview', 'reports', 'screen-time', 'apps-web', 'requests', 'devices', 'audit-privacy']) {
+            await cdp.evalJs(`document.querySelector('#tab-${tabName}')?.click()`);
+            await cdp.waitFor(`document.querySelector('#panel-${tabName}')?.hidden === false`);
+            for (const width of [360, 390, 768, 1024, 1440]) {
+                await cdp.send('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width < 1024});
+                const overflow = await cdp.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+                assert.equal(overflow, 0, `Parent dashboard (${tabName}) horizontal overflow at ${width}px: ${overflow}px`);
+            }
         }
+        // Verify mobile navigation drawer opens and closes cleanly at 360px.
+        await cdp.send('Emulation.setDeviceMetricsOverride', {width: 360, height: 800, deviceScaleFactor: 1, mobile: true});
+        await cdp.evalJs('document.querySelector("#sidebar-toggle")?.click()');
+        await cdp.waitFor('document.querySelector("#app-sidebar")?.classList.contains("is-open") === true');
+        await cdp.evalJs('document.querySelector("#sidebar-close")?.click()');
+        await cdp.waitFor('document.querySelector("#app-sidebar")?.classList.contains("is-open") === false');
         assert.deepEqual(cdp.exceptions, []);
     } finally {
         await cdp.close();

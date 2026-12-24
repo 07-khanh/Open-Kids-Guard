@@ -1,21 +1,44 @@
-import {table} from '/assets/v1-api.js';
+import {node, table} from '/assets/v1-api.js';
 
 const WIPE_STATUS_LABELS = {
-    'pending wipe': 'Đang chờ xóa trên máy con',
-    wiped: 'Đã xóa sạch trên máy con',
-    completed: 'Đã hoàn tất xóa',
+    'pending wipe': ['Đang chờ xóa trên máy con', 'badge-pending'],
+    applied: ['Đã xác nhận xóa trên máy con', 'badge-applied'],
+    wiped: ['Đã xóa sạch trên máy con', 'badge-applied'],
+    completed: ['Đã hoàn tất xóa', 'badge-applied'],
 };
 
 export async function loadWipes(api, holder) {
     const rows = await api.call('deletions');
-    holder.replaceChildren(table(
-        ['Mã yêu cầu xóa', 'Thiết bị', 'Trạng thái xóa'],
-        rows.map(row => [row.deletion_id, row.device_id, WIPE_STATUS_LABELS[row.status] || row.status]),
-    ));
+    if (!rows.length) {
+        holder.replaceChildren(node('p', 'Chưa có yêu cầu xóa dữ liệu nào đang chờ hoặc đã hoàn tất.', {class: 'empty-state'}));
+        return;
+    }
+    const headers = ['Mã yêu cầu', 'Thiết bị', 'Trạng thái xóa'];
+    const tbl = table(
+        headers,
+        rows.map(row => {
+            const [label, cls] = WIPE_STATUS_LABELS[row.status] || [row.status, 'badge-neutral'];
+            return [row.deletion_id, row.device_id, node('span', label, {class: `badge ${cls}`})];
+        }),
+    );
+    tbl.setAttribute('class', 'responsive-table');
+    const tbody = tbl.childNodes?.[1];
+    if (tbody?.childNodes) {
+        for (const tr of tbody.childNodes) {
+            (tr.childNodes || []).forEach((td, idx) => td.setAttribute('data-label', headers[idx] || ''));
+        }
+    }
+    holder.replaceChildren(tbl);
 }
 
-export async function deleteProfile(api, selected, confirmDeletion) {
-    if (!selected || !confirmDeletion('Xóa toàn bộ dữ liệu trên máy chủ và thu hồi quyền truy cập của trẻ này? Thiết bị ngoại tuyến sẽ hiển thị trạng thái chờ xóa cho tới khi kết nối lại. Thao tác này không thể hoàn tác.')) return false;
+export async function deleteProfile(api, selected, confirmDeletion, childName = '') {
+    const targetLabel = childName ? `hồ sơ "${childName}"` : 'hồ sơ trẻ này';
+    const promptText = `Bạn có chắc chắn muốn xóa toàn bộ dữ liệu của ${targetLabel}?\n\n`
+        + '• Toàn bộ lịch sử hoạt động, yêu cầu và quy tắc trên máy chủ sẽ bị xóa ngay lập tức.\n'
+        + '• Các thiết bị liên kết sẽ bị thu hồi quyền truy cập.\n'
+        + '• Nếu máy con đang ngoại tuyến, trạng thái sẽ giữ ở mục "Đang chờ xóa trên máy con" cho đến khi thiết bị kết nối lại và xác nhận xóa xong.\n\n'
+        + 'Thao tác này không thể hoàn tác.';
+    if (!selected || !confirmDeletion(promptText)) return false;
     await api.call(`children/${encodeURIComponent(selected)}`, undefined, 'DELETE');
     return true;
 }

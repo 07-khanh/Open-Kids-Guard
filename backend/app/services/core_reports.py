@@ -18,7 +18,7 @@ from .. import core_models as m
 from . import core
 
 
-def _today_quota_summary(db, child, zone, today, today_used_seconds):
+def _today_quota_summary(db, child, zone, today, today_used_seconds, today_has_telemetry=False):
     """Read-only summary of today's effective shared quota (base + active grants)."""
     active_devices = db.query(m.Device.id).filter_by(child_id=child.id, revoked=0).all()
     best_key = None
@@ -61,12 +61,18 @@ def _today_quota_summary(db, child, zone, today, today_used_seconds):
         remaining_seconds=max(0, effective - used),
         policy_version=best_policy.policy_version,
         weekly_schedule=best_policy.weekly_schedule,
+        has_telemetry=bool(today_has_telemetry),
     )
 
 
-def report(db, child, start, days):
+def report(db, child, start, days, device_id=None):
     if not 1 <= days <= 90:
         raise HTTPException(422, 'Report range must be 1–90 days')
+    device_filter = str(device_id) if device_id is not None else None
+    if device_filter is not None:
+        owned_device = db.query(m.Device).filter_by(id=device_filter, child_id=child.id).first()
+        if owned_device is None:
+            raise HTTPException(404, 'Device not found')
     owner = db.get(m.Account, child.parent_id)
     zone = ZoneInfo(db.get(m.Household, owner.household_id).timezone)
     today = core.stamp().astimezone(zone).date()
@@ -77,26 +83,49 @@ def report(db, child, start, days):
     boundaries = [datetime.combine(day, time.min, zone).astimezone(timezone.utc).timestamp()
                   for day in dates + [dates[-1] + timedelta(days=1)]]
     daily = {day: dict(day=day.isoformat(), overall_seconds=0, attributed_seconds=0,
-                      app_seconds=0, domain_seconds=0, blocked_apps=0, blocked_domains=0) for day in dates}
+                      app_seconds=0, domain_seconds=0, blocked_apps=0, blocked_domains=0,
+                      has_telemetry=False) for day in dates}
     # Recover date from deterministic period IDs without mutating quota/reset state.
     periods = {str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{day.isoformat()}')): day for day in dates}
-    for row in db.query(m.HeartbeatUsage).join(m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
-            m.Device.child_id == child.id, m.HeartbeatUsage.period_id.in_(periods)):
+    usage_query = db.query(m.HeartbeatUsage).join(m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
+            m.Device.child_id == child.id, m.HeartbeatUsage.period_id.in_(periods))
+    if device_filter is not None:
+        usage_query = usage_query.filter(m.HeartbeatUsage.device_id == device_filter)
+    for row in usage_query:
         daily[periods[row.period_id]]['overall_seconds'] += row.used_seconds
+        daily[periods[row.period_id]]['has_telemetry'] = True
     apps, domains, categories = Counter(), Counter(), Counter()
+    blocked_apps_counts, blocked_domains_counts, domain_queries_counts = Counter(), Counter(), Counter()
     table, policy_cache = DomainTable(), {}
-    attributions = dict(db.query(m.DomainAttribution.delivery_id, m.DomainAttribution.category).join(
+    attr_query = db.query(m.DomainAttribution.delivery_id, m.DomainAttribution.category).join(
         m.Activity, m.Activity.delivery_id == m.DomainAttribution.delivery_id).filter(
             m.Activity.child_id == child.id, m.Activity.ts >= boundaries[0],
-            m.Activity.ts-m.Activity.duration_sec < boundaries[-1]).all())
+            m.Activity.ts-m.Activity.duration_sec < boundaries[-1])
+    if device_filter is not None:
+        attr_query = attr_query.filter(m.Activity.device_id == device_filter)
+    attributions = dict(attr_query.all())
     # End-stamped intervals may overlap the requested range even if they finish
     # after it; only their overlap is charged. Zero-duration points are half-open.
-    for row in db.query(m.Activity).filter(m.Activity.child_id == child.id,
-            m.Activity.ts >= boundaries[0], m.Activity.ts-m.Activity.duration_sec < boundaries[-1]):
+    act_query = db.query(m.Activity).filter(m.Activity.child_id == child.id,
+            m.Activity.ts >= boundaries[0], m.Activity.ts-m.Activity.duration_sec < boundaries[-1])
+    if device_filter is not None:
+        act_query = act_query.filter(m.Activity.device_id == device_filter)
+    for row in act_query:
+        end_idx = bisect_right(boundaries, row.ts) - 1
+        if 0 <= end_idx < len(dates):
+            daily[dates[end_idx]]['has_telemetry'] = True
         if row.type in {'blocked_app', 'blocked_domain'}:
-            i = bisect_right(boundaries, row.ts)-1
+            i = end_idx
             if 0 <= i < len(dates):
                 daily[dates[i]]['blocked_apps' if row.type == 'blocked_app' else 'blocked_domains'] += 1
+                if row.type == 'blocked_app':
+                    blocked_apps_counts[row.subject] += 1
+                else:
+                    blocked_domains_counts[row.subject] += 1
+        if row.type == 'domain_query':
+            i = end_idx
+            if 0 <= i < len(dates):
+                domain_queries_counts[row.subject] += 1
         if row.type not in {'app_stop', 'domain_query'} or not row.duration_sec:
             continue
         first = max(0, bisect_right(boundaries, row.ts-row.duration_sec)-1)
@@ -107,6 +136,7 @@ def report(db, child, start, days):
             if not seconds:
                 continue
             seconds = round(seconds, 6)
+            daily[day]['has_telemetry'] = True
             daily[day]['attributed_seconds'] += seconds
             daily[day]['app_seconds' if row.type == 'app_stop' else 'domain_seconds'] += seconds
             if row.type == 'app_stop':
@@ -122,20 +152,41 @@ def report(db, child, start, days):
     weekly = {}
     for day, value in daily.items():
         week = (day - timedelta(days=day.weekday())).isoformat()
-        aggregate = weekly.setdefault(week, dict(week_start=week, **{key: 0 for key in value if key != 'day'}))
+        aggregate = weekly.setdefault(
+            week,
+            dict(
+                week_start=week,
+                overall_seconds=0, attributed_seconds=0, app_seconds=0,
+                domain_seconds=0, blocked_apps=0, blocked_domains=0, has_telemetry=False,
+            ),
+        )
         for key, count in value.items():
-            if key != 'day':
+            if key == 'day':
+                continue
+            if key == 'has_telemetry':
+                aggregate['has_telemetry'] = aggregate['has_telemetry'] or bool(count)
+            else:
                 aggregate[key] += count
     def ranked(values):
         return [{'subject': subject, 'duration_sec': seconds}
                 for subject, seconds in sorted(values.items(), key=lambda item: (-item[1], item[0]))[:10]]
+    def ranked_counts(values):
+        return [{'subject': subject, 'count': count}
+                for subject, count in sorted(values.items(), key=lambda item: (-item[1], item[0]))[:10]]
     today_period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{today.isoformat()}'))
-    today_used = db.query(func.coalesce(func.sum(m.HeartbeatUsage.used_seconds), 0)).join(
+    today_usage_rows = db.query(m.HeartbeatUsage.used_seconds).join(
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
-        m.Device.child_id == child.id, m.HeartbeatUsage.period_id == today_period).scalar()
-    today_quota = _today_quota_summary(db, child, zone, today, today_used)
-    return dict(child_id=child.id, timezone=zone.key, start=start.isoformat(), days=days,
+        m.Device.child_id == child.id, m.HeartbeatUsage.period_id == today_period).all()
+    today_used = sum(int(r[0] or 0) for r in today_usage_rows)
+    today_has_telemetry = len(today_usage_rows) > 0
+    today_quota = _today_quota_summary(db, child, zone, today, today_used, today_has_telemetry)
+    has_telemetry = any(v['has_telemetry'] for v in daily.values())
+    return dict(child_id=child.id, device_id=device_filter, timezone=zone.key, start=start.isoformat(), days=days,
+                has_telemetry=has_telemetry,
                 daily=list(daily.values()), weekly=list(weekly.values()), top_apps=ranked(apps),
                 top_domains=ranked(domains), category_seconds=dict(sorted(categories.items())),
                 blocked_attempts=sum(v['blocked_apps']+v['blocked_domains'] for v in daily.values()),
+                blocked_apps_top=ranked_counts(blocked_apps_counts),
+                blocked_domains_top=ranked_counts(blocked_domains_counts),
+                domain_queries_top=ranked_counts(domain_queries_counts),
                 today_quota=today_quota)

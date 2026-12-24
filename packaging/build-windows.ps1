@@ -7,6 +7,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Unsupported build interpreter' }
 if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed' }
 & $Python -m pip check
 if ($LASTEXITCODE -ne 0) { throw 'Dependency validation failed' }
+& $Python design-system/generate.py --check
+if ($LASTEXITCODE -ne 0) { throw 'Design system generated assets are stale. Run python design-system/generate.py' }
 & $Python -m PyInstaller --noconfirm --clean packaging/windows-agent.spec
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed' }
 Get-ChildItem dist/OGK-Agent -Recurse -File | Get-FileHash -Algorithm SHA256 | Export-Csv -NoTypeInformation dist/windows-bundle-sha256.csv

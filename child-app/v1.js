@@ -1,137 +1,87 @@
-import {API, node} from '/assets/v1-api.js';
-import {loadTransparency, transparencySignature} from '/assets/v1-reports.js';
+import {API, pages} from '/assets/v1-api.js';
+import {transparencySignature} from '/assets/v1-reports.js';
 import {submitChildRequest} from './request-submit.js';
 import {connectExtensionBridge} from './extension-connect.js';
+import {
+    renderHomeHero,
+    renderTodayScheduleCard,
+    renderHomeRecentUpdates,
+    renderMyUsage,
+    renderMyRequestsHistory,
+    renderMyRules,
+} from './child-views.js';
 
-const api = new API(), statusText = document.querySelector('#status');
+const api = new API();
+const statusText = document.querySelector('#status');
+const authScreen = document.querySelector('#auth-screen');
+const workspace = document.querySelector('#workspace');
+const childNameBadge = document.querySelector('#child-name-badge');
 const loginForm = document.querySelector('#login');
 const loginSubmit = loginForm.querySelector('button[type="submit"], button:not([type="button"])');
 const scriptWarning = document.querySelector('#script-warning');
 const headerActions = document.querySelector('#child-header-actions');
-const heroCards = document.querySelector('#child-hero-cards');
+const heroContainer = document.querySelector('#child-hero');
+const scheduleContainer = document.querySelector('#child-today-schedule');
+const updatesContainer = document.querySelector('#child-home-updates');
+const usageContainer = document.querySelector('#child-usage-content');
+const requestsHistoryContainer = document.querySelector('#reports');
+const rulesContainer = document.querySelector('#child-rules-content');
+const reqBadge = document.querySelector('#child-req-badge');
 const requestForm = document.querySelector('#request');
 const reasonInput = requestForm.elements.reason;
 const requestSubmit = requestForm.querySelector('button[type="submit"], button:not([type="button"])');
 const requestFeedback = document.querySelector('#request-feedback');
 const reauthButton = document.querySelector('#reauth');
-let child, generation = 0, polling = false, lastTransparencySig = '';
+
+let child = null;
+let currentDeviceId = '';
+let generation = 0;
+let polling = false;
+let lastSig = '';
+let statusTimer = null;
 
 const setStatus = (text, state = 'info') => {
     statusText.textContent = text;
     statusText.setAttribute('data-state', state);
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (text && state !== 'error') {
+        statusTimer = setTimeout(() => { statusText.textContent = ''; }, 6000);
+    }
 };
 const run = async action => { try { await action(); } catch (error) { setStatus(error.message, 'error'); } };
 
-const fmtMins = seconds => {
-    const total = Math.max(0, Math.round(seconds || 0));
-    const hrs = Math.floor(total / 3600);
-    const mins = Math.floor((total % 3600) / 60);
-    return hrs > 0 ? `${hrs} giờ ${mins} phút` : `${Math.round(total / 60)} phút`;
-};
-
-function describeNextBreak(weeklySchedule, tzName) {
-    if (!weeklySchedule || weeklySchedule.length !== 336) return {title: 'Chưa có lịch', detail: 'Bố mẹ chưa thiết lập khung giờ tuần.'};
-    try {
-        const parts = new Intl.DateTimeFormat('en-US', {
-            timeZone: tzName || 'Asia/Ho_Chi_Minh',
-            weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-        }).formatToParts(new Date());
-        const wdMap = {Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6};
-        const day = wdMap[parts.find(p => p.type === 'weekday')?.value] ?? 0;
-        const hour = Number(parts.find(p => p.type === 'hour')?.value ?? 0);
-        const minute = Number(parts.find(p => p.type === 'minute')?.value ?? 0);
-        const currentSlot = day * 48 + hour * 2 + (minute >= 30 ? 1 : 0);
-        const fmtSlot = slot => {
-            const hh = slot % 48;
-            return `${String(Math.floor(hh / 2)).padStart(2, '0')}:${hh % 2 ? '30' : '00'}`;
-        };
-        if (weeklySchedule[currentSlot] === '0') {
-            for (let offset = 1; offset <= 48; offset++) {
-                const idx = (currentSlot + offset) % 336;
-                if (weeklySchedule[idx] === '1') {
-                    return {title: 'Đang giờ nghỉ', detail: `Mở lại lúc ${fmtSlot(idx)}`};
-                }
-            }
-            return {title: 'Đang giờ nghỉ', detail: 'Theo lịch tuần'};
-        }
-        for (let offset = 1; offset <= 48; offset++) {
-            const idx = (currentSlot + offset) % 336;
-            if (weeklySchedule[idx] === '0') {
-                const sameDay = Math.floor(idx / 48) === day;
-                return {
-                    title: `Nghỉ lúc ${fmtSlot(idx)}${sameDay ? ' hôm nay' : ' ngày mai'}`,
-                    detail: 'Nhắc trước 1 phút',
-                };
-            }
-        }
-        return {title: 'Đang mở', detail: 'Trong hạn mức hôm nay'};
-    } catch {
-        return {title: 'Theo lịch gia đình', detail: `Múi giờ ${tzName || 'Asia/Ho_Chi_Minh'}`};
-    }
+// 4-area child navigation controller
+const tabs = [...document.querySelectorAll('.child-nav [role="tab"]')];
+const panels = [...document.querySelectorAll('.child-main [role="tabpanel"]')];
+function activateTab(tabName) {
+    tabs.forEach(tab => {
+        const active = tab.dataset.tab === tabName;
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        tab.tabIndex = active ? 0 : -1;
+    });
+    panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tabName; });
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
 }
+tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => activateTab(tab.dataset.tab));
+    tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        let next = index;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        tabs[next].focus();
+        activateTab(tabs[next].dataset.tab);
+    });
+});
+activateTab('home');
 
-function renderChildHero(report) {
-    if (!heroCards) return;
-    heroCards.replaceChildren();
-    const q = report?.today_quota;
-    if (!q) {
-        const latestDay = report?.daily?.length ? report.daily[report.daily.length - 1] : null;
-        const card = node('article', undefined, {class: 'summary-card highlight'});
-        const body = node('div');
-        body.append(
-            node('h3', 'Thời gian em đã dùng hôm nay'),
-            node('p', fmtMins(latestDay ? latestDay.overall_seconds : 0), {class: 'summary-value'}),
-            node('p', 'Bố mẹ chưa đặt hạn mức chi tiết cho thiết bị này.', {class: 'muted'})
-        );
-        card.append(body);
-        heroCards.append(card);
-        return;
-    }
-
-    const pct = q.effective_limit_seconds > 0
-        ? Math.min(100, Math.round((q.used_seconds / q.effective_limit_seconds) * 100))
-        : 100;
-    const level = pct >= 90 ? 'high' : (pct >= 75 ? 'warn' : 'ok');
-
-    const remCard = node('article', undefined, {class: 'summary-card highlight'});
-    const remBody = node('div');
-    const grantNote = q.grant_seconds > 0
-        ? `Gồm +${Math.round(q.grant_seconds / 60)} phút tặng thêm`
-        : `${pct}% hạn mức hôm nay`;
-    remBody.append(
-        node('h3', 'Còn lại hôm nay'),
-        node('p', fmtMins(q.remaining_seconds), {class: 'summary-value'}),
-        node('p', grantNote, {class: 'muted'})
-    );
-    const barWrap = node('div', undefined, {class: 'quota-bar-wrap'});
-    const bar = node('div', undefined, {class: 'quota-bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100'});
-    const fill = node('div', undefined, {class: 'quota-bar-fill', 'data-level': level});
-    fill.style.width = `${pct}%`;
-    bar.append(fill);
-    barWrap.append(bar);
-    remBody.append(barWrap);
-    remCard.append(remBody);
-
-    const usedCard = node('article', undefined, {class: 'summary-card'});
-    const usedBody = node('div');
-    usedBody.append(
-        node('h3', 'Đã dùng hôm nay'),
-        node('p', fmtMins(q.used_seconds), {class: 'summary-value'}),
-        node('p', `/ ${fmtMins(q.effective_limit_seconds)}`, {class: 'muted'})
-    );
-    usedCard.append(usedBody);
-
-    const brk = describeNextBreak(q.weekly_schedule, report.timezone);
-    const brkCard = node('article', undefined, {class: 'summary-card'});
-    const brkBody = node('div');
-    brkBody.append(
-        node('h3', 'Lịch nghỉ sắp tới'),
-        node('p', brk.title, {class: 'summary-value'}),
-        node('p', brk.detail, {class: 'muted'})
-    );
-    brkCard.append(brkBody);
-
-    heroCards.append(remCard, usedCard, brkCard);
+function openRequestComposer(prefix) {
+    activateTab('requests');
+    if (prefix) reasonInput.value = prefix;
+    reasonInput.focus();
 }
 
 function captureLaunchParams() {
@@ -159,6 +109,7 @@ function applyPendingAppeal() {
     if (saved) {
         if (!reasonInput.value.trim()) reasonInput.value = saved;
         try { sessionStorage.removeItem('mmt_pending_appeal'); } catch {}
+        activateTab('requests');
     }
 }
 
@@ -166,14 +117,51 @@ captureLaunchParams();
 
 async function refresh({background = false} = {}) {
     if (!child) return;
-    const seq = ++generation, holder = node('div');
-    const result = await loadTransparency(api, child.id, holder, Number(document.querySelector('#range').value));
+    const seq = ++generation;
+    const days = Number(document.querySelector('#range').value || 7);
+    const childPath = `children/${encodeURIComponent(child.id)}`;
+
+    const [report, audit, requests, devices] = await Promise.all([
+        api.call(`${childPath}/reports?days=${days}`),
+        pages(api, `${childPath}/audit`),
+        pages(api, `${childPath}/requests`),
+        api.call(`${childPath}/devices`).catch(() => []),
+    ]);
     if (seq !== generation || !child) return;
-    renderChildHero(result.report);
-    const sig = transparencySignature(result);
-    if (!background || sig !== lastTransparencySig) {
-        lastTransparencySig = sig;
-        document.querySelector('#reports').replaceChildren(...holder.childNodes);
+
+    const targetDeviceId = currentDeviceId || (devices[0]?.id || '');
+    let policyEnvelope = null;
+    if (targetDeviceId) {
+        try {
+            policyEnvelope = await api.call(`devices/${encodeURIComponent(targetDeviceId)}/policy`);
+        } catch {
+            policyEnvelope = null;
+        }
+    }
+    if (seq !== generation || !child) return;
+
+    const policyVer = policyEnvelope?.policy?.policy_version ?? '';
+    const devSig = (devices || []).map(d => `${d.id}:${d.last_seen || 0}`).join(',');
+    const sig = `${transparencySignature({report, audit, requests})}|${policyVer}|${devSig}|${days}`;
+
+    const pendingCount = requests.filter(r => r.status === 'pending').length;
+    if (reqBadge) {
+        reqBadge.textContent = String(pendingCount);
+        reqBadge.hidden = pendingCount === 0;
+    }
+
+    if (!background || sig !== lastSig) {
+        lastSig = sig;
+        const policy = policyEnvelope?.policy || null;
+        renderHomeHero(heroContainer, {report, devices, policy});
+        renderTodayScheduleCard(scheduleContainer, {report, policy});
+        renderHomeRecentUpdates(updatesContainer, {
+            requests,
+            onSeeAll: () => activateTab('requests'),
+        });
+        renderMyUsage(usageContainer, report, devices);
+        renderMyRequestsHistory(requestsHistoryContainer, requests);
+        renderMyRules(rulesContainer, {policyEnvelope, audit});
     }
 }
 
@@ -181,18 +169,26 @@ loginForm.onsubmit = event => {
     event.preventDefault();
     run(async () => {
         const form = event.target;
+        const formValues = Object.fromEntries(new FormData(form));
         setStatus('Đang đăng nhập…', 'info');
-        await api.login('auth/child-login', Object.fromEntries(new FormData(form)));
+        await api.login('auth/child-login', formValues);
+        currentDeviceId = String(formValues.device_id || '').trim();
         form.elements.pin.value = '';
         [child] = await api.call('children');
-        document.querySelector('#workspace').hidden = false;
+        if (authScreen) authScreen.hidden = true;
+        if (childNameBadge) {
+            childNameBadge.textContent = `Chào ${child.name}`;
+            childNameBadge.hidden = false;
+        }
+        workspace.hidden = false;
         if (headerActions) headerActions.hidden = false;
         form.hidden = true;
         if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
         if (reauthButton) reauthButton.hidden = true;
+        activateTab('home');
         applyPendingAppeal();
         await refresh();
-        setStatus(`Xin chào ${child.name}!`, 'success');
+        setStatus(`Chào ${child.name}!`, 'success');
     });
 };
 if (loginSubmit) loginSubmit.disabled = false;
@@ -202,6 +198,8 @@ document.querySelector('#connect').onclick = () => run(async () => {
     await connectExtensionBridge({api, setStatus});
 });
 
+document.querySelector('#home-ask-time')?.addEventListener('click', () => openRequestComposer('Xin thêm giờ: '));
+document.querySelector('#home-report-block')?.addEventListener('click', () => openRequestComposer('Con nghĩ trang này bị chặn nhầm: '));
 document.querySelector('#preset-time')?.addEventListener('click', () => {
     reasonInput.value = 'Xin thêm giờ: ';
     reasonInput.focus();
@@ -211,6 +209,13 @@ document.querySelector('#preset-appeal')?.addEventListener('click', () => {
     reasonInput.focus();
 });
 
+function clearChildViews() {
+    for (const el of [heroContainer, scheduleContainer, updatesContainer, usageContainer, requestsHistoryContainer, rulesContainer]) {
+        el?.replaceChildren();
+    }
+    if (reqBadge) reqBadge.hidden = true;
+}
+
 reauthButton?.addEventListener('click', () => {
     const draft = reasonInput.value;
     if (draft.trim()) {
@@ -219,25 +224,31 @@ reauthButton?.addEventListener('click', () => {
     api.csrf = null;
     child = null;
     generation++;
-    document.querySelector('#reports').replaceChildren();
-    if (heroCards) heroCards.replaceChildren();
-    document.querySelector('#workspace').hidden = true;
+    clearChildViews();
+    workspace.hidden = true;
     if (headerActions) headerActions.hidden = true;
-    document.querySelector('#login').hidden = false;
+    if (childNameBadge) childNameBadge.hidden = true;
+    if (authScreen) authScreen.hidden = false;
+    loginForm.hidden = false;
     reauthButton.hidden = true;
-    setStatus('Hãy đăng nhập lại bằng Mã thiết bị và Mã PIN. Lời nhắn nháp của em sẽ được giữ nguyên.', 'info');
+    setStatus('Hãy đăng nhập lại. Lời nhắn nháp của em sẽ được giữ nguyên.', 'info');
 });
 
 document.querySelector('#logout').onclick = () => run(async () => {
-    await api.logout(); child = null; generation++; lastTransparencySig = '';
-    document.querySelector('#reports').replaceChildren();
-    if (heroCards) heroCards.replaceChildren();
+    await api.logout();
+    child = null;
+    currentDeviceId = '';
+    generation++;
+    lastSig = '';
+    clearChildViews();
     requestForm.reset();
     if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
     if (reauthButton) reauthButton.hidden = true;
-    document.querySelector('#workspace').hidden = true;
+    workspace.hidden = true;
     if (headerActions) headerActions.hidden = true;
-    document.querySelector('#login').hidden = false;
+    if (childNameBadge) childNameBadge.hidden = true;
+    if (authScreen) authScreen.hidden = false;
+    loginForm.hidden = false;
     setStatus('Đã đăng xuất.', 'info');
 });
 
@@ -259,7 +270,6 @@ requestForm.onsubmit = event => {
 document.querySelector('#refresh').onclick = () => run(() => refresh({background: false}));
 document.querySelector('#range').onchange = () => run(() => refresh({background: false}));
 
-// Periodically refresh reports while visible without discarding any unsaved request draft.
 async function pollReports() {
     if (!child || !api.csrf || document.hidden || polling) return;
     polling = true;

@@ -45,24 +45,24 @@ export async function submitChildRequest({
 
     const reason = (reasonInput?.value ?? '').trim();
     if (!reason) {
-        setFeedback('Enter your request reason before sending.', 'error');
+        setFeedback('Hãy nhập lý do yêu cầu trước khi gửi nhé.', 'error');
         return {submitted: false, refreshed: false, staleSession: false};
     }
     if (!childId) {
-        setFeedback('Your session is no longer active. Nothing was sent — sign in again to submit.', 'error', {showReauth: true});
+        setFeedback('Phiên đăng nhập đã hết hạn. Chưa có yêu cầu nào được gửi — hãy đăng nhập lại rồi gửi.', 'error', {showReauth: true});
         return {submitted: false, refreshed: false, staleSession: true};
     }
 
     if (submitButton) submitButton.disabled = true;
-    setFeedback('Sending request…', 'info', {showReauth: false});
+    setFeedback('Đang gửi yêu cầu đến bố mẹ…', 'info', {showReauth: false});
     let record;
     try {
         record = await api.call(`children/${encodeURIComponent(childId)}/requests`, {reason});
     } catch (error) {
         const stale = isStaleSession(error);
-        const detail = error?.message || 'Request failed.';
+        const detail = error?.message || 'Không thể gửi yêu cầu.';
         const guidance = stale
-            ? `${detail} Your draft text is kept below — click "Sign in again" and then submit once.`
+            ? `${detail} Nội dung bạn viết vẫn được giữ bên dưới — hãy bấm "Đăng nhập lại" rồi gửi lại một lần.`
             : detail;
         setFeedback(guidance, 'error', {showReauth: stale});
         if (submitButton) submitButton.disabled = false;
@@ -75,11 +75,11 @@ export async function submitChildRequest({
     if (reasonInput) reasonInput.value = '';
     try {
         await refresh();
-        setFeedback('Your request was saved for your parent and added to your history below.', 'success', {showReauth: false});
+        setFeedback('Đã gửi yêu cầu đến bố mẹ và lưu vào lịch sử bên dưới.', 'success', {showReauth: false});
         return {submitted: true, refreshed: true, staleSession: false, record};
     } catch (refreshError) {
         const stale = isStaleSession(refreshError);
-        const msg = `Your request WAS saved for your parent, but refreshing the history list failed (${refreshError?.message || 'refresh error'}). Click "Refresh my reports" instead of resending to avoid duplicates.`;
+        const msg = `Yêu cầu ĐÃ được lưu cho bố mẹ, nhưng chưa tải lại được danh sách (${refreshError?.message || 'lỗi tải lại'}). Hãy bấm "Làm mới" thay vì gửi lại để tránh gửi trùng.`;
         setFeedback(msg, 'error', {showReauth: stale});
         return {submitted: true, refreshed: false, staleSession: stale, record, error: refreshError};
     } finally {
