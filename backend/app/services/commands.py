@@ -211,6 +211,8 @@ def read_socket_state(db, authorization):
 
 def acknowledge(db, device, acknowledgement):
     ack = CommandAcknowledgement.model_validate(acknowledgement)
+    if ack.status == 'pending':
+        raise HTTPException(422, 'Command acknowledgement status must be terminal')
     row = db.query(m.PendingCommand).filter_by(id=str(ack.command_id), device_id=device.id,
                                              sequence=ack.sequence).first()
     if row is None or str(ack.device_id) != device.id:

@@ -278,57 +278,25 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 
 ### P2 — Medium (Important Maintainability, Security Hardening, Performance, or Usability Improvements)
 
-#### `F-P2-01` — Host Header Injection in `/kids/`, `public-trust.zip`, `SHA256SUMS.txt`, and `/api/v1/server/binding-info`
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/services/binding.py:228-253`, `backend/app/kids_app.py:131-192`, `backend/app/routers/core.py:258-262`
-- **Description:** `resolve_lan_urls()` puts any non-loopback `request_url.hostname` (from the untrusted client `Host` header) at `hosts[0]` without checking `req_host in (san_hosts or [])`. Sending `Host: evil.example:8443` injects `https://evil.example:8443` into `/kids/` HTML, `binding-info`, `_default_verification_text()` in `public-trust.zip` (when `MMT_TLS_CERT` mode is used), and alters `SHA256SUMS.txt`.
-- **Recommended Remediation:** Only prefer `req_host` when it appears in `san_hosts` (when non-empty); otherwise fall back to non-loopback `san_hosts`.
-- **Complexity:** Small (<1 hour)
-- **Relevant Regression Tests:** Add forged `Host:` header test in `backend/tests/test_binding_flow.py`.
+#### `F-P2-01` — **[RESOLVED in Wave 3]** Host Header Injection in `/kids/`, `public-trust.zip`, `SHA256SUMS.txt`, and `/api/v1/server/binding-info`
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Updated `backend/app/services/binding.py:resolve_lan_urls()` so that when certificate SANs are present, `req_host` is accepted only if it appears in `san_hosts`; untrusted `Host:` headers never leak into `/kids/`, `SHA256SUMS.txt`, or `/api/v1/server/binding-info`. Verified via `test_forged_host_header_never_injects_untrusted_origin_into_kids_or_binding_info`.
 
-#### `F-P2-02` — Missing HTTP Security Headers on Web Dashboards & Unauthenticated `/api/v1/docs` Swagger UI Referencing External CDN
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/core_app.py:5`, `backend/app/main.py:21-49`, `backend/app/middleware/cache.py:6-13`, `backend/app/kids_app.py:136`
-- **Description:** No `Content-Security-Policy`, `X-Frame-Options` / `frame-ancestors 'none'`, `Referrer-Policy`, or `Strict-Transport-Security` headers are sent on `/parent/`, `/child/`, `/kids/`, or `/api/v1/*`. Additionally, `core_app.py:5` leaves FastAPI Swagger/ReDoc/OpenAPI enabled unauthenticated at `/api/v1/docs` (which references `cdn.jsdelivr.net` in an offline LAN product).
-- **Recommended Remediation:** Disable `docs_url`, `redoc_url`, `openapi_url` on `core_app` in production (or gate via env flag) and add `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and strict same-origin `Content-Security-Policy` headers in middleware.
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Assert security headers and `/api/v1/docs` `404` in `backend/tests/test_v1_dashboards.py` (updating `test_api_compatibility.py` only if intentionally scoped).
+#### `F-P2-02` — **[RESOLVED in Wave 3]** Missing HTTP Security Headers on Web Dashboards & Unauthenticated `/api/v1/docs` Swagger UI Referencing External CDN
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Disabled `docs_url`, `redoc_url`, and `openapi_url` on `backend/app/core_app.py` by default (opt-in via `MMT_ENABLE_API_DOCS=1`) and added `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, strict same-origin `Content-Security-Policy` (`script-src 'self'`, `frame-ancestors 'none'`), and HTTPS `Strict-Transport-Security` in `backend/app/middleware/cache.py`. Verified via `test_security_headers_api_docs_disabled_z_command_expiry_and_request_ordering` and `test_api_compatibility.py`.
 
-#### `F-P2-03` — Unthrottled `child-view` Username Oracle & Missing Audit/Security Records for Refresh Reuse and CLI Admin Resets
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/routers/core.py:29-32`, `backend/app/services/core_auth.py:163-166`, `backend/scripts/database.py:40-50, 86-98`
-- **Description:**
-  1. `POST /api/v1/auth/login` checks `account.role == 'child-view'` *before* IP rate limiting and Argon2id verification, returning an instant, distinct `401 'Use device-bound child login'` oracle.
-  2. `core_auth.rotate()` revokes a token family on refresh reuse without writing a `SecurityRecord`/`AuditRecord` or calling `commands.defer_notify()` to immediately close an open WSS connection.
-  3. `database.py reset-password` writes zero audit records for admin accounts or childless parents; `add-account` writes zero audit records.
-- **Recommended Remediation:** Move the `child-view` role rejection inside `auth.login()` after IP throttling (with unified error message); record a `SecurityRecord` + immediate WS wakeup on refresh reuse; audit CLI resets/role changes via nullable `child_id`.
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Add tests in `backend/tests/test_server_core.py` and `test_database_admin.py`.
+#### `F-P2-03` — **[RESOLVED in Wave 3]** Unthrottled `child-view` Username Oracle & Missing Audit/Security Records for Refresh Reuse and CLI Admin Resets
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Unified `child-view` rejection in `backend/app/services/core_auth.py:login()` to run Argon2id timing equalization (`DUMMY_HASH`) after IP throttling and return `401 Invalid credentials`; recorded `SecurityEvent(type='enforcement_fault', reason_code='refresh_token_reuse')` + `commands.defer_notify()` on refresh reuse in `rotate()`; added `child_id=None` `credentials_reset` audit records for admin and childless-parent CLI resets in `backend/scripts/database.py`. Verified via `test_p2_security_and_protocol_hardening_oracle_reuse_pending_ack_and_batch_bounds` and `test_database_admin.py`.
 
-#### `F-P2-04` — Backend Protocol & Query Defects (`Z` vs `+00:00` Command Expiry Miscount, `pending` ACK Corruption, Unbounded/Unminimized `/events/batch`, UUIDv4 Request Ordering, Cross-Browser Extension Revocation)
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:**
-  - `backend/app/routers/core.py:140, 159, 552-554, 572-579, 598-616`
-  - `backend/app/services/core.py:106-131`
-  - `backend/app/services/commands.py:212-231`
-  - `backend/app/services/core_auth.py:199-206`
-- **Description:**
-  1. `GET /children/{id}/devices` compares ISO strings `doc['expires_at'] > now_iso` (`'Z'` > `'+'` / `'.'` in ASCII), miscounting expired commands as pending.
-  2. `commands.acknowledge()` accepts non-terminal `status='pending'`, which can permanently lock a command (`409` on later terminal ACK) or resurrect an expired command.
-  3. `/events/batch` lacks timestamp bounds (future-dated `ts` evades 90-day retention), upper bounds on `duration_sec`/`local_used_seconds`, and server-side PSL minimization (`DomainTable.registrable()`), and runs up to 1,500 N+1 queries per 500-event batch.
-  4. `GET /children/{id}/requests` and `/agent/transparency/requests` order by random UUIDv4 (hiding new requests past 100), ignore `since_ts`, and execute N+1 `db.get(RequestState)` queries.
-  5. `POST /auth/extension-credential` deletes *all* extension credentials for `device_id`, kicking Chrome off whenever Edge connects on the same machine.
-- **Recommended Remediation:** Parse datetimes via `fromisoformat()` in `devices`; reject `ack.status == 'pending'` with `422`; enforce bounded `ts`/durations, server-side PSL check, and batched lookups in `upload()`; `JOIN` + `ORDER BY RequestState.created_at DESC` on requests; scope extension credential replacement per browser or allow multiple active credentials per device (capped e.g. at 4).
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** Targeted regressions in `backend/tests/test_server_core.py`, `test_pin_extension.py`, and `test_v1_dashboards.py`.
+#### `F-P2-04` — **[RESOLVED in Wave 3 — Single-Token Extension Scope Preserved]** Backend Protocol & Query Defects
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Parsed `expires_at` via `datetime.fromisoformat()` in `GET /children/{id}/devices`; rejected non-terminal `ack.status == 'pending'` with `422` in `commands.acknowledge()`; added future-timestamp (`+5m`), duration (`≤90000s`), server-side PSL minimization checks, and batched DB lookups in `core.upload()`; joined `RequestState` with `ORDER BY created_at DESC` + `since_ts` support on `child_requests` and `/agent/transparency/requests`. *(Note: single-active-credential replacement per device in `POST /auth/extension-credential` was intentionally preserved per existing security test `test_extension_issuance_requires_child_csrf_and_replaces_previous_token`.)*
 
-#### `F-P2-05` — Signing-Key Rotation Breaks Appeal Approvals (`dashboard.review()`) and Is Not Cross-Checked by `binding.load_public_trust()`
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/services/dashboard.py:100-113`, `backend/app/services/binding.py:113-145`
-- **Description:** `dashboard.review()` (`allow_domain`/`allow_app`) clones the previous policy JSON without updating `data['key_id']` to `os.getenv('MMT_SIGNING_KEY_ID', 'sign-v1')`. After retiring an old signing key, approving any child appeal fails with `422 Unconfigured signing key ID`. Additionally, `binding.load_public_trust()` serves `public-trust/trust.json` without verifying that the active `MMT_SIGNING_KEY_ID` public key is present/matching.
-- **Recommended Remediation:** Set `data['key_id'] = os.getenv('MMT_SIGNING_KEY_ID', 'sign-v1')` in `dashboard.review()`, and warn/fail loudly in `load_public_trust()` if `trust.json` does not include the active signing public key.
-- **Complexity:** Small (1–2 hours)
-- **Relevant Regression Tests:** Add post-rotation appeal-approval test in `backend/tests/test_trust_rotation.py`.
+#### `F-P2-05` — **[RESOLVED in Wave 3]** Signing-Key Rotation Breaks Appeal Approvals (`dashboard.review()`) and Is Not Cross-Checked by `binding.load_public_trust()`
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Updated `backend/app/services/dashboard.py:review()` to stamp `key_id = os.getenv('MMT_SIGNING_KEY_ID', 'sign-v1')` when approving domain/app appeals, and updated `backend/app/services/binding.py:load_public_trust()` to fail closed if `trust.json` omits the active `MMT_SIGNING_KEY_ID`. Verified via `test_appeal_approval_after_signing_key_rotation_uses_active_key_id` and `test_forged_host_header_never_injects_untrusted_origin_into_kids_or_binding_info`.
 
 #### `F-P2-06` — Agent Enforcement & Networking Edge Cases (No-Backoff WSS Loop, Non-Fault-Tolerant Immediate ACK, Pre-Lock Re-Check, Persisted `manual_lock` on Failure, Thread Races)
 - **Severity:** `P2` · **Status:** Confirmed

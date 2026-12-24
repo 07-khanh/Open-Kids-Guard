@@ -179,3 +179,39 @@ def test_signing_key_overlap_publish_promote_and_revoke(server, monkeypatch):
         verify_policy(envelopes[0][0], trust, **{**envelopes[0][1], 'minimum_version': 2})
     with pytest.raises(PolicyVerificationError):
         verify_policy(envelopes[1][0], {'sign-v2': trust['sign-v1']}, **envelopes[1][1])
+
+
+def test_appeal_approval_after_signing_key_rotation_uses_active_key_id(server, monkeypatch):
+    """F-P2-05 regression: dashboard.review() allow_domain after rotating MMT_SIGNING_KEY_ID
+    and retiring the old key must sign the new policy with the active key ID instead of 422."""
+    from test_server_core import bearer
+    client, _sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    old_seed, next_seed = b's' * 32, b'n' * 32
+    keys = {'sign-v1': base64.b64encode(old_seed).decode(), 'sign-v2': base64.b64encode(next_seed).decode()}
+    monkeypatch.setenv('MMT_SIGNING_KEYS', json.dumps(keys))
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v1')
+
+    # Publish v1 signed with sign-v1.
+    p1 = {**policy_data(ids, tokens, 1), 'key_id': 'sign-v1'}
+    assert client.put(f"/api/v1/devices/{tokens['device_id']}/policy", json=p1, headers=headers).status_code == 200
+
+    # Child submits domain appeal.
+    req_id = client.post('/api/v1/requests', headers=bearer(tokens), json={'reason': 'Allow study.example'}).json()['id']
+
+    # Rotate active key to sign-v2 and retire sign-v1.
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v2')
+    monkeypatch.setenv('MMT_SIGNING_KEYS', json.dumps({'sign-v2': keys['sign-v2']}))
+
+    # Approving allow_domain must succeed and sign with sign-v2.
+    res = client.post(
+        f"/api/v1/children/{ids['child']}/requests/{req_id}/review",
+        headers=headers,
+        json={'action': 'allow_domain', 'domain': 'study.example', 'feedback': 'Approved'},
+    )
+    assert res.status_code == 200, res.text
+    latest = client.get('/api/v1/policy', headers=bearer(tokens)).json()
+    assert latest['policy']['policy_version'] == 2
+    assert latest['policy']['key_id'] == 'sign-v2'
+

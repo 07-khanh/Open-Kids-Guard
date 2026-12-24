@@ -139,29 +139,74 @@ def publish_policy(db, account, device, policy, ip):
 
 
 def upload(db, device, batch):
+    from datetime import timedelta
+    from .extension_policy import _domain_table
     if (str(batch.device_id), str(batch.child_id)) != (device.id, device.child_id):
         raise HTTPException(403, 'Batch binding mismatch')
+    now_dt = stamp()
+    max_future = now_dt + timedelta(minutes=5)
+    table = _domain_table()
+
+    # Batch-fetch policies, existing activities, and attributions to avoid N+1 queries.
+    policy_ids = {str(item.event.policy_id) for item in batch.events}
+    known_policies = {
+        row.id: row.envelope for row in db.query(m.PolicyRecord).filter(
+            m.PolicyRecord.device_id == device.id,
+            m.PolicyRecord.id.in_(policy_ids),
+        )
+    } if policy_ids else {}
+    policy_rule_domains: dict[str, set[str]] = {}
+    delivery_ids = [str(item.idempotency_key) for item in batch.events]
+    existing_activities = {
+        row.delivery_id: row
+        for row in db.query(m.Activity).filter(m.Activity.delivery_id.in_(delivery_ids))
+    } if delivery_ids else {}
+    existing_attributions = {
+        row.delivery_id: row.category
+        for row in db.query(m.DomainAttribution).filter(m.DomainAttribution.delivery_id.in_(delivery_ids))
+    } if delivery_ids else {}
+
     receipts = []
     for item in batch.events:
         event = item.event
-        policy = db.query(m.PolicyRecord).filter_by(id=str(event.policy_id), device_id=device.id).first()
-        if policy is None:
+        pid_str = str(event.policy_id)
+        if pid_str not in known_policies:
             raise HTTPException(422, 'Unknown device policy')
+        if event.ts > max_future:
+            raise HTTPException(422, 'Event timestamp cannot be in the future')
+        if event.duration_sec > 90000:
+            raise HTTPException(422, 'Event duration exceeds maximum single-day interval')
+        if event.type.value in {'domain_query', 'blocked_domain'}:
+            try:
+                minimized = table.registrable(event.subject)
+            except ValueError as exc:
+                raise HTTPException(422, 'Invalid domain subject') from exc
+            if minimized is None:
+                raise HTTPException(422, 'Invalid registrable domain subject')
+            if minimized != event.subject:
+                if pid_str not in policy_rule_domains:
+                    pol = SignedPolicyEnvelope.model_validate_json(known_policies[pid_str]).policy
+                    policy_rule_domains[pid_str] = {r.domain for r in pol.domain_rules}
+                if event.subject not in policy_rule_domains[pid_str]:
+                    raise HTTPException(422, 'Domain subject must be minimized to registrable domain')
         canonical = json.dumps(event.model_dump(mode='json'), sort_keys=True, separators=(',', ':'))
-        existing = db.get(m.Activity, str(item.idempotency_key))
-        attribution = db.get(m.DomainAttribution, str(item.idempotency_key))
+        key = str(item.idempotency_key)
+        existing = existing_activities.get(key)
         category = item.attribution_category.value if item.attribution_category else None
         status = 'accepted'
         if existing:
             status = 'duplicate' if (existing.canonical == canonical and existing.device_id == device.id and
-                (attribution.category if attribution else None) == category) else 'conflict'
+                existing_attributions.get(key) == category) else 'conflict'
         else:
-            db.add(m.Activity(delivery_id=str(item.idempotency_key), device_id=device.id, child_id=device.child_id,
-                              ts=event.ts.timestamp(), type=event.type.value, subject=event.subject,
-                              duration_sec=event.duration_sec, policy_id=str(event.policy_id), canonical=canonical))
+            row = m.Activity(delivery_id=key, device_id=device.id, child_id=device.child_id,
+                             ts=event.ts.timestamp(), type=event.type.value, subject=event.subject,
+                             duration_sec=event.duration_sec, policy_id=str(event.policy_id), canonical=canonical)
+            db.add(row)
+            existing_activities[key] = row
             if category is not None:
                 db.flush()  # Parent F3 row precedes its narrow envelope metadata.
-                db.add(m.DomainAttribution(delivery_id=str(item.idempotency_key), category=category))
+                db.add(m.DomainAttribution(delivery_id=key, category=category))
+                existing_attributions[key] = category
         receipts.append({'idempotency_key': item.idempotency_key, 'status': status})
     return {'batch_id': batch.batch_id, 'receipts': receipts}
 

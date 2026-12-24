@@ -50,14 +50,12 @@ def login(db, username, password, ip):
         instant = now()
         limit_login_ip(db, ip)
         account = db.query(m.Account).filter_by(username=username).first()
-        if account and account.role == 'child-view':
-            db.commit()
-            raise HTTPException(401, 'Use device-bound child login')
-        if account and account.locked_until > instant:
+        is_child_view = bool(account and account.role == 'child-view')
+        if account and not is_child_view and account.locked_until > instant:
             db.commit()
             raise HTTPException(429, 'Account temporarily locked')
-        account_id = account.id if account else None
-        target_hash = account.password_hash if account else DUMMY_HASH
+        account_id = None if is_child_view else (account.id if account else None)
+        target_hash = DUMMY_HASH if (account is None or is_child_view) else account.password_hash
         db.commit()
     except HTTPException:
         raise
@@ -202,7 +200,28 @@ def rotate(db, token):
     if record is None or record.kind != 'refresh':
         raise HTTPException(401, 'Invalid refresh token')
     if record.used:
+        from uuid import uuid4
+        from shared.contracts.events import SecurityEvent
+        from . import commands, core
         db.query(m.DeviceToken).filter_by(family=record.family).update({'revoked': 1})
+        device = db.get(m.Device, record.device_id)
+        if device is not None:
+            event = SecurityEvent(
+                security_event_id=uuid4(),
+                ts=core.stamp(),
+                device_id=device.id,
+                child_id=device.child_id,
+                type='enforcement_fault',
+                reason_code='refresh_token_reuse',
+            )
+            db.add(m.SecurityRecord(
+                id=str(event.security_event_id),
+                device_id=device.id,
+                child_id=device.child_id,
+                ts=event.ts.timestamp(),
+                document=event.model_dump_json(),
+            ))
+            commands.defer_notify(db, device.id)
         db.commit()
         raise HTTPException(401, 'Refresh reuse; token family revoked')
     device = db.query(m.Device).filter_by(id=record.device_id, revoked=0).first()

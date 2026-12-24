@@ -599,4 +599,56 @@ def test_reports_use_active_policy_timezone_and_quota_period_state_for_non_defau
     assert rep['today_quota']['has_telemetry'] is True
 
 
+def test_security_headers_api_docs_disabled_z_command_expiry_and_request_ordering(server):
+    """F-P2-02 & F-P2-04 regression: dashboards/API send strict security headers, /api/v1/docs
+    is disabled (404), Z-suffixed expired commands are not miscounted as pending, and requests
+    are ordered newest-first by RequestState.created_at."""
+    import json
+    import time
+
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    publish(client, ids, tokens, parent)
+
+    # 1. F-P2-02: /api/v1/docs, /redoc, /openapi.json disabled by default; security headers present.
+    for doc_path in ('/api/v1/docs', '/api/v1/redoc', '/api/v1/openapi.json'):
+        assert client.get(doc_path).status_code == 404, f'{doc_path} must be disabled'
+
+    for path in ('/parent/', '/child/', '/kids/', '/api/v1/children'):
+        res = client.get(path)
+        assert res.headers.get('x-frame-options') == 'DENY', path
+        assert res.headers.get('x-content-type-options') == 'nosniff', path
+        assert res.headers.get('referrer-policy') == 'no-referrer', path
+        csp = res.headers.get('content-security-policy', '')
+        assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp, (path, csp)
+
+    # 2. F-P2-04(1): Expired command serialized with 'Z' suffix must NOT be counted as pending.
+    cmd = client.post(
+        f"/api/v1/devices/{tokens['device_id']}/commands",
+        headers=parent, json={'action': 'lock_now'},
+    ).json()
+    with sessions.begin() as db:
+        row = db.get(m.PendingCommand, cmd['command_id'])
+        doc = json.loads(row.document)
+        doc['expires_at'] = (core.stamp() - timedelta(minutes=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        row.document = json.dumps(doc)
+    devices = client.get(f"/api/v1/children/{ids['child']}/devices").json()
+    assert devices[0]['pending_commands_count'] == 0
+
+    # 3. F-P2-04(4): Requests ordered newest-first by created_at DESC (not random UUIDv4).
+    r1 = client.post('/api/v1/requests', headers=bearer(tokens), json={'reason': 'First older request'}).json()['id']
+    time.sleep(0.02)
+    r2 = client.post('/api/v1/requests', headers=bearer(tokens), json={'reason': 'Second newer request'}).json()['id']
+    with sessions.begin() as db:
+        db.get(m.RequestState, r1).created_at = 1000.0
+        db.get(m.RequestState, r2).created_at = 2000.0
+    listed = client.get(f"/api/v1/children/{ids['child']}/requests").json()
+    assert [row['request_id'] for row in listed[:2]] == [r2, r1]
+    # since_ts filter works on /agent/transparency/requests
+    trans = client.get('/api/v1/agent/transparency/requests?since_ts=1500', headers=bearer(tokens)).json()
+    assert [row['request_id'] for row in trans] == [r2]
+
+
+
 

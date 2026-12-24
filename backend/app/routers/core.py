@@ -190,8 +190,9 @@ def children(account=Depends(auth.read_principal), db=Depends(auth.read_transact
 
 @router.get('/children/{child_id}/devices')
 def child_devices(child_id: UUID, account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
+    from datetime import datetime
     child = auth.owned_child(db, account, child_id)
-    now_iso = service.stamp().isoformat()
+    now_dt = service.stamp()
     devices = db.query(m.Device).filter_by(child_id=child.id, revoked=0).order_by(m.Device.id).all()
     results = []
     for row in devices:
@@ -210,8 +211,14 @@ def child_devices(child_id: UUID, account=Depends(auth.read_principal), db=Depen
                 doc = json.loads(cmd.document)
             except ValueError:
                 continue
-            if cmd.status == 'pending' and str(doc.get('expires_at', '')) > now_iso:
-                pending_count += 1
+            if cmd.status == 'pending':
+                exp_raw = doc.get('expires_at')
+                try:
+                    exp_dt = datetime.fromisoformat(str(exp_raw).replace('Z', '+00:00'))
+                except (TypeError, ValueError):
+                    exp_dt = None
+                if exp_dt is not None and exp_dt > now_dt:
+                    pending_count += 1
             elif cmd.status == 'applied' and doc.get('action') in {'lock_now', 'unlock'}:
                 manual_lock = 'locked' if doc['action'] == 'lock_now' else 'unlocked'
         results.append({
@@ -642,8 +649,15 @@ def agent_transparency(kind: str, offset: int = 0, limit: int = 100, since_ts: f
         return [json.loads(row.document) for row in query.order_by(
             m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(limit)]
     from ..services.dashboard import request_view
-    return [request_view(db, row) for row in db.query(
-        m.ChildRequest).filter_by(child_id=device.child_id).order_by(m.ChildRequest.id).offset(offset).limit(limit)]
+    req_query = (
+        db.query(m.ChildRequest, m.RequestState)
+        .outerjoin(m.RequestState, m.RequestState.request_id == m.ChildRequest.id)
+        .filter(m.ChildRequest.child_id == device.child_id)
+    )
+    if since_ts is not None:
+        req_query = req_query.filter(m.RequestState.created_at >= since_ts)
+    rows = req_query.order_by(m.RequestState.created_at.desc(), m.ChildRequest.id).offset(offset).limit(limit).all()
+    return [request_view(db, req, state=st) for req, st in rows]
 
 
 @router.post('/agent/appeals')
@@ -667,8 +681,16 @@ def child_requests(child_id: UUID, offset: int = 0, account=Depends(auth.read_pr
     child = auth.owned_child(db, account, child_id)
     if offset < 0:
         raise HTTPException(422, 'Invalid pagination')
-    return [request_view(db, row) for row in db.query(
-        m.ChildRequest).filter_by(child_id=child.id).order_by(m.ChildRequest.id).offset(offset).limit(100)]
+    rows = (
+        db.query(m.ChildRequest, m.RequestState)
+        .outerjoin(m.RequestState, m.RequestState.request_id == m.ChildRequest.id)
+        .filter(m.ChildRequest.child_id == child.id)
+        .order_by(m.RequestState.created_at.desc(), m.ChildRequest.id)
+        .offset(offset)
+        .limit(100)
+        .all()
+    )
+    return [request_view(db, req, state=st) for req, st in rows]
 
 
 @router.patch('/children/{child_id}/requests/{request_id}')

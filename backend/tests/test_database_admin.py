@@ -42,3 +42,11 @@ def test_explicit_seed_reset_and_recovery(tmp_path):
         assert db.execute('SELECT count(*) FROM v1_audit').fetchone()[0] == 1
         assert 'Demo child' not in db.execute('SELECT name FROM v1_children').fetchone()[0]
     assert run('add-account', 'installer', '--role', 'admin').returncode == 0
+    # F-P2-03(3): CLI reset-password for admin writes a credentials_reset audit record (child_id=None).
+    env['MMT_SEED_PASSWORD'] = 'AdminResetPassword99'
+    assert run('reset-password', 'installer').returncode == 0
+    with closing(sqlite3.connect(path)) as db:
+        admin_id = db.execute("SELECT id FROM v1_accounts WHERE username='installer'").fetchone()[0]
+        audits = db.execute('SELECT child_id, document FROM v1_audit WHERE parent_id=?', (admin_id,)).fetchall()
+        assert len(audits) == 1 and audits[0][0] is None and 'credentials_reset' in audits[0][1]
+

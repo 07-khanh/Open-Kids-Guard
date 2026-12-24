@@ -626,3 +626,72 @@ def test_readonly_get_routes_and_argon2_login_do_not_hold_sqlite_write_lock(serv
     assert pulse_lock_free == [True], 'SQLite write lock was held across extension_policy build during pulse'
 
 
+def test_p2_security_and_protocol_hardening_oracle_reuse_pending_ack_and_batch_bounds(server, monkeypatch):
+    """F-P2-03 & F-P2-04 regression: child-view login returns unified 401 after Argon2id,
+    refresh-token reuse records a SecurityRecord, non-terminal 'pending' ACK is rejected (422),
+    and /events/batch rejects future timestamps, >25h durations, and unminimized subdomains."""
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    envelope = publish(client, ids, tokens, headers)
+    policy_id = envelope['policy']['policy_id']
+
+    # 1. F-P2-03(1): child-view username at /auth/login returns unified 401 (no distinct oracle)
+    # and runs Argon2id timing equalizer.
+    verify_calls = []
+    real_verify = auth.PASSWORD.verify
+    monkeypatch.setattr(auth.PASSWORD, 'verify', lambda s, h: (verify_calls.append(True), real_verify(s, h))[1])
+    res_oracle = client.post('/api/v1/auth/login', json={'username': 'viewer', 'password': PASSWORD})
+    assert res_oracle.status_code == 401
+    assert res_oracle.json()['detail'] == 'Invalid credentials'
+    assert len(verify_calls) == 1
+
+    # 2. F-P2-03(2): Refresh-token reuse records a SecurityRecord (reason_code='refresh_token_reuse').
+    first_refresh = tokens['refresh_token']
+    r_rot = client.post('/api/v1/auth/refresh', json={'refresh_token': first_refresh})
+    assert r_rot.status_code == 200
+    r_reuse = client.post('/api/v1/auth/refresh', json={'refresh_token': first_refresh})
+    assert r_reuse.status_code == 401
+    with sessions() as db:
+        sec_rows = db.query(m.SecurityRecord).filter_by(device_id=tokens['device_id']).all()
+        assert any('refresh_token_reuse' in row.document for row in sec_rows)
+
+    # Re-enroll a fresh device for command & batch checks (previous family was revoked).
+    tokens2, _ = enroll(client, ids, headers)
+    env2 = publish(client, ids, tokens2, headers)
+    pid2 = env2['policy']['policy_id']
+
+    # 3. F-P2-04(2): Non-terminal 'pending' ACK is rejected with 422.
+    cmd = client.post(
+        f"/api/v1/devices/{tokens2['device_id']}/commands",
+        headers=headers, json={'action': 'lock_now'},
+    ).json()
+    bad_ack = {
+        'command_id': cmd['command_id'], 'device_id': tokens2['device_id'],
+        'sequence': cmd['sequence'], 'ts': service.stamp().isoformat(), 'status': 'pending',
+    }
+    assert client.post('/api/v1/commands/ack', headers=bearer(tokens2), json=bad_ack).status_code == 422
+
+    # 4. F-P2-04(3): /events/batch rejects future ts (>5m), duration > 90000s, and unminimized subdomain.
+    def make_batch(ts, ev_type, subject, duration_sec):
+        return {
+            'batch_id': str(uuid4()), 'device_id': tokens2['device_id'], 'child_id': ids['child'],
+            'events': [{'idempotency_key': str(uuid4()), 'event': {
+                'ts': ts.isoformat(), 'device_id': tokens2['device_id'], 'child_id': ids['child'],
+                'type': ev_type, 'subject': subject, 'duration_sec': duration_sec, 'policy_id': pid2,
+            }}],
+        }
+
+    now_dt = service.stamp()
+    assert client.post('/api/v1/events/batch', headers=bearer(tokens2),
+                       json=make_batch(now_dt + timedelta(hours=2), 'app_stop', 'calc.exe', 10)).status_code == 422
+    assert client.post('/api/v1/events/batch', headers=bearer(tokens2),
+                       json=make_batch(now_dt, 'app_stop', 'calc.exe', 95000)).status_code == 422
+    assert client.post('/api/v1/events/batch', headers=bearer(tokens2),
+                       json=make_batch(now_dt, 'domain_query', 'private.sub.example.com', 10)).status_code == 422
+    # Valid registrable domain succeeds.
+    assert client.post('/api/v1/events/batch', headers=bearer(tokens2),
+                       json=make_batch(now_dt, 'domain_query', 'example.com', 10)).status_code == 200
+
+
+

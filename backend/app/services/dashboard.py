@@ -61,8 +61,9 @@ def track_request(db, record, device_id=None, *, target_type=None, appeal_subjec
     db.flush()
 
 
-def request_view(db, record):
-    state = db.get(m.RequestState, record.id)
+def request_view(db, record, *, state=None):
+    if state is None:
+        state = db.get(m.RequestState, record.id)
     return dict(request_id=record.id, reason=record.reason, feedback=record.feedback,
                 status=state.status if state else ('answered' if record.feedback else 'pending'),
                 device_id=state.device_id if state else None,
@@ -97,8 +98,10 @@ def review(db, child, record, account, payload, ip):
             raise HTTPException(409, 'Publish policy before approving a rule')
         policy = SignedPolicyEnvelope.model_validate_json(current.envelope).policy
         instant = core.stamp()
+        import os
         data = policy.model_dump(mode='json')
         data.update(policy_id=str(uuid4()), policy_version=policy.policy_version+1,
+                    key_id=os.getenv('MMT_SIGNING_KEY_ID', 'sign-v1'),
                     issued_at=instant, expires_at=instant+timedelta(days=7))
         data['nt6_allowlist'] = {**data['nt6_allowlist'], 'hotline_domain': 'tongdai111.vn'}
         if payload.action == 'allow_domain':

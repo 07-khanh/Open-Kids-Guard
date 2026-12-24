@@ -216,3 +216,34 @@ def test_agent_normalizes_grouped_pairing_code_and_safely_extracts_public_trust_
     with pytest.raises(ValueError, match='Disallowed file'):
         extract_public_trust_zip(extra_zip, tmp_path / 'extra-out')
 
+
+def test_forged_host_header_never_injects_untrusted_origin_into_kids_or_binding_info(server, tmp_path, monkeypatch):
+    """F-P2-01 & F-P2-05 regression: forged Host headers outside cert SANs must not be injected
+    into /kids/, SHA256SUMS.txt, or /api/v1/server/binding-info; stale trust.json missing the
+    active MMT_SIGNING_KEY_ID must fail closed."""
+    import pytest
+    from backend.app.services import binding
+
+    client, _sessions, _ids = server
+    pub_dir = _stage_public_trust(tmp_path, 'B' * 43 + '=', ['localhost', '127.0.0.1', '192.168.50.25'])
+    monkeypatch.setenv('MMT_PUBLIC_TRUST_DIR', str(pub_dir))
+
+    parent = login(client)
+    forged = {'Host': 'evil.example:8443'}
+
+    info = client.get('/api/v1/server/binding-info', headers={**parent, **forged}).json()
+    assert 'evil.example' not in info['kids_url']
+    assert 'evil.example' not in info['server_api_url']
+    assert 'evil.example' not in info['lan_hosts']
+    assert '192.168.50.25' in info['kids_url']
+
+    kids_html = client.get('/kids/', headers=forged).text
+    assert 'evil.example' not in kids_html
+    assert '192.168.50.25' in kids_html
+
+    # F-P2-05: trust.json missing active rotated signing key ID fails loudly.
+    monkeypatch.setenv('MMT_SIGNING_KEY_ID', 'sign-v2')
+    with pytest.raises(ValueError, match='missing active signing key'):
+        binding.load_public_trust()
+
+

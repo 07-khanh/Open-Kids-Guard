@@ -42,12 +42,20 @@ def reset_password(db, username, password):
     account.password_hash = hash_password(password)
     account.failures, account.locked_until = 0, 0
     db.query(m.Session).filter_by(account_id=account.id).delete()
+    from backend.app.services.core import audit
+    from shared.contracts.events import AuditSnapshot
     if account.role == 'parent':
-        from backend.app.services.core import audit
-        from shared.contracts.events import AuditSnapshot
-        for child in db.query(m.Child).filter_by(parent_id=account.id):
-            audit(db, account, child, '127.0.0.1', 'credentials_reset',
-                  after=AuditSnapshot(enabled=True))
+        children = db.query(m.Child).filter_by(parent_id=account.id).all()
+        if children:
+            for child in children:
+                audit(db, account, child, '127.0.0.1', 'credentials_reset',
+                      after=AuditSnapshot(enabled=True))
+        else:
+            audit(db, account, None, '127.0.0.1', 'credentials_reset',
+                  after=AuditSnapshot(enabled=True), parent_id=account.id)
+    elif account.role == 'admin':
+        audit(db, account, None, '127.0.0.1', 'credentials_reset',
+              after=AuditSnapshot(role='admin', enabled=True), parent_id=account.id)
 
 
 def main():

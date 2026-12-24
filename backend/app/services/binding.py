@@ -126,6 +126,10 @@ def load_public_trust() -> dict[str, Any] | None:
         if declared_sha and str(declared_sha).strip().lower() != summary['certificate_sha256'].lower():
             raise ValueError('cert.pem SHA-256 does not match trust.json certificate_sha256')
         signing_keys = _validate_public_signing_keys(trust_doc.get('signing_keys'))
+        if os.environ.get('MMT_SIGNING_KEY') or os.environ.get('MMT_SIGNING_KEYS'):
+            active_kid = os.environ.get('MMT_SIGNING_KEY_ID', 'sign-v1')
+            if active_kid not in signing_keys:
+                raise ValueError(f'trust.json is missing active signing key ID {active_kid}')
         sanitized_trust = {
             'certificate_sha256': summary['certificate_sha256'],
             'tls_pins': [str(pin) for pin in pins],
@@ -232,14 +236,21 @@ def resolve_lan_urls(request_url, san_hosts: list[str] | None = None) -> dict[st
     port = request_url.port
 
     hosts: list[str] = []
-    # Prefer the current non-loopback request host first, then certificate SAN non-loopback hosts.
-    if req_host not in {'localhost', '127.0.0.1', '::1', 'testserver'}:
-        hosts.append(req_host)
-    for host in san_hosts or []:
-        if host not in {'localhost', '127.0.0.1', '::1'} and host not in hosts:
-            hosts.append(host)
-    if req_host not in hosts:
-        hosts.append(req_host)
+    san_list = list(san_hosts or [])
+    if san_list:
+        # When certificate SANs are known, never inject an untrusted Host header outside SANs.
+        if req_host in san_list and req_host not in {'localhost', '127.0.0.1', '::1', 'testserver'}:
+            hosts.append(req_host)
+        for host in san_list:
+            if host not in {'localhost', '127.0.0.1', '::1'} and host not in hosts:
+                hosts.append(host)
+        if not hosts:
+            hosts.append(req_host if req_host in san_list else san_list[0])
+    else:
+        if req_host not in {'localhost', '127.0.0.1', '::1', 'testserver'}:
+            hosts.append(req_host)
+        if req_host not in hosts:
+            hosts.append(req_host)
 
     primary_host = hosts[0]
     primary_origin = _origin_for(scheme, primary_host, port)
