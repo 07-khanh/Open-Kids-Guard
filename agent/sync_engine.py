@@ -121,7 +121,9 @@ class SyncEngine:
             child_id=identity['child_id'], period_id=self.period_id, changed=on_command, visible=bridge.visible)
 
     def period_id(self):
-        return uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{self.counter.state.period}")
+        with self.counter.locked():
+            period = self.counter.state.period
+        return uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{period}")
 
     def accept_policy(self, value, *, cached=False):
         envelope = SignedPolicyEnvelope.model_validate(value)
@@ -147,8 +149,8 @@ class SyncEngine:
             self.cache.put('policy', envelope.model_dump(mode='json'))
         self.policy = policy
         from agent.time_enforcer import TimePolicy
-        self.counter.policy = TimePolicy(policy.daily_quotas.weekday_seconds,
-            policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone)
+        self.counter.update_policy(TimePolicy(policy.daily_quotas.weekday_seconds,
+            policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone))
         if not unchanged:
             self.on_policy(policy)
 
@@ -331,13 +333,18 @@ class SyncEngine:
         return self.extension_handles_notice()
 
     def remaining(self):
+        with self.counter.locked():
+            period = self.counter.state.period
+            used_seconds = self.counter.state.used_seconds
+            counter_policy = self.counter.policy
+        period_uuid = uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{period}")
         snapshot = self.cache.get('quota')
-        if snapshot and snapshot['period_id'] == str(self.period_id()):
-            delta = max(0, self.counter.state.used_seconds - snapshot['local_baseline'])
+        if snapshot and snapshot['period_id'] == str(period_uuid):
+            delta = max(0, used_seconds - snapshot['local_baseline'])
             return max(0, snapshot['remaining_seconds'] - delta)
-        day = datetime.fromisoformat(self.counter.state.period).weekday()
-        quota = self.counter.policy.weekend_seconds if day >= 5 else self.counter.policy.weekday_seconds
-        return max(0, quota - self.counter.state.used_seconds)
+        day = datetime.fromisoformat(period).weekday()
+        quota = counter_policy.weekend_seconds if day >= 5 else counter_policy.weekday_seconds
+        return max(0, quota - used_seconds)
 
     async def cycle(self, *, include_uploads=True):
         if not self.online or self.clock.uncertain:
@@ -354,21 +361,13 @@ class SyncEngine:
             # policy changed during an outage can leave peers retrying different
             # period IDs forever. Old cumulative periods are already reconciled.
             self.accept_policy(await self.request('GET', 'policy'))
-            self.counter.reconcile_time(max(instant, self.counter.state.trusted_time))
-            if reset := status.get('quota_reset'):
-                day = reset['day']
-                if day != self.counter.state.period:
-                    recorded = self.cache.get('usage', {}).get(day, 0)
-                    carry = self.counter.state.used_seconds if day < self.counter.state.period else 0
-                    self.counter.state.used_seconds = max(recorded, carry)
-                    self.counter.state.period = day
-                    self.counter.state.warned.clear()
-                self.counter.state.reset_state = reset
-            from agent.time_enforcer import SessionObservation
             from agent.local_cache import SQLiteCounterStore
-            self.counter.tick(monotonic=None, wall_time=instant,
-                              observation=SessionObservation(False, 300))
-            SQLiteCounterStore(self.cache).save(self.counter.state)
+            self.counter.reconcile_server_state(
+                instant=instant,
+                reset_state=status.get('quota_reset'),
+                usage_by_day=self.cache.get('usage', {}),
+                store=SQLiteCounterStore(self.cache),
+            )
         if self.policy is None:
             # CA + SPKI validated before this authenticated server time is read.
             value = await self.request('GET', 'policy')
@@ -425,11 +424,13 @@ class SyncEngine:
             return await self._quota_heartbeat()
 
     async def _quota_heartbeat(self):
-        usage = int(self.counter.state.used_seconds)
+        with self.counter.locked():
+            usage = int(self.counter.state.used_seconds)
+            period_uuid = uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{self.counter.state.period}")
         state = self.cache.get('command_state', {'sequence': 0})
         acknowledgements = [row[1] for row in self.cache.rows('ack', limit=100)]
         payload = HeartbeatRequest(device_id=self.identity['device_id'], child_id=self.identity['child_id'],
-            ts=self.clock.now(), policy_version=self.policy.policy_version, period_id=self.period_id(),
+            ts=self.clock.now(), policy_version=self.policy.policy_version, period_id=period_uuid,
             local_used_seconds=usage, last_command_sequence=state['sequence'], tray_visible=self.bridge.visible(),
             acknowledgements=acknowledgements)
         response = HeartbeatResponse.model_validate(await self.request('POST', 'heartbeat', payload.model_dump(mode='json')))

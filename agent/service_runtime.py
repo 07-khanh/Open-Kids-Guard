@@ -115,9 +115,14 @@ class AgentService:
     def active(self):
         return not self.stopping and not self.cache.get('wiped') and not self.clock.expired(self.engine.policy)
 
+    def _counter_period(self) -> str:
+        with self.counter.locked():
+            return self.counter.state.period
+
     def _current_daily_limit_seconds(self) -> int:
-        day = datetime.fromisoformat(self.counter.state.period).weekday()
-        base = self.counter.policy.weekend_seconds if day >= 5 else self.counter.policy.weekday_seconds
+        with self.counter.locked():
+            day = datetime.fromisoformat(self.counter.state.period).weekday()
+            base = self.counter.policy.weekend_seconds if day >= 5 else self.counter.policy.weekday_seconds
         snapshot = self.cache.get('quota')
         if snapshot and snapshot.get('period_id') == str(self.engine.period_id()):
             eff = snapshot.get('effective_limit_seconds')
@@ -209,7 +214,7 @@ class AgentService:
         return DomainFilter(
             policy,
             school_portals=policy.nt6_allowlist.school_portals,
-            used_seconds=lambda category, domain: self.browser_timing.used(self.counter.state.period, category, domain),
+            used_seconds=lambda category, domain: self.browser_timing.used(self._counter_period(), category, domain),
         )
 
     def _log_dns_event(self, event, **fields):
@@ -236,12 +241,12 @@ class AgentService:
             while not self.stopping:
                 self.policy_changed.clear()
                 policy = self.engine.policy
-                self.counter.policy = TimePolicy(
+                self.counter.update_policy(TimePolicy(
                     policy.daily_quotas.weekday_seconds,
                     policy.daily_quotas.weekend_seconds,
                     policy.weekly_schedule,
                     policy.timezone,
-                )
+                ))
                 if self.dns.filter.policy is not policy:
                     self.dns.replace_filter(self._build_domain_filter(policy))
                 self.worker = EnforcementWorker(
@@ -372,6 +377,6 @@ class AgentService:
             if self.settings:
                 await asyncio.to_thread(self.settings.restore)
             if not self.cache.get('wiped'):
-                self.store.save(self.counter.state)
+                self.counter.save(self.store)
                 self.clock.save()
             await self.transport.close()

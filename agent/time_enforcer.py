@@ -4,6 +4,7 @@ An anchor must originate from trusted provisioning/server time. Persist every ti
 before applying effects. A new process cannot reuse an old monotonic reading: it
 retains usage and freezes day rollover until trusted reconciliation.
 """
+from contextlib import contextmanager
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -103,6 +104,19 @@ class TimeEnforcer:
         return cls(policy, CounterState(trusted_time, local.date().isoformat()),
                    monotonic=monotonic, observation=observation)
 
+    @contextmanager
+    def locked(self):
+        with self._lock:
+            yield
+
+    def update_policy(self, policy):
+        with self._lock:
+            self.policy = policy
+
+    def save(self, store):
+        with self._lock:
+            store.save(self.state)
+
     def reconcile_time(self, trusted_time):
         """Only authenticated server/local-parent recovery may call this method."""
         with self._lock:
@@ -110,6 +124,28 @@ class TimeEnforcer:
                 raise ValueError("trusted time cannot move backwards")
             self.state.trusted_time = trusted_time.astimezone(timezone.utc)
             self.state.rollover_trusted = True
+
+    def reconcile_server_state(self, *, instant, reset_state, usage_by_day, store=None):
+        """Atomically apply server trusted time, quota reset state, tick, and save."""
+        with self._lock:
+            self.reconcile_time(max(instant, self.state.trusted_time))
+            if reset_state:
+                day = reset_state['day']
+                if day != self.state.period:
+                    recorded = (usage_by_day or {}).get(day, 0)
+                    carry = self.state.used_seconds if day < self.state.period else 0
+                    self.state.used_seconds = max(recorded, carry)
+                    self.state.period = day
+                    self.state.warned.clear()
+                self.state.reset_state = reset_state
+            result = self._tick_locked(
+                monotonic=self._mono,
+                wall_time=instant,
+                observation=SessionObservation(False, 300),
+            )
+            if store is not None:
+                store.save(self.state)
+            return result
 
     def tick(self, *, monotonic, wall_time, observation):
         with self._lock:
@@ -197,6 +233,5 @@ class TimeEnforcer:
             self.state.schedule_warned = boundary_id
         self.state.trusted_time = end
         self._mono, self._observation = monotonic, observation
-        self._lock = threading.RLock()
         return TickResult(remaining, warnings, schedule_warning,
                           "schedule" if not allowed else "quota" if remaining == 0 else None, fault)

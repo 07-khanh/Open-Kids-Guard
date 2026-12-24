@@ -987,3 +987,63 @@ def test_shared_desktop_app_group_budgets_enforce_independent_counters(tmp_path)
     assert not proc_study.terminated
     assert any("Nhóm ứng dụng (games)" in n.reason for n in notices)
     cache.close()
+
+
+def test_time_enforcer_lock_remains_stable_and_serializes_concurrent_access(tmp_path):
+    """F-P0-03 regression: _tick_locked must never replace self._lock, and concurrent
+    policy/reconciliation/save operations must serialize cleanly under the same RLock."""
+    import threading
+    import time
+
+    enforcer = TimeEnforcer.provision(TimePolicy(3600, 3600, "1" * 336), MONDAY, monotonic=0.0, observation=ACTIVE)
+    original_lock = enforcer._lock
+    for step in range(1, 5):
+        enforcer.tick(monotonic=float(step), wall_time=MONDAY + timedelta(seconds=step), observation=ACTIVE)
+        assert enforcer._lock is original_lock, "TimeEnforcer._lock was overwritten during tick()"
+
+    # Verify real mutual exclusion: a second thread calling reconcile_time / update_policy /
+    # reconcile_server_state must wait while tick() holds the lock.
+    entered = threading.Event()
+    release = threading.Event()
+    reconcile_finished = threading.Event()
+    errors = []
+
+    def slow_remaining():
+        entered.set()
+        release.wait(timeout=2.0)
+        with enforcer.locked():
+            return max(0.0, enforcer.policy.weekday_seconds - enforcer.state.used_seconds)
+
+    enforcer.remaining_override = slow_remaining
+    t_tick = threading.Thread(
+        target=lambda: enforcer.tick(monotonic=5.0, wall_time=MONDAY + timedelta(seconds=5), observation=ACTIVE)
+    )
+    t_tick.start()
+    assert entered.wait(timeout=2.0)
+
+    def concurrent_updater():
+        try:
+            enforcer.update_policy(TimePolicy(7200, 7200, "1" * 336))
+            enforcer.reconcile_server_state(
+                instant=MONDAY + timedelta(seconds=6),
+                reset_state=enforcer.state.reset_state,
+                usage_by_day={},
+                store=CounterStore(tmp_path / "sync-lock", SimpleNamespace(protect=lambda v: v)),
+            )
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+        finally:
+            reconcile_finished.set()
+
+    t_upd = threading.Thread(target=concurrent_updater)
+    t_upd.start()
+    # While tick holds the lock, concurrent_updater MUST NOT finish.
+    assert not reconcile_finished.wait(timeout=0.12), "Concurrent mutation bypassed TimeEnforcer._lock"
+    release.set()
+    t_tick.join(timeout=2.0)
+    t_upd.join(timeout=2.0)
+    assert not errors
+    assert reconcile_finished.is_set()
+    assert enforcer._lock is original_lock
+    assert enforcer.policy.weekday_seconds == 7200
+

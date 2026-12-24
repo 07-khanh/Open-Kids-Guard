@@ -43,9 +43,9 @@ class EnforcementWorker:
             policy.app_rules,
             group_rules=getattr(policy, "app_group_rules", ()),
             emergency_hashes=emergency_hashes,
-            used_seconds=lambda name: self.app_timing.used(self.counter.state.period, name) if self.app_timing else 0,
-            used_hash=lambda digest: self.app_timing.used_hash(self.counter.state.period, digest) if self.app_timing else 0,
-            used_group=lambda group: self.app_timing.used_group(self.counter.state.period, group) if self.app_timing else 0,
+            used_seconds=lambda name: self.app_timing.used(self._current_period(), name) if self.app_timing else 0,
+            used_hash=lambda digest: self.app_timing.used_hash(self._current_period(), digest) if self.app_timing else 0,
+            used_group=lambda group: self.app_timing.used_group(self._current_period(), group) if self.app_timing else 0,
         )
         self._expired_notice = False
         self._stopped = False
@@ -64,8 +64,16 @@ class EnforcementWorker:
         self.app_timing = None
         self.domain_activity_sink = None
 
+    def _current_period(self):
+        with self.counter.locked():
+            return self.counter.state.period
+
+    def _current_trusted_time(self):
+        with self.counter.locked():
+            return self.counter.state.trusted_time
+
     def event(self, kind, subject="mmt-agent.exe"):
-        self.activity_sink(ActivityEvent(ts=self.counter.state.trusted_time,
+        self.activity_sink(ActivityEvent(ts=self._current_trusted_time(),
             device_id=self.policy.device_id, child_id=self.policy.child_id,
             type=kind, subject=subject, duration_sec=0, policy_id=self.policy.policy_id))
 
@@ -126,7 +134,7 @@ class EnforcementWorker:
             whole = int(total + 1e-9)
             remainder = max(0.0, total - whole)
             if whole > 0:
-                self._emit_interval(target, whole, ts=ts or self.counter.state.trusted_time)
+                self._emit_interval(target, whole, ts=ts or self._current_trusted_time())
             self._active_seconds = 0.0
             if not clear_carry and remainder > 1e-9:
                 if len(self._pending_fraction) >= 64:
@@ -140,40 +148,44 @@ class EnforcementWorker:
         if not self.tray.visible():
             raise VisibilityUnavailable("visible companion required")
         observation = self.session.observe()
-        previous_used = self.counter.state.used_seconds
-        previous_period = self.counter.state.period
-        previous_trusted = self.counter.state.trusted_time
-        result = self.counter.tick(monotonic=monotonic, wall_time=wall_time, observation=observation)
-        self.store.save(self.counter.state)
+        with self.counter.locked():
+            previous_used = self.counter.state.used_seconds
+            previous_period = self.counter.state.period
+            previous_trusted = self.counter.state.trusted_time
+            result = self.counter.tick(monotonic=monotonic, wall_time=wall_time, observation=observation)
+            self.store.save(self.counter.state)
+            current_used = self.counter.state.used_seconds
+            current_period = self.counter.state.period
+            current_trusted = self.counter.state.trusted_time
         if fault := result.clock_fault:
             self.security_sink(ClockTamperEvent(security_event_id=uuid4(),
-                ts=self.counter.state.trusted_time, device_id=self.policy.device_id,
+                ts=current_trusted, device_id=self.policy.device_id,
                 child_id=self.policy.child_id, policy_id=self.policy.policy_id,
                 type=fault.kind, reason_code=fault.kind,
                 previous_wall_time=fault.previous, observed_wall_time=fault.observed,
                 elapsed_monotonic_sec=fault.elapsed))
-        if not self.restrictions_active() or self.counter.state.trusted_time >= self.policy.expires_at:
+        if not self.restrictions_active() or current_trusted >= self.policy.expires_at:
             self.flush(ts=previous_trusted)
             self._foreground = None
             if not self._expired_notice:
                 reason = (
                     "Chưa đồng bộ được thời gian sau khi khởi động lại: tạm ngưng hạn chế chờ kết nối máy chủ hoặc khôi phục tại máy"
-                    if self.clock_uncertain() and self.counter.state.trusted_time < self.policy.expires_at
+                    if self.clock_uncertain() and current_trusted < self.policy.expires_at
                     else "Chính sách hết hạn: đã tạm ngưng hạn chế"
                 )
                 self.tray.notice(AppDecision("mmt-agent.exe", reason))
                 self._expired_notice = True
             return result
         self._expired_notice = False
-        period_changed = previous_period != self.counter.state.period
+        period_changed = previous_period != current_period
         if period_changed:
             # Flush pre-midnight interval under the previous trusted timestamp and
             # clear sub-second carry so yesterday's remainder never bleeds into today.
             self.flush(ts=previous_trusted, clear_carry=True)
             self._foreground = None
-            delta = max(0.0, self.counter.state.used_seconds)
+            delta = max(0.0, current_used)
         else:
-            delta = max(0.0, self.counter.state.used_seconds - previous_used)
+            delta = max(0.0, current_used - previous_used)
         name = self.foreground() if observation.unlocked and observation.idle_seconds < 300 else None
         domain = self.browser_timing.active(name) if self.browser_timing else None
         target = ('domain', domain) if domain else (('app', name) if name else None)
@@ -181,24 +193,24 @@ class EnforcementWorker:
             if self._foreground is not None:
                 if delta > 0:
                     # Attribute clipped pre-idle/pre-lock delta to the active target before flushing.
-                    self._charge_local_budget(self._foreground, self.counter.state.period, delta)
+                    self._charge_local_budget(self._foreground, current_period, delta)
                     self._active_seconds += delta
-                self.flush(ts=self.counter.state.trusted_time)
+                self.flush(ts=current_trusted)
                 self._foreground = None
                 self._foreground_digest_cache = None
         else:
             if target != self._foreground:
                 if self._foreground is not None:
-                    self.flush(ts=self.counter.state.trusted_time)
+                    self.flush(ts=current_trusted)
                 self._foreground = target
                 self._foreground_digest_cache = None
                 if target[0] == 'app':
                     self.event('app_start', target[1])
             if delta > 0:
-                self._charge_local_budget(target, self.counter.state.period, delta)
+                self._charge_local_budget(target, current_period, delta)
                 self._active_seconds += delta
                 if self._active_seconds + self._pending_fraction.get(target, 0.0) >= self.interval_flush_seconds:
-                    self.flush(ts=self.counter.state.trusted_time)
+                    self.flush(ts=current_trusted)
         for seconds in result.warnings:
             self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))
             self.event("quota_warning")
@@ -221,7 +233,7 @@ class EnforcementWorker:
                 if not self.session.observe().unlocked:
                     return result
             if not self._stopped and self.tray.visible() and self.restrictions_active():
-                self.flush(ts=self.counter.state.trusted_time)
+                self.flush(ts=self._current_trusted_time())
                 self._foreground = None
                 self.session.lock()
                 self.event("locked")
@@ -233,7 +245,7 @@ class EnforcementWorker:
         def permitted():
             return (not self._stopped and self.tray.visible() and
                     self.restrictions_active() and
-                    self.counter.state.trusted_time < self.policy.expires_at)
+                    self._current_trusted_time() < self.policy.expires_at)
         if permitted():
             self.apps.scan(self.processes(), blocked=lambda name: self.event("blocked_app", name),
                            notice=self.tray.notice, permitted=permitted)

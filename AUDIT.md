@@ -157,29 +157,9 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Complexity:** Small (0.25 day)
 - **Relevant Regression Tests:** Add regression in `backend/tests/test_agent_enforcement.py` renaming a SHA-256-blocked binary to `#game.exe` and `tròchơi.exe`, asserting termination succeeds, a valid notice + `blocked_app` event are emitted, and the worker keeps running.
 
-#### `F-P0-03` — `TimeEnforcer` Overwrites Its Held `RLock` on Every Tick + Unlocked Cross-Thread Mutations in `SyncEngine`
-- **Severity:** `P0` · **Status:** Confirmed
-- **Component & Locations:**
-  - `agent/time_enforcer.py:88, 108, 115-120, 200` (introduced in `d7b2d71`)
-  - `agent/sync_engine.py:150, 357-371`
-- **Description:** `TimeEnforcer.tick()` acquires `self._lock` (line 115) and calls `_tick_locked()`. At line 200 inside `_tick_locked()`, the code executes `self._lock = threading.RLock()` while still holding the original lock, replacing the lock object on every single tick! Simultaneously, `SyncEngine.cycle()` mutates `self.counter.state.used_seconds`, `period`, `warned`, and `reset_state` on the asyncio thread without acquiring `self.counter._lock`, and `SyncEngine.accept_policy()` swaps `self.counter.policy` unlocked while `_tick_locked()` reads `self.policy` across multiple lines in the worker thread.
-- **Concrete Evidence:** Direct read of `agent/time_enforcer.py:114-118, 198-200`:
-  ```python
-  def tick(self, *, monotonic, wall_time, observation):
-      with self._lock:
-          ...
-          return self._tick_locked(...)
-  ...
-  # inside _tick_locked():
-  self._mono, self._observation = monotonic, observation
-  self._lock = threading.RLock()
-  ```
-- **Impact:** Complete loss of mutual exclusion on the core screen-time state machine, risking corrupted `used_seconds`, lost midnight rollovers, or mixed old/new policy evaluation during online sync.
-- **Recommended Remediation:**
-  1. Remove `self._lock = threading.RLock()` from `agent/time_enforcer.py:200`.
-  2. Add thread-safe methods on `TimeEnforcer` (e.g., `update_policy(policy)`, `apply_server_reconciliation(...)`) that mutate `self.policy` and `self.state` under `with self._lock:`, and call them from `SyncEngine`.
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Multi-threaded stress test in `backend/tests/test_agent_enforcement.py` verifying `id(enforcer._lock)` never changes across ticks and concurrent `tick()`/`reconcile_time()`/`update_policy()` never corrupt `CounterState`.
+#### `F-P0-03` — **[RESOLVED in Wave 1]** `TimeEnforcer` Overwrites Its Held `RLock` on Every Tick + Unlocked Cross-Thread Mutations in `SyncEngine`
+- **Severity:** `P0` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Removed the erroneous `self._lock = threading.RLock()` re-assignment from `agent/time_enforcer.py:200`; added thread-safe `locked()`, `update_policy()`, `save()`, and atomic `reconcile_server_state()` methods on `TimeEnforcer`; and routed all cross-thread policy/state/persistence accesses in `agent/sync_engine.py`, `agent/enforcement_worker.py`, and `agent/service_runtime.py` through `TimeEnforcer._lock`. Added regression test `test_time_enforcer_lock_remains_stable_and_serializes_concurrent_access` in `backend/tests/test_agent_enforcement.py`. Verified: `111/111` tests pass across `test_agent_enforcement.py`, `test_offline_timing.py`, and `test_agent_service.py` (excluding the 1 sandboxed loopback TLS test).
 
 #### `F-P0-04` — Arbitrary Website Can Hijack Browser Extension Origin, Disable Browser Blocking, and Exfiltrate Browsing History
 - **Severity:** `P0` · **Status:** Confirmed
@@ -676,7 +656,7 @@ The following items **must** be resolved and verified before tagging a release:
 
 - [ ] **`F-P0-01`**: Eliminate `LocalSystem` installation from user-writable folders in `/kids/` + `setup_wizard.py`; fix `sc.exe failure` + `failureflag 0` + `ca_file` staging.
 - [ ] **`F-P0-02`**: Fix `AppEnforcer` `ValidationError` bypass/crash on renamed executables with special/Unicode characters.
-- [ ] **`F-P0-03`**: Fix `TimeEnforcer` overwriting `self._lock` on every tick and unsynchronized `SyncEngine` counter mutations.
+- [x] **`F-P0-03`**: Fix `TimeEnforcer` overwriting `self._lock` on every tick and unsynchronized `SyncEngine` counter mutations. *(Resolved in Wave 1)*
 - [ ] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history.
 - [ ] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices.
 - [ ] **`F-P1-02` & `F-P1-03`**: Fix child deletion wipe pre-completion bug and agent `wipe-ack` shutdown cancellation race.
