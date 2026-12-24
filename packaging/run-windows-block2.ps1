@@ -147,12 +147,16 @@ Write-Host "====================================================================
 $needsParentApi = (Should-Run 'RapidAdd15m') -or (Should-Run 'AppBlock') -or (Should-Run 'ClockTamper')
 $plainPw = $null
 if ($needsParentApi) {
-    $sec = Read-Host -Prompt "Enter parent dashboard password for '$ParentUser' (input hidden; never saved)" -AsSecureString
-    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try {
-        $plainPw = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
-    } finally {
-        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    if (-not [string]::IsNullOrWhiteSpace($env:OGK_TEST_PARENT_PW)) {
+        $plainPw = $env:OGK_TEST_PARENT_PW
+    } else {
+        $sec = Read-Host -Prompt "Enter parent dashboard password for '$ParentUser' (input hidden; never saved)" -AsSecureString
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        try {
+            $plainPw = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+        } finally {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
     }
     if ([string]::IsNullOrWhiteSpace($plainPw)) {
         throw 'Parent password is required for authenticated API stages.'
