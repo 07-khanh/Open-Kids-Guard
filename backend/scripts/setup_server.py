@@ -135,6 +135,22 @@ def _prompt_parent_password() -> str:
         return first
 
 
+def _extract_cert_san_hosts(cert: x509.Certificate) -> list[str]:
+    """Return all DNS and IP Subject Alternative Name entries in a certificate."""
+    try:
+        san = cert.extensions.get_extension_for_oid(
+            x509.ExtensionOID.SUBJECT_ALTERNATIVE_NAME
+        ).value
+    except x509.ExtensionNotFound:
+        return []
+    hosts: list[str] = []
+    for entry in san:
+        value = str(entry.value)
+        if value not in hosts:
+            hosts.append(value)
+    return hosts
+
+
 def _export_public_trust(
     *,
     tls_dir: Path,
@@ -142,12 +158,15 @@ def _export_public_trust(
     hosts: list[str],
     port: int,
     trust: dict,
+    san_hosts: list[str] | None = None,
+    san_mismatch: list[str] | None = None,
 ) -> Path:
     """Write public-only trust files (cert.pem, trust.json, VERIFICATION.txt)."""
     public_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(tls_dir / 'cert.pem', public_dir / 'cert.pem')
     (public_dir / 'trust.json').write_text(json.dumps(trust, indent=2) + '\n', encoding='utf-8')
-    lan_ip = next((h for h in hosts if h not in {'localhost', '127.0.0.1'}), '127.0.0.1')
+    url_hosts = san_hosts if san_hosts else hosts
+    lan_ip = next((h for h in url_hosts if h not in {'localhost', '127.0.0.1', '::1'}), '127.0.0.1')
     formatted_fp = format_fingerprint(trust['certificate_sha256'])
     signing_ids = ', '.join(sorted(trust.get('signing_keys', {}).keys())) or '(none)'
     note_lines = [
@@ -164,10 +183,21 @@ def _export_public_trust(
         f'TLS SPKI Pin:               {", ".join(trust["tls_pins"])}',
         f'Signing Key IDs:            {signing_ids}',
         '',
+    ]
+    if san_mismatch:
+        note_lines.extend([
+            'WARNING — LAN IP CHANGED (TLS SAN MISMATCH):',
+            f'  Current detected LAN IP(s) NOT in certificate SANs: {", ".join(san_mismatch)}',
+            f'  Certified SAN host(s): {", ".join(san_hosts or [])}',
+            '  Reserve the certified IP in your router DHCP settings, or rotate the',
+            '  TLS certificate using docs/auth-and-trust.md (old/new pin overlap).',
+            '',
+        ])
+    note_lines.extend([
         'Verify the Certificate SHA-256 and TLS SPKI Pin shown in the child setup',
         'wizard match the values above BEFORE entering any pairing code.',
         '',
-    ]
+    ])
     (public_dir / 'VERIFICATION.txt').write_text('\n'.join(note_lines), encoding='utf-8')
     return public_dir
 
@@ -281,15 +311,25 @@ def ensure_household_server(
     else:
         trust = _read_cert_trust(cert_path, trust_path)
 
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    san_hosts = _extract_cert_san_hosts(cert)
+    san_mismatch = [
+        h for h in effective_hosts
+        if h not in {'localhost', '127.0.0.1', '::1'} and h not in san_hosts
+    ]
+
     _export_public_trust(
         tls_dir=tls_dir,
         public_dir=public_dir,
         hosts=effective_hosts,
         port=port,
         trust=trust,
+        san_hosts=san_hosts,
+        san_mismatch=san_mismatch,
     )
 
-    lan_ip = next((h for h in effective_hosts if h not in {'localhost', '127.0.0.1'}), '127.0.0.1')
+    certified_candidates = san_hosts if san_hosts else effective_hosts
+    lan_ip = next((h for h in certified_candidates if h not in {'localhost', '127.0.0.1', '::1'}), '127.0.0.1')
     return {
         'state_dir': str(root),
         'db_path': str(db_path),
@@ -297,6 +337,8 @@ def ensure_household_server(
         'key_path': str(key_path),
         'public_trust_dir': str(public_dir),
         'hosts': effective_hosts,
+        'san_hosts': san_hosts,
+        'san_mismatch': san_mismatch,
         'lan_ip': lan_ip,
         'port': port,
         'created_new': created_new,
@@ -321,6 +363,12 @@ def _print_summary(info: dict) -> None:
     print(f'  Trang phụ huynh (LAN)  : https://{lan_ip}:{port}/parent/')
     print(f'  Tải cài đặt máy con    : https://{lan_ip}:{port}/kids/')
     print(f'  Trang của trẻ (LAN)    : https://{lan_ip}:{port}/child/')
+    if info.get('san_mismatch'):
+        print('')
+        print('  [CẢNH BÁO — ĐỊA CHỈ IP LAN ĐÃ THAY ĐỔI SO VỚI CHỨNG CHỈ TLS]')
+        print(f'  IP LAN mới phát hiện   : {", ".join(info["san_mismatch"])}')
+        print(f'  IP/SAN trong chứng chỉ : {", ".join(info.get("san_hosts") or [])}')
+        print('  Hãy cố định IP trên router DHCP hoặc xoay vòng chứng chỉ theo docs/auth-and-trust.md.')
     print('')
     print('  [XÁC THỰC CHỨNG CHỈ NGOÀI BĂNG — ĐỐI CHIẾU TRÊN MÁY CON]')
     print(f'  SHA-256 : {info["certificate_fingerprint"]}')

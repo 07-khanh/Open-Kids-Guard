@@ -12,14 +12,23 @@ from shared.contracts.policy import CategoryRule, DomainCategory, RuleAction
 DATA = Path(__file__).with_name("dns_data")
 
 
-def hostname(value):
-    """DNS names only: never accept a URL, port, IP or empty label."""
+def hostname(value, *, allow_underscore=False):
+    """DNS names only: never accept a URL, port, IP or empty label.
+
+    When allow_underscore=True (used strictly for wire CNAME/DNAME targets),
+    underscore-bearing DNS labels such as CDN aliases (_edge.cdn.example)
+    are accepted while still rejecting malformed labels and IP literals.
+    """
     value = value.rstrip(".").encode("idna").decode("ascii").lower()
     labels = value.split(".")
-    if len(value) > 253 or any(not label or len(label) > 63 or
-            not label[0].isalnum() or not label[-1].isalnum() or
-            any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in label)
-            for label in labels):
+    allowed_chars = "abcdefghijklmnopqrstuvwxyz0123456789-_" if allow_underscore else "abcdefghijklmnopqrstuvwxyz0123456789-"
+    if len(value) > 253 or any(
+        not label or len(label) > 63
+        or (not label[0].isalnum() and not (allow_underscore and label[0] == "_"))
+        or (not label[-1].isalnum() and not (allow_underscore and label[-1] == "_"))
+        or any(c not in allowed_chars for c in label)
+        for label in labels
+    ):
         raise ValueError("invalid hostname")
     try:
         ipaddress.ip_address(value)
@@ -110,8 +119,8 @@ class DomainFilter:
         with (DATA / "doh.txt").open() as source:
             self.doh = frozenset(line.strip() for line in source if line.strip() and not line.startswith("#"))
 
-    def decision(self, name):
-        name = hostname(name)
+    def decision(self, name, *, allow_underscore=False):
+        name = hostname(name, allow_underscore=allow_underscore)
         if any(matches(name, safe) for safe in self.safe):
             return DomainDecision(False, "Điểm đến an toàn NT6", exempt=True)
         if any(matches(name, endpoint) for endpoint in self.doh):

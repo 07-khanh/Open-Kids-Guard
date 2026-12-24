@@ -135,7 +135,10 @@ class DNSProxy:
         self.cache_size, self.monotonic = cache_size, monotonic
         self.cache = OrderedDict()
         self.tasks = set()
+        self._udp_tasks = set()
+        self._tcp_tasks = set()
         self.max_inflight = max_inflight
+        self.max_tcp_inflight = max(1, max_inflight // 4)
         self.udp = self.tcp = None
         self.udp_v6 = self.tcp_v6 = None
         self._udp_protocols = {}
@@ -376,8 +379,8 @@ class DNSProxy:
                 for rrset in result.answer:
                     if rrset.rdtype in {dns.rdatatype.CNAME, dns.rdatatype.DNAME}:
                         for record in rrset:
-                            alias = hostname(record.target.to_text())
-                            alias_decision = self.filter.decision(alias)
+                            alias = hostname(record.target.to_text(), allow_underscore=True)
+                            alias_decision = self.filter.decision(alias, allow_underscore=True)
                             if alias_decision.blocked:
                                 return await self.refuse(query, name, alias_decision)
                             if alias in self.filter.search:
@@ -413,15 +416,32 @@ class DNSProxy:
         parts = [f"{k}={v}" for k, v in self.failure_info.items()]
         return ", ".join(parts)
 
-    def spawn(self, coroutine, *, operation="dns_task"):
-        if self._closing or len(self.tasks) >= self.max_inflight:
+    def spawn(self, coroutine, *, operation="dns_task", pool=None):
+        if self._closing:
+            coroutine.close()
+            return False
+        if pool == "tcp":
+            if len(self._tcp_tasks) >= self.max_tcp_inflight:
+                coroutine.close()
+                return False
+        elif pool == "udp":
+            if len(self._udp_tasks) >= self.max_inflight:
+                coroutine.close()
+                return False
+        elif len(self.tasks) >= self.max_inflight:
             coroutine.close()
             return False
         started = self.monotonic()
         task = asyncio.create_task(coroutine)
         self.tasks.add(task)
+        if pool == "tcp":
+            self._tcp_tasks.add(task)
+        elif pool == "udp":
+            self._udp_tasks.add(task)
         def done(completed):
             self.tasks.discard(completed)
+            self._tcp_tasks.discard(completed)
+            self._udp_tasks.discard(completed)
             if not completed.cancelled() and (exc := completed.exception()):
                 elapsed_ms = round(max(0.0, self.monotonic() - started) * 1000)
                 self._record_failure(
@@ -439,7 +459,11 @@ class DNSProxy:
             return
         result = await self.resolve(query)
         if transport is not None and not transport.is_closing():
-            transport.sendto(result.to_wire(max_size=min(query.payload or 512, 1232), prefer_truncation=True), addr)
+            try:
+                wire = result.to_wire(max_size=min(query.payload or 512, 1232), prefer_truncation=True)
+                transport.sendto(wire, addr)
+            except (OSError, dns.exception.DNSException):
+                return
 
     async def _connection(self, reader, writer):
         try:
@@ -450,11 +474,14 @@ class DNSProxy:
                 wire = result.to_wire()
                 writer.write(struct.pack("!H", len(wire)) + wire)
                 await asyncio.wait_for(writer.drain(), self.timeout)
-        except (asyncio.IncompleteReadError, TimeoutError, ConnectionError, dns.exception.DNSException):
+        except (asyncio.IncompleteReadError, TimeoutError, ConnectionError, OSError, dns.exception.DNSException):
             pass
         finally:
-            writer.close()
-            await writer.wait_closed()
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except OSError:
+                pass
 
     def _make_udp_protocol(self, family):
         proxy = self
@@ -466,7 +493,7 @@ class DNSProxy:
             def connection_made(self, transport):
                 self.transport = transport
             def datagram_received(self, data, addr):
-                proxy.spawn(proxy._datagram(self.transport, data, addr), operation=f"udp_{family}_query")
+                proxy.spawn(proxy._datagram(self.transport, data, addr), operation=f"udp_{family}_query", pool="udp")
             def error_received(self, exc):
                 if self.superseded or proxy._closing:
                     return
@@ -590,7 +617,7 @@ class DNSProxy:
 
         def make_client(family):
             def client(reader, writer):
-                if not self.spawn(self._connection(reader, writer), operation=f"tcp_{family}_client"):
+                if not self.spawn(self._connection(reader, writer), operation=f"tcp_{family}_client", pool="tcp"):
                     writer.close()
             return client
 
@@ -655,6 +682,8 @@ class DNSProxy:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks.clear()
+        self._udp_tasks.clear()
+        self._tcp_tasks.clear()
         self.cache.clear()
         self._recent_notices.clear()
         self._notice_inflight.clear()

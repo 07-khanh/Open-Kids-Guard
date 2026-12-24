@@ -593,6 +593,18 @@ class ChildTray:
                         try:
                             response = client.request(method, path, json=body)
                             response.raise_for_status()
+                        except httpx.HTTPStatusError as exc:
+                            if exc.response.status_code == 403:
+                                raise
+                            if path.endswith('/appeals'):
+                                # Surface queue pressure (503) or rejection visibly without
+                                # infinitely re-queuing ahead of /v1/tray/heartbeat.
+                                self.incoming.put(('appeal_failed', exc.response.status_code))
+                                continue
+                            if 400 <= exc.response.status_code < 500:
+                                continue
+                            self.outgoing.put((method, path, body))
+                            raise
                         except httpx.HTTPError:
                             self.outgoing.put((method, path, body))
                             raise
@@ -708,6 +720,17 @@ class ChildTray:
                 self._sync_web_shortcut()
             elif kind == 'appeal_queued':
                 self._show_toast_dialog('Đã gửi yêu cầu', 'Yêu cầu đang chờ bố mẹ phản hồi.')
+            elif kind == 'appeal_failed':
+                if body == 503:
+                    self._show_toast_dialog(
+                        'Chưa gửi được yêu cầu',
+                        'Hàng đợi ngoại tuyến trên máy đang đầy. Vui lòng thử lại sau khi kết nối lại với máy phụ huynh.',
+                    )
+                else:
+                    self._show_toast_dialog(
+                        'Chưa gửi được yêu cầu',
+                        'Không thể gửi yêu cầu lúc này. Vui lòng thử lại sau.',
+                    )
             elif kind == 'offline':
                 self.service_connected = False
                 self.online = False

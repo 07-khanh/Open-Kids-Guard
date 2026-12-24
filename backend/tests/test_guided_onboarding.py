@@ -481,3 +481,72 @@ def test_kids_package_and_caidat_launcher_enforce_protected_install_and_single_w
     assert 'restart/5000/restart/15000//0' in install_ps1
     assert 'IsPathRooted' in install_ps1
 
+
+def test_serve_skips_legacy_password_prompt_when_v1_db_provisioned_and_prompts_when_unprovisioned(tmp_path, monkeypatch):
+    """F-P1-09 regression: backend.serve must not block on legacy MMT_PARENT_PASSWORD getpass
+    when launching against an already-provisioned v1 database, while preserving prompt behavior
+    for unprovisioned legacy startups."""
+    import getpass
+    import uvicorn
+    from backend import serve
+
+    state_dir = tmp_path / 'ogk-server'
+    info = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.1.50'],
+        port=8443,
+        password_provider=lambda: 'HouseholdSecret#2026',
+    )
+
+    monkeypatch.delenv('MMT_PARENT_PASSWORD', raising=False)
+    monkeypatch.setenv('MMT_DB_PATH', info['db_path'])
+
+    started = []
+    monkeypatch.setattr(uvicorn.Server, 'run', lambda self: started.append(self.config.port))
+
+    def fail_prompt(_prompt=''):
+        raise AssertionError('backend.serve must not prompt for legacy password on a provisioned v1 DB')
+
+    monkeypatch.setattr(getpass, 'getpass', fail_prompt)
+    serve.main(['--cert', info['cert_path'], '--key', info['key_path'], '--port', '8443'])
+    assert started == [8443]
+    assert 'MMT_PARENT_PASSWORD' not in os.environ
+
+    # Unprovisioned DB still prompts when MMT_PARENT_PASSWORD is unset.
+    monkeypatch.setenv('MMT_DB_PATH', str(tmp_path / 'nonexistent.db'))
+    prompted = []
+    monkeypatch.setattr(getpass, 'getpass', lambda _p='': (prompted.append(True), 'LegacySecret#2026')[1])
+    serve.main(['--cert', info['cert_path'], '--key', info['key_path'], '--port', '8444'])
+    assert prompted == [True]
+    assert started == [8443, 8444]
+
+
+def test_setup_server_detects_dhcp_lan_ip_san_mismatch_and_warns_visibly(tmp_path):
+    """F-P1-09 regression: reusing an existing TLS cert after DHCP changes the LAN IP must
+    surface san_mismatch explicitly instead of silently advertising an uncertified HTTPS URL."""
+    state_dir = tmp_path / 'ogk-dhcp'
+    info1 = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.1.50'],
+        port=8008,
+        password_provider=lambda: 'HouseholdSecret#2026',
+    )
+    assert info1['san_mismatch'] == []
+    assert '192.168.1.50' in info1['san_hosts']
+
+    # Simulate DHCP lease changing host IP to 192.168.1.99 on restart.
+    info2 = setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.1.99'],
+        port=8008,
+        password_provider=lambda: (_ for _ in ()).throw(AssertionError('should not prompt')),
+    )
+    assert info2['certificate_sha256'] == info1['certificate_sha256']
+    assert info2['san_mismatch'] == ['192.168.1.99']
+    assert info2['lan_ip'] == '192.168.1.50'  # Certified SAN host preserved for valid HTTPS URLs
+    verification_text = (Path(info2['public_trust_dir']) / 'VERIFICATION.txt').read_text(encoding='utf-8')
+    assert '192.168.1.50' in verification_text
+    assert '192.168.1.99' in verification_text
+    assert 'WARNING' in verification_text
+
+

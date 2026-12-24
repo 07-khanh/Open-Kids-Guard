@@ -2,10 +2,29 @@
 import argparse
 import getpass
 import os
+import sqlite3
 import ssl
 from pathlib import Path
 
 import uvicorn
+
+
+def _v1_db_provisioned() -> bool:
+    """Return True if the configured SQLite database already has v1 accounts."""
+    db_path = Path(
+        os.getenv('MMT_DB_PATH') or (Path(__file__).resolve().parent / 'app.db')
+    ).resolve()
+    if not db_path.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=2.0)
+        try:
+            row = conn.execute('SELECT 1 FROM v1_accounts LIMIT 1').fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
 
 
 class TLSConfig(uvicorn.Config):
@@ -40,7 +59,7 @@ def main(argv=None):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
-    if not os.getenv('MMT_PARENT_PASSWORD'):
+    if not os.getenv('MMT_PARENT_PASSWORD') and not _v1_db_provisioned():
         password = getpass.getpass('Parent password (minimum ten characters): ')
         if len(password) < 10:
             parser.error('Parent password requires at least ten characters')

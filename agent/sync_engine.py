@@ -264,7 +264,11 @@ class SyncEngine:
             self.cache.discard([delivery_id for delivery_id, _ in rows])
             uploaded = True
         while batch := self.cache.batch(self.identity['device_id'], self.identity['child_id']):
-            self.cache.receipt(batch, await self.request('POST', 'events/batch', batch.model_dump(mode='json')))
+            quarantined = self.cache.receipt(
+                batch, await self.request('POST', 'events/batch', batch.model_dump(mode='json'))
+            )
+            if quarantined and self._diagnostic_log is not None:
+                self._diagnostic_log('outbox_events_quarantined', count=len(quarantined))
             uploaded = True
         for delivery_id, appeal in self.cache.rows('appeal', limit=100):
             await self.request('POST', 'agent/appeals', appeal)

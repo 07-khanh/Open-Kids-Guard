@@ -493,3 +493,46 @@ def test_schedule_exception_restart_stale_order_and_manual_lock_independence(cac
         elapsed[0] = 60
         assert not engine.schedule_allowed()
     asyncio.run(exercise())
+
+
+def test_single_conflict_event_quarantines_without_head_of_line_blocking_uploads_or_appeals(cache):
+    """F-P1-12 regression: a single server 'conflict' receipt must quarantine that row with
+    durable local evidence and allow subsequent activity batches and child appeals to upload."""
+    from shared.contracts.events import ActivityEvent
+
+    engine, _, _, _ = setup_engine(cache)
+    ev1 = ActivityEvent(
+        ts=NOW, device_id=engine.identity['device_id'], child_id=engine.identity['child_id'],
+        type='app_stop', subject='calc.exe', duration_sec=5, policy_id=engine.policy.policy_id,
+    )
+    ev2 = ActivityEvent(
+        ts=NOW + timedelta(seconds=5), device_id=engine.identity['device_id'], child_id=engine.identity['child_id'],
+        type='app_stop', subject='notepad.exe', duration_sec=7, policy_id=engine.policy.policy_id,
+    )
+    k1 = cache.activity(ev1)
+    k2 = cache.activity(ev2)
+    cache.enqueue('appeal', {'kind': 'extra_time', 'subject': '15m', 'reason': 'homework'})
+
+    uploaded_appeals = []
+
+    async def fake_request(method, path, body=None):
+        if path == 'events/batch':
+            receipts = []
+            for item in body['events']:
+                status = 'conflict' if item['idempotency_key'] == k1 else 'accepted'
+                receipts.append({'idempotency_key': item['idempotency_key'], 'status': status})
+            return {'batch_id': body['batch_id'], 'receipts': receipts}
+        if path == 'agent/appeals':
+            uploaded_appeals.append(body)
+            return {'ok': True}
+        return {}
+
+    engine.request = fake_request
+    uploaded = asyncio.run(engine.upload())
+    assert uploaded is True
+    assert cache.rows('activity') == [], 'Conflicted row must not remain stuck in active outbox'
+    assert cache.rows('appeal') == [], 'Child appeal must not be head-of-line blocked by a conflicted activity row'
+    assert len(uploaded_appeals) == 1
+    quarantined = cache.get('quarantined_events') or {}
+    assert quarantined.get('activity:conflict', 0) == 1
+

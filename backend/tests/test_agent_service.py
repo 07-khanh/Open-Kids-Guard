@@ -1916,3 +1916,81 @@ def test_offline_reboot_reconciles_and_resumes_enforcement_automatically_on_reco
     assert svc.counter.state.used_seconds >= 1200
 
 
+def test_child_tray_queue_pressure_503_on_appeal_does_not_starve_heartbeats(monkeypatch):
+    """F-P1-12 regression: HTTP 503 on POST /v1/tray/appeals under QueuePressure must surface
+    a visible failure notice instead of infinitely re-queuing ahead of /v1/tray/heartbeat."""
+    import queue as queue_mod
+    import threading
+    import time
+    from agent import child_tray
+    from shared.contracts.ipc import LocalSession
+
+    tray = child_tray.ChildTray.__new__(child_tray.ChildTray)
+    tray.session = LocalSession(
+        session_id=uuid4(), windows_session_id=1, user_sid='S-1-5-21-1000-1001',
+        token='s' * 43, issued_at=NOW,
+    )
+    tray.outgoing = queue_mod.Queue()
+    tray.incoming = queue_mod.Queue()
+    tray.stopped = threading.Event()
+    tray.outgoing_ready = threading.Event()
+    tray.sample_lock = threading.Lock()
+    tray.sample = {'unlocked': True, 'idle_seconds': 0, 'foreground_app': 'chrome.exe',
+                   'icon_visible': True, 'session_id': str(tray.session.session_id), 'windows_session_id': 1}
+    tray.sample_at = time.monotonic()
+    tray.reports = {'events': [], 'audit': [], 'requests': []}
+
+    tray.outgoing.put(('POST', '/v1/tray/appeals', {
+        'kind': 'domain_access', 'subject': 'game.example', 'reason': 'study',
+    }))
+
+    calls = []
+    appeal_attempts = 0
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def request(self, method, path, json=None):
+            nonlocal appeal_attempts
+            calls.append((method, path))
+            req = httpx.Request(method, 'http://127.0.0.1:8765' + path)
+            if path.endswith('/appeals'):
+                appeal_attempts += 1
+                if appeal_attempts >= 5:
+                    tray.stopped.set()
+                return httpx.Response(503, request=req, json={'detail': 'queue full'})
+            return httpx.Response(200, request=req, json={})
+        def post(self, path, json=None):
+            calls.append(('POST', path))
+            req = httpx.Request('POST', 'http://127.0.0.1:8765' + path)
+            tray.stopped.set()
+            return httpx.Response(200, request=req, json={'ok': True})
+        def get(self, path):
+            calls.append(('GET', path))
+            req = httpx.Request('GET', 'http://127.0.0.1:8765' + path)
+            if path.endswith('/operations'):
+                return httpx.Response(204, request=req)
+            if path.endswith('/remaining-time'):
+                return httpx.Response(200, request=req, json={'remaining_seconds': 600, 'source': 'offline_local', 'locked': False})
+            if path.endswith('/context'):
+                return httpx.Response(200, request=req, json={'timezone': 'Asia/Ho_Chi_Minh'})
+            return httpx.Response(200, request=req, json=[])
+
+    monkeypatch.setattr(child_tray.httpx, 'Client', FakeClient)
+    tray.poll_network()
+
+    assert ('POST', '/v1/tray/appeals') in calls
+    assert ('POST', '/v1/tray/heartbeat') in calls, 'Heartbeat was starved by 503 on /appeals!'
+    assert tray.outgoing.empty(), '503 appeal must not re-enqueue infinitely'
+    events = []
+    while not tray.incoming.empty():
+        events.append(tray.incoming.get_nowait())
+    assert ('appeal_failed', 503) in events
+    assert not any(k == 'service_stopped' for k, _ in events)
+
+
+

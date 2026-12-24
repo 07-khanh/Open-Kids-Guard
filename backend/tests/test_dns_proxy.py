@@ -1666,3 +1666,116 @@ def test_expired_policy_concurrent_dns_queries_emit_single_notice_without_storm(
 
     asyncio.run(check())
 
+
+def test_dns_proxy_survives_tcp_wait_closed_and_udp_sendto_oserror_without_failing():
+    """F-P1-10 regression: OSError/ConnectionResetError during TCP writer.wait_closed() or
+    UDP transport.sendto() must not set proxy.failed or terminate the DNS proxy."""
+    async def check():
+        proxy = make_proxy()
+
+        class ResettingReader:
+            async def readexactly(self, n):
+                raise ConnectionResetError(10054, "connection reset by peer")
+
+        class ResettingWriter:
+            def __init__(self):
+                self.closed = False
+            def close(self):
+                self.closed = True
+            async def wait_closed(self):
+                raise ConnectionResetError(10054, "socket already reset")
+
+        writer = ResettingWriter()
+        assert proxy.spawn(proxy._connection(ResettingReader(), writer), operation="tcp_ipv4_client", pool="tcp")
+        await asyncio.gather(*tuple(proxy.tasks), return_exceptions=True)
+        assert writer.closed is True
+        assert not proxy.failed.is_set()
+        assert proxy.failure_info is None
+
+        class FailingTransport:
+            def is_closing(self):
+                return False
+            def sendto(self, data, addr):
+                raise OSError(10054, "UDP sendto failed")
+
+        wire = query("www.school-education.example", "A").to_wire()
+        assert proxy.spawn(proxy._datagram(FailingTransport(), wire, ("127.0.0.1", 55555)), operation="udp_ipv4_query", pool="udp")
+        await asyncio.gather(*tuple(proxy.tasks), return_exceptions=True)
+        assert not proxy.failed.is_set()
+        assert proxy.failure_info is None
+
+    asyncio.run(check())
+
+
+def test_dns_proxy_handles_underscore_cname_targets_allowed_and_blocked():
+    """F-P1-10 regression: legitimate CDN/cloud underscore-bearing CNAME targets must not
+    trigger ValueError -> false SERVFAIL/fault, while underscore CNAMEs targeting blocked
+    domains must still be refused."""
+    async def check():
+        blocked_domain = CORPUS["blocked_50"][0]
+
+        async def upstream(q):
+            reply = dns.message.make_response(q)
+            qname = q.question[0].name.to_text().rstrip(".").lower()
+            if qname == "cdn-site.example":
+                reply.answer.append(dns.rrset.from_text(
+                    q.question[0].name, 60, "IN", "CNAME", "_edge.akamaiedge.example."
+                ))
+                reply.answer.append(dns.rrset.from_text(
+                    "_edge.akamaiedge.example.", 60, "IN", "A", "203.0.113.10"
+                ))
+            elif qname == "sneaky-alias.example":
+                reply.answer.append(dns.rrset.from_text(
+                    q.question[0].name, 60, "IN", "CNAME", f"_track.{blocked_domain}."
+                ))
+                reply.answer.append(dns.rrset.from_text(
+                    f"_track.{blocked_domain}.", 60, "IN", "A", "203.0.113.11"
+                ))
+            return reply
+
+        proxy = make_proxy(upstream=upstream)
+
+        # Allowed underscore CDN CNAME resolves NOERROR with zero faults.
+        allowed_res = await proxy.resolve(query("cdn-site.example", "A"))
+        assert allowed_res.rcode() == dns.rcode.NOERROR
+        assert proxy.faults == []
+
+        # Blocked underscore CNAME target is refused cleanly without triggering upstream fault.
+        blocked_res = await proxy.resolve(query("sneaky-alias.example", "A"))
+        assert blocked_res.rcode() == dns.rcode.REFUSED
+        assert proxy.faults == []
+
+    asyncio.run(check())
+
+
+def test_dns_proxy_tcp_inflight_cap_does_not_starve_udp_queries():
+    """F-P1-10 regression: saturating TCP connections must not exhaust UDP inflight slots."""
+    async def check():
+        proxy = make_proxy(max_inflight=12)
+        gate = asyncio.Event()
+
+        async def idle_tcp():
+            await gate.wait()
+
+        tcp_accepted = 0
+        for _ in range(12):
+            if proxy.spawn(idle_tcp(), operation="tcp_ipv4_client", pool="tcp"):
+                tcp_accepted += 1
+        assert 1 <= tcp_accepted < 12
+
+        # Even with TCP pool completely full, UDP queries are still accepted.
+        udp_ran = []
+
+        async def fast_udp():
+            udp_ran.append(True)
+
+        assert proxy.spawn(fast_udp(), operation="udp_ipv4_query", pool="udp") is True
+        await asyncio.sleep(0.01)
+        assert udp_ran == [True]
+
+        gate.set()
+        await asyncio.gather(*tuple(proxy.tasks), return_exceptions=True)
+
+    asyncio.run(check())
+
+

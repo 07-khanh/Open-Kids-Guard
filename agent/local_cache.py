@@ -226,10 +226,28 @@ class LocalCache:
         received = [item.idempotency_key for item in receipt.receipts]
         if receipt.batch_id != batch.batch_id or len(set(received)) != len(received) or set(received) != expected:
             raise ValueError('batch receipt mismatch')
-        # Conflicts/deleted profiles require intervention; do not silently lose them.
-        self.discard(item.idempotency_key for item in receipt.receipts if item.status in {'accepted', 'duplicate'})
-        if any(item.status not in {'accepted', 'duplicate'} for item in receipt.receipts):
-            raise ValueError('batch quarantined by server')
+        accepted = [item.idempotency_key for item in receipt.receipts if item.status in {'accepted', 'duplicate'}]
+        quarantined = [item for item in receipt.receipts if item.status not in {'accepted', 'duplicate'}]
+        if accepted:
+            self.discard(accepted)
+        if quarantined:
+            # Record durable aggregate evidence of server-quarantined events (e.g.
+            # conflict / deleted_profile) and remove them from the active outbox so
+            # one invalid row cannot head-of-line block subsequent uploads or appeals.
+            with self.lock, self.db:
+                counts = self.get('quarantined_events', {})
+                for item in quarantined:
+                    key = 'activity:' + str(item.status)
+                    counts[key] = counts.get(key, 0) + 1
+                self.db.execute(
+                    'INSERT OR REPLACE INTO state VALUES (?, ?)',
+                    ('quarantined_events', self.seal('quarantined_events', counts)),
+                )
+                self.db.executemany(
+                    'DELETE FROM outbox WHERE id=?',
+                    [(str(item.idempotency_key),) for item in quarantined],
+                )
+        return [(str(item.idempotency_key), str(item.status)) for item in quarantined]
 
     def wipe(self, tombstone):
         with self.lock, self.db:

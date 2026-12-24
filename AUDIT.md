@@ -214,27 +214,19 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Severity:** `P1` · **Status:** **Code & Static Tests Resolved (2026-12-24); Native Windows Verification Pending (`F-P0-05`)**
 - **Resolution:** Updated `packaging/CaiDat_MayCon.bat` (pure ASCII) to detect both extracted-ZIP (`OGK-Agent\`) and repo (`dist\OGK-Agent\`) bundle layouts, reset working directory via `cd /d "%WORK_DIR%"` after UAC elevation, pass explicit `-Source "%BUNDLE_DIR%" -SkipWizard` on Install (eliminating double wizard launch) and `-Source "%BUNDLE_DIR%"` on Update. Updated `packaging/install-windows.ps1` to resolve relative `$Source` against `$PSScriptRoot`/repo root (`IsPathRooted`) and use clean `restart/5000/restart/15000//0` recovery syntax. Verified in `test_kids_package_and_caidat_launcher_enforce_protected_install_and_single_wizard` and `test_windows_double_click_launcher_is_pure_ascii_uac_safe_and_secret_free`.
 
-#### `F-P1-09` — `setup_server.py --launch` and `KhoiDong_ChaMe.{bat,sh}` Clash with `backend/serve.py`'s Unconditional Legacy Password Prompt (Plus DHCP IP SAN Drift)
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `backend/serve.py:43-47`, `backend/scripts/setup_server.py:229-290, 356-365`, `KhoiDong_ChaMe.bat:84-105`, `KhoiDong_ChaMe.sh:97-117`
-- **Description:**
-  1. `backend/serve.py:43-47` unconditionally calls `getpass.getpass('Parent password (minimum ten characters): ')` whenever `MMT_PARENT_PASSWORD` is unset — even when the database is already v1-provisioned (where `MMT_PARENT_PASSWORD` is unused). Because `setup_server.py` never sets `MMT_PARENT_PASSWORD`, `setup_server.py --launch` prompts for the parent password **twice** on first run and prompts again on every subsequent start. When `MMT_TLS_CERT`/`MMT_TLS_KEY` are set manually without `MMT_PARENT_PASSWORD`, `KhoiDong_ChaMe.bat` times out after 10s waiting for port 8008, and `KhoiDong_ChaMe.sh` backgrounds `backend.serve &`, causing `SIGTTIN`/`EOFError`.
-  2. On restart after a LAN DHCP IP change, `setup_server.py:264-290` reuses the old `tls/cert.pem` (whose SANs contain only the old IP) while silently writing the new IP to `VERIFICATION.txt`, causing TLS hostname verification failures on child devices.
-- **Impact:** Breaks one-click/unattended household server startup and causes silent TLS SAN mismatches when the parent laptop changes LAN IP.
-- **Recommended Remediation:** Only prompt for `MMT_PARENT_PASSWORD` in `backend/serve.py` when `not core_provisioned()`, and have `setup_server.py` check whether current LAN IPs are present in existing `cert.pem` SANs (printing a clear warning + `--regenerate-tls` guidance when mismatched).
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Add non-interactive `setup_server.py` / `backend.serve` startup tests (with closed stdin) and DHCP IP SAN mismatch detection tests in `backend/tests/test_guided_onboarding.py`.
+#### `F-P1-09` — **[RESOLVED in Wave 2]** `setup_server.py --launch` and `KhoiDong_ChaMe.{bat,sh}` Clash with `backend/serve.py`'s Unconditional Legacy Password Prompt (Plus DHCP IP SAN Drift)
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `backend/serve.py`: added lightweight read-only `_v1_db_provisioned()` SQLite check before legacy `getpass.getpass(...)` prompting, so already-provisioned v1 installations (`setup_server.py --launch`, `KhoiDong_ChaMe.{bat,sh}`, headless restarts) never block on an unused legacy password prompt while unprovisioned legacy runs still prompt.
+  2. `backend/scripts/setup_server.py`: added `_extract_cert_san_hosts()`, compared detected LAN IPs against certificate SANs (`san_hosts`, `san_mismatch`), preserved certified SAN hosts for HTTPS URLs, and emitted explicit mismatch warnings with DHCP/TLS rotation guidance in both `VERIFICATION.txt` and `_print_summary()`.
+  3. Verified via `test_serve_skips_legacy_password_prompt_when_v1_db_provisioned_and_prompts_when_unprovisioned` and `test_setup_server_detects_dhcp_lan_ip_san_mismatch_and_warns_visibly`.
 
-#### `F-P1-10` — `DNSProxy` Uncaught TCP/UDP Socket `OSError` Crashes Service & Legitimate Underscore CNAME Targets Trigger False `SERVFAIL`/Faults
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `agent/dns_proxy.py:376-392, 416-457, 690-692`, `agent/domain_filter.py:15-28`
-- **Description:**
-  1. `_connection()` (`dns_proxy.py:455-457`) calls `await writer.wait_closed()` in `finally:` without catching `OSError`/`ConnectionResetError` (common on Windows ProactorEventLoop when a client resets TCP). `_datagram()` (`lines 435-443`) lacks `try/except` around `to_wire()`/`sendto()`. Any uncaught exception in a spawned task sets `self.failed`, terminating `DNSProxy.run()` and shutting down the entire `OGKAgentService` (restoring unfiltered DNS). Additionally, `max_inflight=100` is shared between UDP and idle TCP connections, allowing 100 idle local TCP sockets to starve DNS for 5s waves.
-  2. `DNSProxy.resolve()` (`line 379`) calls `hostname()` on every CNAME/DNAME answer RR, which rejects underscores (`_`). Legitimate CDN/cloud CNAME targets (Akamai, AWS, Microsoft) routinely contain underscores; the resulting `ValueError` triggers false `SERVFAIL` + `dns_upstream_unavailable` fault popups.
-- **Impact:** Routine Windows browser/network behavior can crash the entire agent service or break legitimate websites with false fault popups.
-- **Recommended Remediation:** Guard `writer.wait_closed()`, `to_wire()`, and `sendto()` against `OSError`; separate TCP/UDP inflight caps; accept valid DNS wire labels (including underscores) when inspecting CNAME/DNAME targets while preserving strict blocklist matching.
-- **Complexity:** Small (0.25–0.5 day)
-- **Relevant Regression Tests:** Add unit tests in `backend/tests/test_dns_proxy.py` for TCP reset during `wait_closed()`, UDP `sendto` `OSError`, and underscore-bearing CNAME chains (both allowed and pointing to a blocked target).
+#### `F-P1-10` — **[RESOLVED in Wave 2]** `DNSProxy` Uncaught TCP/UDP Socket `OSError` Crashes Service & Legitimate Underscore CNAME Targets Trigger False `SERVFAIL`/Faults
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `agent/dns_proxy.py`: guarded `to_wire()`/`sendto()` in `_datagram()` against `(OSError, dns.exception.DNSException)`, caught `OSError` in `_connection()` and around `writer.close()`/`await writer.wait_closed()`, and separated TCP (`_tcp_tasks`, capped at `max(1, max_inflight // 4)`) from UDP (`_udp_tasks`, `max_inflight`) inflight pools so idle TCP clients cannot starve UDP queries.
+  2. `agent/domain_filter.py` & `agent/dns_proxy.py`: added opt-in `allow_underscore=True` on `hostname()` / `DomainFilter.decision()` used strictly for CNAME/DNAME answer RR inspection (preserving strict default `hostname()` validation for configs/policies), eliminating false `SERVFAIL`/`dns_upstream_unavailable` on CDN underscore aliases while still refusing underscore CNAMEs targeting blocked domains.
+  3. Verified via `test_dns_proxy_survives_tcp_wait_closed_and_udp_sendto_oserror_without_failing`, `test_dns_proxy_handles_underscore_cname_targets_allowed_and_blocked`, and `test_dns_proxy_tcp_inflight_cap_does_not_starve_udp_queries`.
 
 #### `F-P1-11` — **[RESOLVED in Waves 1–2]** Agent Crash & Shutdown Reliability Gaps: Missing `SvcShutdown`, `refresh_pending=True` Crash Loop, and Off-Thread Tkinter Mutation in `setup_wizard.py`
 - **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24); Native Windows Reboot Confirmation Pending (`F-P0-05`)**
@@ -244,18 +236,12 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
   3. `agent/setup_wizard.py` (Wave 1): snapshotted all Tk variables on the main GUI thread and marshaled `code_var.set('')` via `root.after(0, ...)`.
   4. Verified via `test_windows_service_defines_svc_shutdown_and_safely_stops_closed_loop`, `test_refresh_pending_degrades_to_offline_instead_of_crashing_service_and_connect_error_does_not_lock_out`, and `test_setup_wizard_refuses_unprotected_service_install_sets_safe_scm_recovery_and_persists_ca_file`.
 
-#### `F-P1-12` — `QueuePressure` (`503`) on Child Appeal Starves Tray Heartbeats & Kills Service; Single `conflict` Receipt Head-of-Line Blocks Outbox
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:**
-  - `agent/child_tray.py:591-608, 625-641`, `agent/loopback.py:216-227`
-  - `agent/local_cache.py:223-233`, `agent/sync_engine.py:251-258, 513-519`
-- **Description:**
-  1. Under 100-MiB `QueuePressure`, `POST /v1/tray/appeals` returns HTTP `503`. `ChildTray.poll_network()` drains `self.outgoing` *before* sending `/v1/tray/heartbeat`, catches `httpx.HTTPError`, re-enqueues the failing appeal, and jumps straight to the error handler — retrying the 503 every 50 ms and never sending another heartbeat. After 15 seconds, both companion and `OGKAgentService` terminate with `VisibilityUnavailable`.
-  2. When `/api/v1/events/batch` returns `conflict` for a single event, `LocalCache.receipt()` leaves that row in `outbox` and raises `ValueError('batch quarantined by server')`. Because `SyncEngine.upload()` loops activity batches *before* appeals, that single row permanently blocks all subsequent activity uploads and child appeals (and flips `self.online = False` every 60s) for up to 30 days.
-- **Impact:** Submitting an appeal during queue pressure kills the service; a single conflicted event stalls all child appeals and online sync for 30 days.
-- **Recommended Remediation:** In `ChildTray.poll_network()`, treat `503` on `/appeals` as a user-visible failure notification (do not infinitely re-queue ahead of heartbeats) and always execute heartbeat/remaining-time independently of appeal failures. In `LocalCache.receipt()`, move `conflict` / `deleted_profile` rows to a quarantine counter/state and remove them from the active retry outbox.
-- **Complexity:** Small (0.25–0.5 day)
-- **Relevant Regression Tests:** Add `QueuePressure` 503 heartbeat-survival test in `backend/tests/test_agent_service.py` and `conflict` non-head-of-line-blocking test in `backend/tests/test_offline_timing.py`.
+#### `F-P1-12` — **[RESOLVED in Wave 2]** `QueuePressure` (`503`) on Child Appeal Starves Tray Heartbeats & Kills Service; Single `conflict` Receipt Head-of-Line Blocks Outbox
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `agent/child_tray.py`: in `poll_network()`, non-`403` `HTTPStatusError` responses on `/v1/tray/appeals` (including `503 QueuePressure`) emit `('appeal_failed', status_code)` for a visible Vietnamese toast dialog instead of infinitely re-queuing ahead of `/v1/tray/heartbeat` (and non-`403` 4xx `/display-receipt` errors no longer stall the loop).
+  2. `agent/local_cache.py` & `agent/sync_engine.py`: in `LocalCache.receipt()`, server-quarantined statuses (`conflict`, `deleted_profile`) are counted durably in `state['quarantined_events']`, logged via safe diagnostics (`outbox_events_quarantined`), and removed from the active `outbox` so one invalid row never head-of-line blocks subsequent activity batches or child appeals (without weakening `batch_id`/key mismatch checks or mutating `CollectionHealth`'s strict schema).
+  3. Verified via `test_child_tray_queue_pressure_503_on_appeal_does_not_starve_heartbeats` and `test_single_conflict_event_quarantines_without_head_of_line_blocking_uploads_or_appeals`.
 
 #### `F-P1-13` — Companion Daily Limit Display Permanently Ignores `+15m` Grants & Child Web Hero Misrepresents Missing Telemetry as Full Daily Budget
 - **Severity:** `P1` · **Status:** Confirmed
