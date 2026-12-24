@@ -62,8 +62,12 @@ def test_staleness_check_detects_modified_generated_file_and_token_propagates_ac
     assert len(written) == 13
     assert gen.sync_design_system(root=tmp_path, check=True) == []
 
-    # 1. Corrupting any generated file must trigger staleness detection.
+    # 0. Windows CRLF line endings on generated text assets must still pass --check.
     web_tokens = tmp_path / "backend/app/assets/tokens.css"
+    web_tokens.write_bytes(web_tokens.read_bytes().replace(b"\n", b"\r\n"))
+    assert gen.sync_design_system(root=tmp_path, check=True) == []
+
+    # 1. Corrupting any generated file must trigger staleness detection.
     web_tokens.write_text(web_tokens.read_text(encoding="utf-8") + "\n/* drift */\n", encoding="utf-8")
     stale = gen.sync_design_system(root=tmp_path, check=True)
     assert web_tokens in stale

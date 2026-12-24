@@ -673,7 +673,13 @@ def sync_design_system(root: Path = REPO_ROOT, check: bool = False) -> list[Path
     if check:
         stale: list[Path] = []
         for path, expected in sorted(outputs.items()):
-            if not path.exists() or path.read_bytes() != expected:
+            if not path.exists():
+                stale.append(path)
+                continue
+            actual = path.read_bytes()
+            if path.suffix.lower() != ".png":
+                actual = actual.replace(b"\r\n", b"\n")
+            if actual != expected:
                 stale.append(path)
         return stale
 
@@ -697,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
         if stale:
             print("Design system outputs are stale or missing:", file=sys.stderr)
             for path in stale:
-                print(f"  - {path.relative_to(root)}", file=sys.stderr)
+                print(f"  - {path.relative_to(root).as_posix()}", file=sys.stderr)
             print("Run: python design-system/generate.py", file=sys.stderr)
             return 1
         total = len(build_outputs(root))
@@ -707,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
     written = sync_design_system(root=root, check=False)
     print(f"Generated {len(written)} design system assets:")
     for path in written:
-        print(f"  - {path.relative_to(root)}")
+        print(f"  - {path.relative_to(root).as_posix()}")
     return 0
 
 
