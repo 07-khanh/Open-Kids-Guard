@@ -820,6 +820,13 @@ export class PolicyEditor {
     }
 
     validateBeforePublish() {
+        const isValidDomain = raw => {
+            const d = String(raw || '').trim().toLowerCase().replace(/\.$/, '');
+            if (!d || d.length > 253 || !d.includes('.') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(d)) return false;
+            return d.split('.').every(lbl => lbl.length >= 1 && lbl.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(lbl));
+        };
+        const validLimitSec = val => val === null || (Number.isFinite(val) && val >= 0 && val <= 86400);
+
         const wd = Number(this.form.elements.weekday.value);
         const we = Number(this.form.elements.weekend.value);
         if (!Number.isFinite(wd) || wd < 0 || wd > 1440) {
@@ -828,21 +835,60 @@ export class PolicyEditor {
         if (!Number.isFinite(we) || we < 0 || we > 1440) {
             return {ok: false, tab: 'screen-time', message: 'Giới hạn cuối tuần phải từ 0 đến 1440 phút.'};
         }
-        const schools = this.form.elements.schools.value.split(/\s+/).filter(Boolean);
+        const schools = this.form.elements.schools.value.split(/\s+/).map(s => s.trim().toLowerCase()).filter(Boolean);
         if (!schools.length) {
             return {ok: false, tab: 'apps-web', subtab: 'websites', message: 'Cần có ít nhất một tên miền cổng trường học được ưu tiên mở.'};
         }
-        for (const rule of this.groups.app?.() || []) {
-            if (!rule.process_name.trim()) {
-                return {ok: false, tab: 'apps-web', subtab: 'apps', message: 'Vui lòng nhập tên tiến trình (.exe) cho mọi quy tắc ứng dụng.'};
-            }
-            if (!/^[a-fA-F0-9]{64}$/.test(rule.sha256.trim())) {
-                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Mã SHA-256 của "${rule.process_name}" cần đủ 64 ký tự hợp lệ (0–9, a–f).`};
+        for (const portal of schools) {
+            if (!isValidDomain(portal)) {
+                return {ok: false, tab: 'apps-web', subtab: 'websites', message: `Tên miền cổng trường học "${portal}" không hợp lệ (chỉ nhập tên miền, ví dụ: moet.gov.vn).`};
             }
         }
+        for (const rule of this.groups.app?.() || []) {
+            const proc = rule.process_name.trim();
+            if (!proc) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: 'Vui lòng nhập tên tiến trình (.exe) cho mọi quy tắc ứng dụng.'};
+            }
+            if (!/^[A-Za-z0-9._-]+\.exe$/i.test(proc)) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Tên tiến trình "${proc}" phải kết thúc bằng .exe (ví dụ: minecraft.exe).`};
+            }
+            if (!/^[a-fA-F0-9]{64}$/.test(rule.sha256.trim())) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Mã SHA-256 của "${proc}" cần đủ 64 ký tự hợp lệ (0–9, a–f).`};
+            }
+            if (!validLimitSec(rule.daily_limit_seconds)) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Giới hạn thời gian của "${proc}" phải từ 0 đến 1440 phút.`};
+            }
+        }
+        const seenGroups = new Set();
+        for (const rule of this.groups.app_group?.() || []) {
+            if (seenGroups.has(rule.group)) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Nhóm ứng dụng "${rule.group}" bị trùng lặp — chỉ giữ một quy tắc cho mỗi nhóm.`};
+            }
+            seenGroups.add(rule.group);
+            if (rule.daily_limit_seconds === null || !validLimitSec(rule.daily_limit_seconds)) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Giới hạn của nhóm "${rule.group}" phải từ 0 đến 1440 phút.`};
+            }
+        }
+        const seenDomains = new Set();
         for (const rule of this.groups.domain?.() || []) {
-            if (!rule.domain.trim()) {
+            const dom = rule.domain.trim().toLowerCase();
+            if (!dom) {
                 return {ok: false, tab: 'apps-web', subtab: 'websites', message: 'Vui lòng nhập tên miền cho mọi quy tắc trang web.'};
+            }
+            if (!isValidDomain(dom)) {
+                return {ok: false, tab: 'apps-web', subtab: 'websites', message: `Tên miền "${rule.domain}" không hợp lệ (không gồm https:// hay khoảng trắng).`};
+            }
+            if (seenDomains.has(dom)) {
+                return {ok: false, tab: 'apps-web', subtab: 'websites', message: `Tên miền "${dom}" bị trùng lặp trong danh sách quy tắc trang web.`};
+            }
+            seenDomains.add(dom);
+            if (!validLimitSec(rule.daily_limit_seconds)) {
+                return {ok: false, tab: 'apps-web', subtab: 'websites', message: `Giới hạn thời gian của "${dom}" phải từ 0 đến 1440 phút.`};
+            }
+        }
+        for (const rule of this.groups.category?.() || []) {
+            if (!validLimitSec(rule.daily_limit_seconds)) {
+                return {ok: false, tab: 'apps-web', subtab: 'websites', message: `Giới hạn thời gian cho nhóm nội dung "${rule.category}" phải từ 0 đến 1440 phút.`};
             }
         }
         return {ok: true};
@@ -861,11 +907,13 @@ export class PolicyEditor {
             weekend_seconds: Math.round(Number(this.form.elements.weekend.value) * 60),
         };
         p.weekly_schedule = this.slots.map(input => input.checked ? '1' : '0').join('');
-        p.nt6_allowlist.school_portals = this.form.elements.schools.value.split(/\s+/).filter(Boolean);
+        p.nt6_allowlist.school_portals = [...new Set(
+            this.form.elements.schools.value.split(/\s+/).map(s => s.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean)
+        )];
         p.nt6_allowlist.hotline_domain = 'tongdai111.vn';
         p.app_rules = this.groups.app().map(rule => ({...rule, sha256: rule.sha256.trim().toLowerCase(), process_name: rule.process_name.trim()}));
         p.app_group_rules = this.groups.app_group();
-        p.domain_rules = this.groups.domain().map(rule => ({...rule, domain: rule.domain.trim().toLowerCase()}));
+        p.domain_rules = this.groups.domain().map(rule => ({...rule, domain: rule.domain.trim().toLowerCase().replace(/\.$/, '')}));
         p.category_rules = this.groups.category();
         return p;
     }

@@ -930,3 +930,132 @@ test('UX refinement guarantees: no academic jargon in HTML, honest missing telem
     assert.equal(gridCells.length, 336);
     assert.equal(allSched(schedRoot).some(n => n.tag === 'input'), false);
 });
+
+test('F-P1-13 & F-P1-15: child missing-telemetry hero, preserved details menus, report bounds, policy validation, 422 array errors, and expired logout', async () => {
+    const elements = dom();
+    const {renderHomeHero} = await moduleAt('child-app/child-views.js');
+    const {renderDevicesList} = await moduleAt('parent-app/parent-views.js');
+    const {reportStartBounds} = await moduleAt('backend/app/assets/v1-reports.js');
+    const {PolicyEditor} = await moduleAt('parent-app/policy-editor.js');
+    const {API, formatAPIError} = await moduleAt('backend/app/assets/v1-api.js');
+
+    // 1. F-P1-13: Child hero with missing telemetry shows "Chưa có dữ liệu" (never full budget) and neutral empty ring.
+    const hero = new Element('div');
+    renderHomeHero(hero, {
+        report: {
+            timezone: 'Asia/Ho_Chi_Minh', has_telemetry: false,
+            daily: [{day: '2026-12-24', overall_seconds: 0, has_telemetry: false}],
+            today_quota: {
+                effective_limit_seconds: 5400, base_limit_seconds: 5400, grant_seconds: 0,
+                used_seconds: 0, remaining_seconds: 5400, policy_version: 1,
+                weekly_schedule: '1'.repeat(336), has_telemetry: false,
+            },
+        },
+        devices: [{id: 'd1', last_seen: null}],
+        policy: {timezone: 'Asia/Ho_Chi_Minh', weekly_schedule: '1'.repeat(336)},
+    });
+    const walk = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walk(n) : [])];
+    const heroNodes = walk(hero);
+    const ringValue = heroNodes.find(n => n.attributes?.class === 'child-ring-value');
+    assert.equal(ringValue?.textContent, 'Chưa có dữ liệu');
+    const ringFill = heroNodes.find(n => n.attributes?.class === 'child-ring-fill');
+    assert.equal(ringFill?.attributes['stroke-dashoffset'], ringFill?.attributes['stroke-dasharray']);
+
+    // 2. F-P1-15(1): renderDevicesList preserves open <details> menus across re-renders.
+    const devBox = new Element('div');
+    const devs = [{
+        id: 'dev-1', last_seen: Date.now() / 1000, latest_policy_version: 1,
+        latest_policy_issued_at: new Date().toISOString(), pending_commands_count: 0,
+        manual_lock_state: 'normal', has_pin: true,
+    }];
+    const opts = {
+        devices: devs, selectedDeviceId: 'dev-1', childName: 'Bé Minh',
+        onSelectDevice: () => {}, onCopyChildLink: () => {},
+        onRepairDevice: () => {}, onRevokeDevice: () => {},
+    };
+    renderDevicesList(devBox, opts);
+    const firstMenu = walk(devBox).find(n => n.tag === 'details' && n.attributes?.class?.includes('device-action-menu'));
+    assert.ok(firstMenu);
+    firstMenu.setAttribute('open', '');
+    renderDevicesList(devBox, opts);
+    const reMenu = walk(devBox).find(n => n.tag === 'details' && n.attributes?.class?.includes('device-action-menu'));
+    assert.equal(reMenu.attributes.open, '', 'Open <details> action menu must survive device-list re-render');
+
+    // 3. F-P1-15(2): reportStartBounds clamps min/max properly for 1, 7, and 90-day windows.
+    assert.deepEqual(reportStartBounds(7, '2026-12-24'), {min: '2026-09-26', max: '2026-12-18'});
+    assert.deepEqual(reportStartBounds(90, '2026-12-24'), {min: '2026-09-26', max: '2026-09-26'});
+    assert.deepEqual(reportStartBounds(1, '2026-12-24'), {min: '2026-09-26', max: '2026-12-24'});
+
+    // 4. F-P1-15(3): PolicyEditor.validateBeforePublish catches missing .exe, duplicate domains, duplicate app groups, and bad school portals.
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const cats = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    const basePolicy = () => ({
+        published: true,
+        policy: {
+            policy_id: 'p1', parent_id: 'p', child_id: 'c', device_id: 'd1', policy_version: 1,
+            key_id: 'k1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+            weekly_schedule: '1'.repeat(336), app_rules: [], app_group_rules: [], domain_rules: [],
+            category_rules: cats.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['MOET.GOV.VN'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [],
+        },
+    });
+    // Missing .exe suffix
+    const badApp = basePolicy();
+    badApp.policy.app_rules = [{process_name: 'minecraft', sha256: 'a'.repeat(64), action: 'block', daily_limit_seconds: null, group: null}];
+    editor.load(badApp);
+    assert.equal(editor.validateBeforePublish().ok, false);
+
+    // Duplicate app groups
+    const dupGroup = basePolicy();
+    dupGroup.policy.app_group_rules = [
+        {group: 'games', daily_limit_seconds: 1800},
+        {group: 'games', daily_limit_seconds: 3600},
+    ];
+    editor.load(dupGroup);
+    assert.equal(editor.validateBeforePublish().ok, false);
+
+    // Duplicate domains
+    const dupDomain = basePolicy();
+    dupDomain.policy.domain_rules = [
+        {domain: 'game.example', category: 'games', action: 'block', include_subdomains: true, daily_limit_seconds: null},
+        {domain: 'GAME.EXAMPLE', category: 'games', action: 'allow', include_subdomains: true, daily_limit_seconds: null},
+    ];
+    editor.load(dupDomain);
+    assert.equal(editor.validateBeforePublish().ok, false);
+
+    // Valid uppercase school portal normalized to lowercase by value()
+    const okPol = basePolicy();
+    editor.load(okPol);
+    assert.equal(editor.validateBeforePublish().ok, true);
+    assert.deepEqual(editor.value().nt6_allowlist.school_portals, ['moet.gov.vn']);
+
+    // FastAPI 422 array detail formatted into actionable message
+    const formatted422 = formatAPIError(422, [
+        {loc: ['body', 'app_rules', 0, 'process_name'], msg: 'String should match pattern', type: 'string_pattern_mismatch'},
+    ]);
+    assert.match(formatted422.message, /app_rules/);
+    assert.match(formatted422.message, /String should match pattern/);
+
+    // 5. F-P1-15(4): API.logout() clears csrf and resolves cleanly on 401/expired session and when csrf is null.
+    const prevFetch = globalThis.fetch;
+    try {
+        globalThis.fetch = async () => ({
+            ok: false, status: 401, json: async () => ({detail: 'Session required'}),
+        });
+        const api = new API();
+        api.csrf = 'stale-csrf-token';
+        await api.logout();
+        assert.equal(api.csrf, null, 'Expired-session logout must clear csrf and not trap user');
+
+        let fetchCalled = false;
+        globalThis.fetch = async () => { fetchCalled = true; return {ok: false, status: 403, json: async () => ({detail: 'CSRF verification failed'})}; };
+        await api.logout();
+        assert.equal(fetchCalled, false, 'Logout with null csrf must not fire a guaranteed 403 request');
+    } finally {
+        globalThis.fetch = prevFetch;
+    }
+});
+

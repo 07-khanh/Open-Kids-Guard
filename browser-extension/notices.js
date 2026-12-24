@@ -56,17 +56,20 @@
         rows.slice(0, 8).forEach(item => {
             const card = document.createElement("div");
             card.className = "popup-notice-item";
+            const isBlockedApp = item.type === "blocked_app";
             const host = document.createElement("div");
             host.className = "popup-notice-host";
-            host.textContent = item.domain || item.subject || item.host || "Trang web đã chặn";
+            host.textContent = item.domain || item.subject || item.host || (isBlockedApp ? "Ứng dụng đã chặn" : "Trang web đã chặn");
             const metaParts = [];
+            if (isBlockedApp) metaParts.push("Ứng dụng bị chặn");
+            else if (item.type === "blocked_domain" && !item.category && !item.reason) metaParts.push("Trang web bị chặn");
             if (item.category && categories[item.category]) metaParts.push(categories[item.category]);
             if (item.reason) metaParts.push(item.reason);
-            const when = formatShortTime(item.occurred_at || item.created_at || item.timestamp);
+            const when = formatShortTime(item.ts || item.occurred_at || item.created_at || item.timestamp);
             if (when) metaParts.push(when);
             const meta = document.createElement("div");
             meta.className = "popup-notice-meta";
-            meta.textContent = metaParts.join(" · ") || "Bị chặn theo quy tắc hiện hành";
+            meta.textContent = metaParts.join(" · ") || (isBlockedApp ? "Ứng dụng bị chặn theo quy tắc hiện hành" : "Bị chặn theo quy tắc hiện hành");
             card.append(host, meta);
             noticesEl.append(card);
         });
@@ -78,7 +81,10 @@
     applyBadge(state);
 
     if (info?.last_origin && (state === "disconnected" || state === "expired")) {
-        reconnect.href = new URL("/child/", info.last_origin).href;
+        const reconnectUrl = new URL("/child/", info.last_origin);
+        const targetDeviceId = info.device_id || info.last_device_id || "";
+        if (targetDeviceId) reconnectUrl.searchParams.set("device_id", targetDeviceId);
+        reconnect.href = reconnectUrl.href;
         reconnect.textContent = `Mở ${childPortal} để kết nối lại`;
         reconnect.hidden = false;
     }

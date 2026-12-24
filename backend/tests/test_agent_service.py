@@ -1993,4 +1993,35 @@ def test_child_tray_queue_pressure_503_on_appeal_does_not_starve_heartbeats(monk
     assert not any(k == 'service_stopped' for k, _ in events)
 
 
+def test_companion_daily_limit_reflects_online_snapshot_limit_seconds_and_offline_grants(cache):
+    """F-P1-13 regression: AgentService._current_daily_limit_seconds() must read QuotaSnapshot's
+    limit_seconds (reflecting +15m grants) and include locally applied same-day grants offline."""
+    engine, _, _, key = setup_engine(cache)
+    cache.put('counter', engine.counter.state.dump())
+    svc = AgentService(
+        cache=cache, clock=engine.clock, transport=None,
+        identity=engine.identity, keys={'lab': key.public_key()}, bridge=engine.bridge,
+        processes=lambda: [], dns_upstream=None, dns_port=0,
+    )
+    period_id = str(engine.period_id())
+    # 1. Online cached QuotaSnapshot uses `limit_seconds` (base 5400 + 900 grant = 6300).
+    cache.put('quota', {
+        'period_id': period_id,
+        'day': engine.counter.state.period,
+        'limit_seconds': 6300,
+        'used_seconds': 600,
+        'remaining_seconds': 5700,
+    })
+    assert svc._current_daily_limit_seconds() == 6300
+
+    # 2. Offline fallback (no cached quota snapshot for today) adds locally applied grants.
+    cache.put('quota', None)
+    cache.put('command_state', {
+        'sequence': 1, 'manual_sequence': 0, 'manual_lock': False,
+        'grants': {str(uuid4()): {'period_id': period_id, 'seconds': 900}},
+    })
+    assert svc._current_daily_limit_seconds() == 6300
+
+
+
 

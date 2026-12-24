@@ -98,7 +98,7 @@ function captureLaunchParams() {
         const prefill = validHost ? `${prefix}: ${validHost} — ` : `${prefix}: `;
         try { sessionStorage.setItem('mmt_pending_appeal', prefill); } catch {}
     }
-    if (devId && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+    if ((devId || kind || host) && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
         try { history.replaceState(null, '', location.pathname); } catch {}
     }
 }
@@ -273,8 +273,15 @@ document.querySelector('#range').onchange = () => run(() => refresh({background:
 async function pollReports() {
     if (!child || !api.csrf || document.hidden || polling) return;
     polling = true;
-    try { await refresh({background: true}); }
-    finally { polling = false; }
+    try {
+        await refresh({background: true});
+    } catch (err) {
+        if (err?.status === 401 || err?.kind === 'session' || err?.kind === 'csrf') {
+            api.csrf = null;
+            if (reauthButton) reauthButton.hidden = false;
+            setStatus(err.message || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'error');
+        }
+    } finally { polling = false; }
 }
-setInterval(() => { run(pollReports); }, 15000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) run(pollReports); });
+setInterval(() => { pollReports(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollReports(); });

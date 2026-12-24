@@ -6,6 +6,8 @@ const status = document.querySelector('#status');
 const pinFeedback = document.querySelector('#pin-feedback');
 const loginForm = document.querySelector('#login');
 const pinForm = document.querySelector('#pin');
+const logoutBtn = document.querySelector('#logout');
+if (logoutBtn) logoutBtn.hidden = true;
 const authVerifiedBar = document.querySelector('#auth-verified-bar');
 const authStepBadge = document.querySelector('#auth-step-badge');
 const reauthToggle = document.querySelector('#reauth-toggle');
@@ -148,6 +150,7 @@ loginForm.onsubmit = event => {
         event.target.elements.password.value = '';
         loginForm.hidden = true;
         if (authVerifiedBar) authVerifiedBar.hidden = false;
+        if (logoutBtn) logoutBtn.hidden = false;
         if (authStepBadge) authStepBadge.textContent = '✓';
         await loadHouseholdDevices();
         setStatus('Đã xác thực phụ huynh. Bạn có thể nhập mã PIN mới ở bước 2.', 'success');
@@ -200,6 +203,7 @@ document.querySelector('#logout').onclick = () => run(async () => {
     await api.logout();
     loginForm.hidden = false;
     if (authVerifiedBar) authVerifiedBar.hidden = true;
+    if (logoutBtn) logoutBtn.hidden = true;
     if (authStepBadge) authStepBadge.textContent = '1';
     if (summaryBox) summaryBox.hidden = true;
     setPinFeedback('', 'info');

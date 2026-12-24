@@ -1,5 +1,5 @@
-import {API, node, pages} from '/assets/v1-api.js';
-import {transparencySignature} from '/assets/v1-reports.js';
+import {API, isStaleSessionError, node, pages} from '/assets/v1-api.js';
+import {reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {deviceConnectionState, formatDeviceLabel, formatDeviceName, refreshDeviceStatus} from './device-status.js';
@@ -94,6 +94,8 @@ const subtabs = {
 let lastTransparencySig = '';
 let lastPendingRequestKey = '';
 let lastHeartbeatKey = '';
+let lastDevicesRenderKey = '';
+let lastFilteredReportError = '';
 let lastTransparencyPollAt = 0;
 
 let statusTimer = null;
@@ -463,13 +465,18 @@ async function handleRevokeDevice(dev, devName) {
     await loadChild();
 }
 
-function updateDeviceButtons() {
+function updateDeviceButtons({force = false} = {}) {
     document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => {
         if (button.id === 'policy-discard') return;
         button.disabled = !device.value;
     });
     updateConnectionBadge();
     if (devicesListEl) {
+        const renderKey = `${device.value}|${selectedChildName()}|` + latestDevices.map(d =>
+            `${d.id}:${d.last_seen || 0}:${deviceConnectionState(d).state}:${d.latest_policy_version ?? ''}:${d.latest_policy_issued_at || ''}:${d.pending_commands_count || 0}:${d.manual_lock_state || ''}:${d.has_pin ? 1 : 0}`
+        ).join(',');
+        if (!force && renderKey === lastDevicesRenderKey) return;
+        lastDevicesRenderKey = renderKey;
         renderDevicesList(devicesListEl, {
             devices: latestDevices,
             selectedDeviceId: device.value,
@@ -569,7 +576,7 @@ function renderReportsView() {
         subtab: subtabs.reports,
         deviceLabel: devLabel,
         loading: isLoadingChild,
-        error: lastLoadError,
+        error: lastFilteredReportError || lastLoadError,
         onRetry: () => run(() => refresh()),
         onJumpRequests: () => activateTab('requests', 'pending'),
     });
@@ -681,38 +688,60 @@ function buildReportQuery(days, startVal, deviceFilterVal) {
     return params.toString();
 }
 
+function syncReportDateBounds({clearOutOfRange = false} = {}) {
+    if (!reportStartEl) return;
+    const days = Number(reportRangeEl?.value || 7);
+    const todayIso = latestReport?.today_quota?.day || latestReport?.daily?.at(-1)?.day || '';
+    const {min, max} = reportStartBounds(days, todayIso);
+    reportStartEl.min = min;
+    reportStartEl.max = max;
+    if (clearOutOfRange && reportStartEl.value && (reportStartEl.value < min || reportStartEl.value > max)) {
+        reportStartEl.value = '';
+    }
+}
+
 async function refreshTransparency({background = false} = {}) {
     if (!child.value) return;
     const selected = child.value, seq = ++generation;
     const childPath = `children/${encodeURIComponent(selected)}`;
+    syncReportDateBounds();
     const days = Number(reportRangeEl?.value || 7);
     const startVal = reportStartEl?.value || '';
     const devFilterVal = reportDeviceFilterEl?.value || '';
 
     const needsSeparateFiltered = Boolean(devFilterVal || startVal);
     try {
-        const [baseReport, filteredReport, audit, requests] = await Promise.all([
+        const [baseReport, filteredResult, audit, requests] = await Promise.all([
             api.call(`${childPath}/reports?days=${days}`),
-            needsSeparateFiltered ? api.call(`${childPath}/reports?${buildReportQuery(days, startVal, devFilterVal)}`) : Promise.resolve(null),
+            needsSeparateFiltered
+                ? api.call(`${childPath}/reports?${buildReportQuery(days, startVal, devFilterVal)}`)
+                    .then(data => ({data, error: ''}))
+                    .catch(err => ({data: null, error: err?.message || 'Khoảng ngày lọc không hợp lệ.'}))
+                : Promise.resolve({data: null, error: ''}),
             pages(api, `${childPath}/audit`),
             pages(api, `${childPath}/requests`),
         ]);
         if (seq !== generation || selected !== child.value) return;
         lastTransparencyPollAt = Date.now();
         lastLoadError = '';
+        lastFilteredReportError = filteredResult.error || '';
         isLoadingChild = false;
 
         latestReport = baseReport;
-        latestFilteredReport = filteredReport || baseReport;
+        latestFilteredReport = filteredResult.data || baseReport;
         latestAudit = audit;
         latestRequests = requests;
+        syncReportDateBounds();
 
         updateRequestCounts(requests);
 
-        const sig = `${transparencySignature({report: latestFilteredReport, audit, requests})}|${devFilterVal}|${startVal}|${days}`;
+        const sig = `${transparencySignature({report: latestFilteredReport, audit, requests})}|${devFilterVal}|${startVal}|${days}|${lastFilteredReportError}`;
         if (!background || sig !== lastTransparencySig) {
             lastTransparencySig = sig;
             renderAllOverviewAndReports();
+        }
+        if (lastFilteredReportError && !background) {
+            message(lastFilteredReportError, 'error');
         }
 
         const pendingKey = requests.map(row => `${row.request_id}:${row.status}`).join(',');
@@ -820,6 +849,7 @@ document.querySelector('#logout').onclick = () => run(async () => {
     closeBindingView({restoreWorkspace: false});
     await api.logout();
     generation++; deviceGeneration++;
+    lastDevicesRenderKey = ''; lastTransparencySig = ''; lastFilteredReportError = '';
     editor.current = null; editor.setDirty(false);
     latestChildren = []; latestDevices = []; latestSelectedDevice = null; latestPolicyEnvelope = null;
     workspace.hidden = true;
@@ -845,7 +875,10 @@ document.querySelector('#refresh').onclick = () => run(async () => {
     await refresh();
     message('Đã cập nhật trạng thái và báo cáo mới nhất.', 'success');
 });
-reportRangeEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
+reportRangeEl?.addEventListener('change', () => {
+    syncReportDateBounds({clearOutOfRange: true});
+    run(() => refreshTransparency({background: false}));
+});
 reportStartEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
 reportDeviceFilterEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
 
@@ -951,10 +984,15 @@ async function pollStatus() {
         if (child.value && (heartbeatChanged || Date.now() - lastTransparencyPollAt >= 15000)) {
             await refreshTransparency({background: true});
         }
+    } catch (err) {
+        if (err?.status === 401 || isStaleSessionError(err)) {
+            api.csrf = null;
+            message(err.message || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'error');
+        }
     } finally { polling = false; }
 }
-setInterval(() => { run(pollStatus); }, 3000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) run(pollStatus); });
+setInterval(() => { pollStatus(); }, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollStatus(); });
 
 document.querySelector('#delete-child').onclick = () => run(async () => {
     const selected = child.value;

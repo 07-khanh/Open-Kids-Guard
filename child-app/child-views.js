@@ -178,7 +178,7 @@ export function renderHomeHero(container, {report, devices, policy}) {
 
     const radius = 74;
     const circ = 2 * Math.PI * radius;
-    const offset = q && hasTodayData ? circ * (1 - remRatio) : circ * 0.15;
+    const offset = q && hasTodayData ? circ * (1 - remRatio) : circ;
 
     const ringWrap = node('div', undefined, {class: 'child-ring-wrap'});
     const svg = createSvg('svg', {viewBox: '0 0 176 176', class: 'child-ring-svg', 'aria-hidden': 'true'});
@@ -193,7 +193,7 @@ export function renderHomeHero(container, {report, devices, policy}) {
     const center = node('div', undefined, {class: 'child-ring-center'});
     center.append(
         node('span', 'Thời gian còn lại', {class: 'child-ring-label'}),
-        node('span', q ? (hasTodayData ? formatMinutesShort(remSec) : formatMinutesShort(effSec)) : 'Chưa đặt', {class: 'child-ring-value'}),
+        node('span', q ? (hasTodayData ? formatMinutesShort(remSec) : 'Chưa có dữ liệu') : 'Chưa đặt', {class: 'child-ring-value'}),
     );
     if (q && q.grant_seconds > 0) {
         center.append(node('span', `+${Math.round(q.grant_seconds / 60)}p tặng thêm`, {class: 'child-ring-sub'}));

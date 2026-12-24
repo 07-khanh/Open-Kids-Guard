@@ -228,53 +228,29 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
   2. `agent/local_cache.py` & `agent/sync_engine.py`: in `LocalCache.receipt()`, server-quarantined statuses (`conflict`, `deleted_profile`) are counted durably in `state['quarantined_events']`, logged via safe diagnostics (`outbox_events_quarantined`), and removed from the active `outbox` so one invalid row never head-of-line blocks subsequent activity batches or child appeals (without weakening `batch_id`/key mismatch checks or mutating `CollectionHealth`'s strict schema).
   3. Verified via `test_child_tray_queue_pressure_503_on_appeal_does_not_starve_heartbeats` and `test_single_conflict_event_quarantines_without_head_of_line_blocking_uploads_or_appeals`.
 
-#### `F-P1-13` — Companion Daily Limit Display Permanently Ignores `+15m` Grants & Child Web Hero Misrepresents Missing Telemetry as Full Daily Budget
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:**
-  - `agent/service_runtime.py:118-126`, `agent/sync_engine.py:443-444`, `shared/contracts/commands.py:16-22`
-  - `child-app/child-views.js:179-205` (compare `parent-app/parent-views.js:388-395`, `DESIGN.md:83`)
-- **Description:**
-  1. `AgentService._current_daily_limit_seconds()` reads `snapshot.get('effective_limit_seconds')` from cached `QuotaSnapshot`, which actually defines **`limit_seconds`**. It always returns `None` and falls back to the base weekday/weekend quota, so the Windows tray companion never reflects `+15m` grants in its daily total or progress bar.
-  2. In `child-app/child-views.js:181, 196`, when `todayHasTelemetry === false`, the child home hero draws an **85%-full progress ring** and displays the full daily quota (e.g., `1g 30p`) as the primary remaining-time number instead of `"Chưa có dữ liệu"` (violating `DESIGN.md:83` and contradicting `parent-views.js:392`).
-- **Impact:** Misleading screen-time feedback for children on both the desktop companion and child web portal.
-- **Recommended Remediation:** Read `snapshot.get('limit_seconds')` (and include locally applied grants when offline) in `service_runtime.py:123`; update `child-views.js:181-196` to render a neutral ring and `"Chưa có dữ liệu"` in the primary slot when `!hasTodayData`.
-- **Complexity:** Small (1–2 hours)
-- **Relevant Regression Tests:** Add `+15m` companion `daily_limit_seconds` test in `backend/tests/test_agent_service.py` and missing-telemetry child hero assertion in `frontend-tests/v1.test.cjs`.
+#### `F-P1-13` — **[RESOLVED in Wave 2]** Companion Daily Limit Display Permanently Ignores `+15m` Grants & Child Web Hero Misrepresents Missing Telemetry as Full Daily Budget
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `agent/service_runtime.py`: updated `_current_daily_limit_seconds()` to read `QuotaSnapshot['limit_seconds']` (with `effective_limit_seconds` fallback) and add locally applied same-day `add_15m` grants from `command_state['grants']` when offline.
+  2. `child-app/child-views.js`: updated `renderHomeHero()` so missing today telemetry (`!hasTodayData`) renders a neutral empty ring (`stroke-dashoffset == stroke-dasharray`) and displays `"Chưa có dữ liệu"` as the primary `.child-ring-value` instead of the full daily quota.
+  3. Verified via `test_companion_daily_limit_reflects_online_snapshot_limit_seconds_and_offline_grants` and `F-P1-13 & F-P1-15` in `frontend-tests/v1.test.cjs`.
 
-#### `F-P1-14` — Extension Popup Drops All Blocked Notice Timestamps / Mislabels Blocked Apps, Offline Outage Starves `work` Queue, and Appeal/Reconnect Links Drop `device_id`
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:**
-  - `browser-extension/notices.js:56-84`
-  - `browser-extension/worker.js:38-44, 224-256, 423-426, 758-788`
-  - `browser-extension/blocked.js:106-114`
-  - `child-app/v1.js:87-104`
-- **Description:**
-  1. `/api/v1/extension/notices` returns `ActivityEvent` (`ts`, `type`, `subject`), but `notices.js:65` reads `item.occurred_at || item.created_at || item.timestamp` (**never `item.ts`**) and ignores `item.type`, leaving all timestamps blank and mislabeling `blocked_app` entries as website blocks.
-  2. During a LAN outage, `startV1Keepalive()` + `pulse.js` enqueue `track()` ~0.5 times/sec while each failed call blocks for 10s (5s pulse timeout + 5s `syncV1Policy` timeout) on the single serialized `work` chain (`worker.js:424`), starving `get-status`, `blocked-page`, and navigation enforcement indefinitely.
-  3. `worker.js:781-788` omits `device_id` from `blocked-page` context, and `blocked.js:108` / `notices.js:81` build `/child/` links without `?device_id=`, forcing 6–11yo children to type a 36-char UUID manually (and `child-app/v1.js:101-103` leaves `?web_request=...&host=<domain>` in browser history when `device_id` is absent).
-- **Impact:** Broken blocked-page → appeal workflow, degraded extension popup, and frozen extension UI/navigation checks during server downtime.
-- **Recommended Remediation:** Read `item.ts` and distinguish `blocked_app` vs `blocked_domain` in `notices.js`; deduplicate/coalesce pending `track()` calls and add exponential backoff during offline outages in `worker.js` (keeping `get-status`/`blocked-page`/navigation reads decoupled from slow network timeouts); include `device_id` in `blocked-page` and reconnect URLs, and always scrub query params in `child-app/v1.js`.
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** Add unit tests in `browser-extension/tests/v1.test.cjs` for notice `ts`/`blocked_app` formatting, offline timeout non-starvation, and `device_id` propagation to `blocked.html`/`notices.html`.
+#### `F-P1-14` — **[RESOLVED in Wave 2]** Extension Popup Drops All Blocked Notice Timestamps / Mislabels Blocked Apps, Offline Outage Starves `work` Queue, and Appeal/Reconnect Links Drop `device_id`
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `browser-extension/notices.js`: updated notice rendering to read `item.ts` (before legacy fallbacks), distinguish `blocked_app` vs `blocked_domain` labels, and append `?device_id=` to `/child/` reconnect links using `device_id || last_device_id`.
+  2. `browser-extension/worker.js`: decoupled fast local operations (`get-status`, `blocked-page`, navigation enforcement, bridge reattach) onto a dedicated `localWork` lane independent of slow network `track()` fetches; added `scheduleTrack()` coalescing and bounded offline exponential backoff (`5s → 30s`) while avoiding redundant `syncV1Policy()` timeouts when already offline; added `device_id` to `blocked-page` responses and preserved `last_device_id` on disconnect (cleared on `resetTrustedOrigin`).
+  3. `browser-extension/blocked.js` & `child-app/v1.js`: propagated `?device_id=` into `/child/` dashboard & appeal links and scrubbed query parameters (`device_id`, `web_request`, `host`) via `history.replaceState` even when `device_id` is omitted.
+  4. Verified via `F-P1-14` test in `browser-extension/tests/v1.test.cjs` (`33/33` Node tests pass).
 
-#### `F-P1-15` — Parent Dashboard Integration Defects: 3s Poller Destroys Open Menus, Report Date Filter Breaks Multiple Tabs, Opaque Policy 422s, and Expired-Session Logout Trap
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:**
-  - `parent-app/script.js:466-488, 632-731, 817-836, 943-956`
-  - `parent-app/parent-views.js:998-1122`
-  - `parent-app/policy-editor.js:760-766, 822-871`
-  - `parent-app/v1-auth.js:158-217`
-  - `backend/app/assets/v1-api.js:16, 70, 77`
-  - `child-app/v1.js:237-253, 273-279`
-- **Description:** Four concrete UI integration defects:
-  1. `setInterval(() => run(pollStatus), 3000)` unconditionally calls `renderDevicesList()` → `replaceChildren()`, **forcibly closing open `"Tùy chọn khác"` / `"Thông tin kỹ thuật"` `<details>` menus and stealing focus every ≤3 seconds**; on 401/network failure, both parent (3s) and child (15s) pollers loop forever re-flashing error toasts.
-  2. `#report-start` has no `min`/`max` bounds and is not reset when `#range` changes; picking today with `7 days` or any other date with `90 days` returns HTTP `422` inside `Promise.all`, breaking **Overview, Reports, Audit, and Requests** until manually cleared.
-  3. `<form id="policy" novalidate>` relies solely on `validateBeforePublish()`, which misses duplicate app groups/domains, missing `.exe` suffix, un-lowercased/invalid `school_portals`, and out-of-range limits; FastAPI's array `detail` is discarded by `v1-api.js:16` (`typeof detail === 'string'`), showing only a generic 422 message.
-  4. `api.logout()` clears `this.csrf` only *after* `POST auth/logout` succeeds; on an expired 12h session (`401`), clicking **"Đăng xuất"** throws and traps the user inside the logged-in workspace. Similarly, `v1-auth.html` loads devices via cookie while `api.csrf` is `null`, so clicking `#logout` before re-authenticating fails with `403 CSRF verification failed`.
-- **Impact:** Frustrating broken core flows on Devices, Reports, Policy Editor, and Session Logout/Auth Settings.
-- **Recommended Remediation:** Diff/skip DOM replacement in `pollStatus()` when device/command/deletion snapshots haven't changed (or preserve open `<details>` state) and pause pollers on `401`; isolate `filteredReport` errors from `baseReport`/audit/requests and clamp `#report-start` `min`/`max`; align `validateBeforePublish()` with Pydantic constraints and format FastAPI 422 array errors cleanly in `v1-api.js`; always clear local session state and return to login in `finally` on logout (or 401), and add a session/CSRF bootstrap or hide logout until authenticated in `v1-auth.html`.
-- **Complexity:** Medium (0.5–1 day)
-- **Relevant Regression Tests:** Expand `frontend-tests/v1.test.cjs` and `browser_child_login.test.cjs` for open-`<details>` preservation during polling, report date clamping, 422 array formatting, policy validation, and 401 logout recovery.
+#### `F-P1-15` — **[RESOLVED in Wave 2]** Parent Dashboard Integration Defects: 3s Poller Destroys Open Menus, Report Date Filter Breaks Multiple Tabs, Opaque Policy 422s, and Expired-Session Logout Trap
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `parent-app/script.js`, `parent-app/parent-views.js`, `child-app/v1.js`: added device-list render-key skipping in `updateDeviceButtons()`, preserved open `<details>` state (`data-details-key`) across `renderDevicesList()` re-renders, and paused parent (3s) / child (15s) background pollers on `401`/stale-session errors instead of looping toasts.
+  2. `backend/app/assets/v1-reports.js` & `parent-app/script.js`: added `reportStartBounds(days, todayIso)` to clamp `#report-start` `min`/`max` and clear out-of-range values on `#range` changes; isolated filtered-report errors from `baseReport`, `audit`, and `requests` so invalid filters never blank Overview, Audit, or Requests.
+  3. `parent-app/policy-editor.js` & `backend/app/assets/v1-api.js`: aligned `validateBeforePublish()` with Pydantic constraints (valid/lowercased `school_portals` & `domain_rules`, no duplicate domains or app groups, `.exe` suffix on `process_name`, `0..1440` minute limits) and formatted FastAPI 422 array `detail` into actionable field+message text in `formatAPIError()`.
+  4. `backend/app/assets/v1-api.js` & `parent-app/v1-auth.js`: updated `API.logout()` to clear `this.csrf = null` in `finally`, ignore `401`/stale-CSRF errors on logout, and skip `POST auth/logout` when `this.csrf` is null; hid `#logout` in `v1-auth.js` until authenticated.
+  5. Verified via `F-P1-13 & F-P1-15` test in `frontend-tests/v1.test.cjs` (`33/33` Node tests pass).
 
 #### `F-P1-16` — **[RESOLVED in Wave 2]** User Logoff Permanently Stops Service & Offline Reboot Reconnect Verification
 - **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24); Native Windows Logoff/Reboot Execution Pending (`F-P0-05`)**

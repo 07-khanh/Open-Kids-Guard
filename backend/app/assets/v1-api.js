@@ -13,7 +13,21 @@ export function isStaleSessionError(error) {
     return error?.kind === 'session' || error?.kind === 'csrf';
 }
 export function formatAPIError(status, detail) {
-    const raw = typeof detail === 'string' && detail.trim() ? detail.trim() : null;
+    let raw = null;
+    if (typeof detail === 'string' && detail.trim()) {
+        raw = detail.trim();
+    } else if (Array.isArray(detail) && detail.length) {
+        const parts = detail.slice(0, 3).map(entry => {
+            if (typeof entry === 'string') return entry;
+            if (!entry || typeof entry !== 'object') return '';
+            const loc = Array.isArray(entry.loc)
+                ? entry.loc.filter(p => p !== 'body').join('.')
+                : '';
+            const msg = typeof entry.msg === 'string' ? entry.msg.trim() : '';
+            return loc && msg ? `${loc}: ${msg}` : (msg || loc);
+        }).filter(Boolean);
+        if (parts.length) raw = parts.join('; ');
+    }
     if (status === 401) {
         return {
             kind: 'session',
@@ -74,7 +88,15 @@ export class API {
         return response.status === 204 ? null : response.json();
     }
     async login(path, values) { const result = await this.call(path, values); this.csrf = result.csrf_token; }
-    async logout() { await this.call('auth/logout', {}); this.csrf = null; }
+    async logout() {
+        try {
+            if (this.csrf) await this.call('auth/logout', {});
+        } catch (err) {
+            if (!isStaleSessionError(err)) throw err;
+        } finally {
+            this.csrf = null;
+        }
+    }
 }
 export const node = (tag, text, attributes = {}) => {
     const value = document.createElement(tag);

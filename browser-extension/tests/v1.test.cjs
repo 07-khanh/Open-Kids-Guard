@@ -182,6 +182,7 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
         setNetworkError: flag => {networkError = flag;},
         status: value => {status = value;},
         settle: () => vm.runInContext('work', context),
+        context,
         getStatus: () => new Promise(resolve => handlers.message({type: 'get-status'}, {}, resolve)),
         blockedPage: (kind, host) => new Promise(resolve => handlers.message(
             {type: 'blocked-page', kind, host},
@@ -577,4 +578,99 @@ test('F-P0-04: extension rejects untrusted public/HTTP origins and blocks cross-
     assert.equal(managedReset?.reset, false);
     assert.equal(managedReset?.reason, 'managed_origin');
 });
+
+test('F-P1-14: notices render item.ts & blocked_app, offline fetch never starves get-status/blocked-page, and device_id propagates', async () => {
+    // 1. blocked-page returns device_id and get-status/blocked-page do not block behind a hung network track().
+    let releaseHungFetch;
+    const app = browser('Chrome/100', samplePolicy({server_host: '192.168.1.10'}));
+    assert.equal((await app.connect('https://192.168.1.10:8008', '/child/')).connected, true);
+
+    // Trigger a hung network pulse fetch, then immediately issue get-status and blocked-page.
+    const origFetch = app.context.fetch;
+    let hungStarted = false;
+    app.context.fetch = (url, opts) => {
+        if (String(url).includes('/api/v1/extension/pulse')) {
+            hungStarted = true;
+            return new Promise(resolve => { releaseHungFetch = () => resolve({ok: false, status: 503, headers: new Map()}); });
+        }
+        return origFetch(url, opts);
+    };
+    app.handlers.message({type: 'pulse'}, {tab: {active: true}}, () => {});
+    await new Promise(r => setImmediate(r));
+    assert.equal(hungStarted, true);
+
+    // Both get-status and blocked-page MUST resolve immediately while pulse fetch is still pending!
+    const statusPromise = new Promise(resolve => app.handlers.message({type: 'get-status'}, {}, resolve));
+    const blockedPromise = new Promise(resolve => app.handlers.message(
+        {type: 'blocked-page', kind: 'blocked', host: 'example.com'},
+        {url: 'chrome-extension://fixture/blocked.html?kind=blocked&host=example.com'},
+        resolve,
+    ));
+    const raced = await Promise.race([
+        Promise.all([statusPromise, blockedPromise]),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('get-status / blocked-page starved by hung track()')), 200)),
+    ]);
+    const [statusRes, blockedRes] = raced;
+    assert.equal(statusRes.device_id, 'fixture');
+    assert.equal(blockedRes.device_id, 'fixture');
+    assert.equal(blockedRes.origin, 'https://192.168.1.10:8008');
+    releaseHungFetch?.();
+
+    // 2. notices.js renders item.ts timestamps, distinguishes blocked_app, and adds ?device_id= to reconnect URL.
+    const noticesSource = readFileSync(path.join(extDir, 'notices.js'), 'utf8');
+    const makeEl = (tag = 'div') => {
+        const el = {
+            tag, className: '', textContent: '', hidden: false, href: '', children: [],
+            append(...items) { this.children.push(...items); },
+            replaceChildren(...items) { this.children = [...items]; },
+        };
+        return el;
+    };
+    const byId = {
+        '#badge': makeEl('span'), '#status': makeEl('p'), '#detail': makeEl('p'),
+        '#reconnect': makeEl('a'), '#notices-section': makeEl('section'), '#notices': makeEl('div'),
+    };
+    const runNotices = async ({statusResp, trackingObj, noticeRows}) => {
+        for (const el of Object.values(byId)) { el.children = []; el.textContent = ''; el.hidden = false; el.href = ''; }
+        const ctx = vm.createContext({
+            URL, Date, Promise, Array, String, Number,
+            document: {
+                querySelector: sel => byId[sel] || makeEl(),
+                createElement: tag => makeEl(tag),
+            },
+            chrome: {
+                runtime: {sendMessage: async () => statusResp},
+                storage: {session: {get: async () => ({tracking: trackingObj})}},
+            },
+            fetch: async () => ({ok: true, json: async () => noticeRows}),
+            OGKDesign: {extensionBadges: {}, terminology: {categories: {}, brand: {childPortal: 'Góc của con'}}},
+        });
+        vm.runInContext(noticesSource, ctx);
+        for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+    };
+
+    // Disconnected reconnect link includes ?device_id=
+    await runNotices({
+        statusResp: {state: 'disconnected', reason: 'browser_restarted', last_origin: 'https://192.168.1.10:8008', last_device_id: '11111111-1111-1111-1111-111111111111'},
+        trackingObj: null, noticeRows: [],
+    });
+    assert.match(byId['#reconnect'].href, /device_id=11111111-1111-1111-1111-111111111111/);
+
+    // Connected notices render item.ts timestamp AND distinguish blocked_app vs blocked_domain
+    await runNotices({
+        statusResp: {state: 'connected', device_id: '11111111-1111-1111-1111-111111111111', expires_at: '2026-12-31T10:00:00Z'},
+        trackingObj: {protocol: 'v1', origin: 'https://192.168.1.10:8008', token: 'a'.repeat(43)},
+        noticeRows: [
+            {ts: '2026-12-24T09:15:00Z', type: 'blocked_app', subject: 'game.exe'},
+            {ts: '2026-12-24T09:20:00Z', type: 'blocked_domain', subject: 'game.example'},
+        ],
+    });
+    assert.equal(byId['#notices'].children.length, 2);
+    const appMeta = byId['#notices'].children[0].children[1].textContent;
+    const domMeta = byId['#notices'].children[1].children[1].textContent;
+    assert.match(appMeta, /\d{2}\/\d{2}, \d{2}:\d{2}/, 'notices.js must render item.ts timestamp');
+    assert.match(appMeta, /Ứng dụng/, 'notices.js must label blocked_app distinctly from blocked websites');
+    assert.match(domMeta, /\d{2}\/\d{2}, \d{2}:\d{2}/);
+});
+
 

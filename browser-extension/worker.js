@@ -11,9 +11,14 @@ const MAX_SAMPLE_MS = 35_000;
 const V1_KEEPALIVE_MS = 4_000;
 const V1_KEEPALIVE_MIN_GAP_MS = 2_000;
 let work = Promise.resolve();
+let localWork = Promise.resolve();
 let adultRules;
 let v1KeepaliveTimer = null;
 let lastV1PulseAt = 0;
+let trackInFlight = false;
+let trackPendingOpts = null;
+let offlineFailures = 0;
+let offlineRetryAfter = 0;
 
 function detectedBrowser() {
     if (typeof navigator !== "undefined") {
@@ -39,8 +44,33 @@ function startV1Keepalive() {
     if (v1KeepaliveTimer != null || typeof setInterval !== "function") return;
     v1KeepaliveTimer = setInterval(() => {
         if (Date.now() - lastV1PulseAt < V1_KEEPALIVE_MIN_GAP_MS) return;
-        enqueue(() => track());
+        scheduleTrack();
     }, V1_KEEPALIVE_MS);
+}
+
+function scheduleTrack(options = {}) {
+    if (trackInFlight) {
+        trackPendingOpts = {
+            flush: Boolean(trackPendingOpts?.flush || options.flush),
+            refresh: Boolean(trackPendingOpts?.refresh || options.refresh),
+        };
+        return work;
+    }
+    return enqueue(async () => {
+        trackInFlight = true;
+        let currentOpts = options;
+        try {
+            while (true) {
+                await localWork;
+                await track(currentOpts);
+                if (!trackPendingOpts) break;
+                currentOpts = trackPendingOpts;
+                trackPendingOpts = null;
+            }
+        } finally {
+            trackInFlight = false;
+        }
+    });
 }
 
 async function protectedWindowFocused() {
@@ -221,6 +251,9 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
     if (enforcing) {
         pulseBody.policy_version = tracking.policy.policy_version;
     }
+    if (!refresh && offlineRetryAfter > Date.now()) {
+        return false;
+    }
     try {
         let response = await backendRequest(tracking, "/api/v1/extension/pulse", {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -235,6 +268,8 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
         }
         if (response.ok) {
             lastV1PulseAt = Date.now();
+            offlineFailures = 0;
+            offlineRetryAfter = 0;
         }
         if (response.status === 401) {
             await disconnectV1("revoked_or_expired_token", tracking.origin);
@@ -251,7 +286,12 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
         }
         return response.ok;
     } catch {
-        if (checkSync) await syncV1Policy(tracking, { sweepTabs: false, emitPulse: false });
+        offlineFailures = Math.min(offlineFailures + 1, 4);
+        const backoffMs = Math.min(30_000, 5_000 * Math.pow(2, offlineFailures - 1));
+        offlineRetryAfter = Date.now() + backoffMs;
+        if (checkSync && !tracking.offline) {
+            await syncV1Policy(tracking, { sweepTabs: false, emitPulse: false });
+        }
         return false;
     }
 }
@@ -341,11 +381,13 @@ async function useAgentEnforcement(reason = "not_connected") {
     // The visible SYSTEM agent continues independent DNS enforcement.
     const stored = await chrome.storage.local.get("v1Status");
     const lastOrigin = stored?.v1Status?.last_origin || null;
+    const lastDeviceId = stored?.v1Status?.device_id || stored?.v1Status?.last_device_id || null;
     await clearOwnedRulesAndLegacyRuleset();
     await persistV1Status({
         state: "disconnected",
         reason,
         device_id: null,
+        last_device_id: lastDeviceId,
         policy_version: null,
         expires_at: null,
         last_sync_at: null,
@@ -495,6 +537,11 @@ async function startup(source = "startup") {
 function enqueue(task) {
     work = work.then(task).catch(error => console.warn("MMT web policy", error));
     return work;
+}
+
+function enqueueLocal(task) {
+    localWork = localWork.then(task).catch(error => console.warn("MMT web local", error));
+    return localWork;
 }
 
 function hostname(value) {
@@ -767,6 +814,8 @@ async function connect(message, sender) {
         const statusData = await response.json().catch(() => null);
         if (!statusData || typeof statusData.device_id !== "string" || !statusData.device_id) return false;
         tracking.device_id = statusData.device_id;
+        offlineFailures = 0;
+        offlineRetryAfter = 0;
         await clearOwnedRulesAndLegacyRuleset();
         await chrome.storage.local.set({ protocol: "v1", trustedOrigin: message.origin });
         await chrome.storage.session.set({ tracking });
@@ -812,6 +861,7 @@ async function resetTrustedOrigin(sender) {
         state: "disconnected",
         reason: "not_connected",
         device_id: null,
+        last_device_id: null,
         policy_version: null,
         expires_at: null,
         last_sync_at: null,
@@ -862,7 +912,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return;
     }
     if (message.type === "pulse" && sender.tab?.active) {
-        enqueue(() => track());
+        scheduleTrack();
         return;
     }
     if (message.type === "connect" && sender.url) {
@@ -874,11 +924,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return true;
     }
     if (message.type === "get-status") {
-        enqueue(() => getExtensionStatus()).then(respond);
+        // Decoupled from network track() queue so offline timeouts never freeze popup status.
+        enqueueLocal(() => getExtensionStatus()).then(respond);
         return true;
     }
     if (message.type === "blocked-page" && sender.url?.startsWith(chrome.runtime.getURL("blocked.html") + "?")) {
-        enqueue(async () => {
+        // Decoupled from network track() queue so blocked-page context resolves immediately offline.
+        enqueueLocal(async () => {
             const { tracking } = await chrome.storage.session.get("tracking");
             const evaluator = policyEval();
             if (tracking?.protocol === "v1") {
@@ -891,6 +943,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
                 return {
                     protocol: "v1",
                     origin: tracking.origin,
+                    device_id: tracking.device_id || tracking.policy?.device_id || null,
                     policy_version: tracking.policy?.policy_version ?? null,
                     reason: decision?.reason || null,
                     author: decision?.author || "Phụ huynh",
@@ -912,51 +965,51 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 chrome.runtime.onInstalled.addListener(() => enqueue(() => startup("installed")));
 chrome.runtime.onStartup.addListener(() => enqueue(() => startup("startup")));
-chrome.tabs.onActivated.addListener(activeInfo => enqueue(async () => {
-    const tab = activeInfo?.tabId != null && chrome.tabs.get
-        ? await chrome.tabs.get(activeInfo.tabId).catch(() => null)
-        : null;
-    if (tab?.url && isChildDashboardUrl(tab.url)) {
-        await reattachChildBridgeTab(tab);
-    }
-    const { tracking } = await chrome.storage.session.get("tracking");
-    if (tracking?.protocol === "v1" && tab?.url) {
-        await enforceV1UrlOnTab(tab.id, tab.url, tracking);
-    }
-    await track({ flush: true });
-}));
+chrome.tabs.onActivated.addListener(activeInfo => {
+    enqueueLocal(async () => {
+        const tab = activeInfo?.tabId != null && chrome.tabs.get
+            ? await chrome.tabs.get(activeInfo.tabId).catch(() => null)
+            : null;
+        if (tab?.url && isChildDashboardUrl(tab.url)) {
+            await reattachChildBridgeTab(tab);
+        }
+        const { tracking } = await chrome.storage.session.get("tracking");
+        if (tracking?.protocol === "v1" && tab?.url) {
+            await enforceV1UrlOnTab(tab.id, tab.url, tracking);
+        }
+    });
+    scheduleTrack({ flush: true });
+});
 chrome.tabs.onUpdated.addListener((tabId, changes, tab) => {
     const candidateUrl = changes.url || (changes.status === "loading" || changes.status === "complete" ? tab?.url : null);
     if (candidateUrl) {
-        enqueue(() => enforceV1NavigationEvent(tabId, candidateUrl));
+        enqueueLocal(() => enforceV1NavigationEvent(tabId, candidateUrl));
     }
-    if (changes.url || changes.audible !== undefined) enqueue(() => track({ flush: true }));
+    if (changes.url || changes.audible !== undefined) scheduleTrack({ flush: true });
 });
 if (chrome.tabs.onCreated) {
-    chrome.tabs.onCreated.addListener(() => enqueue(() => track({ flush: true })));
+    chrome.tabs.onCreated.addListener(() => scheduleTrack({ flush: true }));
 }
-chrome.tabs.onRemoved.addListener(() => enqueue(() => track({ flush: true })));
-chrome.windows.onFocusChanged.addListener(() => enqueue(() => track({ flush: true })));
-chrome.idle.onStateChanged.addListener(() => enqueue(() => track({ flush: true })));
+chrome.tabs.onRemoved.addListener(() => scheduleTrack({ flush: true }));
+chrome.windows.onFocusChanged.addListener(() => scheduleTrack({ flush: true }));
+chrome.idle.onStateChanged.addListener(() => scheduleTrack({ flush: true }));
 chrome.idle.setDetectionInterval(60);
 chrome.alarms.onAlarm.addListener(alarm => {
-    if (alarm.name === ALARM) enqueue(() => track({ flush: true, refresh: true }));
+    if (alarm.name === ALARM) scheduleTrack({ flush: true, refresh: true });
 });
 
 if (chrome.webNavigation?.onCommitted) {
     chrome.webNavigation.onCommitted.addListener(details => {
         if (details && details.frameId === 0 && details.tabId != null && details.url) {
-            enqueue(async () => {
-                await enforceV1NavigationEvent(details.tabId, details.url);
-                await track();
-            });
+            enqueueLocal(() => enforceV1NavigationEvent(details.tabId, details.url));
+            scheduleTrack();
         }
     });
 }
 if (chrome.webNavigation?.onHistoryStateUpdated) {
     chrome.webNavigation.onHistoryStateUpdated.addListener(details => {
         if (details && details.frameId === 0 && details.tabId != null && details.url) {
-            enqueue(() => enforceV1NavigationEvent(details.tabId, details.url));
+            enqueueLocal(() => enforceV1NavigationEvent(details.tabId, details.url));
         }
     });
 }

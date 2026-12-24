@@ -27,6 +27,22 @@ export function formatViDate(isoDay) {
     return String(isoDay);
 }
 
+export function reportStartBounds(days, todayIso) {
+    const rangeDays = Math.max(1, Math.min(90, Math.round(Number(days) || 7)));
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(todayIso || ''));
+    const baseUtc = m
+        ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+        : new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
+    const shift = deltaDays => {
+        const d = new Date(baseUtc.getTime() + deltaDays * 86400000);
+        return d.toISOString().slice(0, 10);
+    };
+    return {
+        min: shift(-89),
+        max: shift(-(rangeDays - 1)),
+    };
+}
+
 export function formatViShortDate(isoDay) {
     if (!isoDay) return '—';
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoDay));

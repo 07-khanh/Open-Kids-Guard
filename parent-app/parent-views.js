@@ -1004,6 +1004,22 @@ export function renderDevicesList(container, {
     onRepairDevice,
     onRevokeDevice,
 }) {
+    // Preserve open <details> menus across background status updates so polling never closes active menus.
+    const openKeys = new Set();
+    const collectOpenDetails = el => {
+        if (!el) return;
+        const tag = (el.tagName || el.tag || '').toLowerCase();
+        const key = el.getAttribute?.('data-details-key') || el.attributes?.['data-details-key'];
+        const isOpen = tag === 'details' && (
+            Boolean(el.open)
+            || el.hasAttribute?.('open')
+            || (el.attributes && Object.prototype.hasOwnProperty.call(el.attributes, 'open'))
+        );
+        if (isOpen && key) openKeys.add(key);
+        for (const child of el.children || el.childNodes || []) collectOpenDetails(child);
+    };
+    collectOpenDetails(container);
+
     container.replaceChildren();
     if (!devices || !devices.length) {
         container.append(node('p', `Chưa có thiết bị nào kết nối cho ${childName || 'hồ sơ này'}. Nhấn "Kết nối thiết bị mới" để bắt đầu.`, {class: 'empty-state'}));
@@ -1077,7 +1093,10 @@ export function renderDevicesList(container, {
 
         // Focused per-device menu for infrequent / disruptive actions
         if (typeof onRepairDevice === 'function' || typeof onRevokeDevice === 'function') {
-            const menu = node('details', undefined, {class: 'device-action-menu'});
+            const menuKey = `${dev.id}:menu`;
+            const menuAttrs = {class: 'device-action-menu', 'data-details-key': menuKey};
+            if (openKeys.has(menuKey)) menuAttrs.open = '';
+            const menu = node('details', undefined, menuAttrs);
             menu.append(node('summary', 'Tùy chọn khác', {class: 'device-menu-trigger'}));
             const panel = node('div', undefined, {class: 'device-menu-panel'});
             if (typeof onRepairDevice === 'function') {
@@ -1102,7 +1121,10 @@ export function renderDevicesList(container, {
         card.append(actions);
 
         // Expandable technical details (internal ID, policy version, timestamps)
-        const tech = node('details', undefined, {class: 'rule-details device-tech-details'});
+        const techKey = `${dev.id}:tech`;
+        const techAttrs = {class: 'rule-details device-tech-details', 'data-details-key': techKey};
+        if (openKeys.has(techKey)) techAttrs.open = '';
+        const tech = node('details', undefined, techAttrs);
         tech.append(node('summary', 'Thông tin kỹ thuật'));
         const techBody = node('div', undefined, {class: 'device-tech-rows'});
         const addTech = (k, v) => {

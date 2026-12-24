@@ -78,7 +78,11 @@ document.getElementById("back").addEventListener("click", () => {
 chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context => {
     if (!context?.origin) return;
     isV1 = context.protocol === "v1";
-    dashboard = new URL("/child/", context.origin).href;
+    const dashboardUrl = new URL("/child/", context.origin);
+    if (isV1 && context.device_id) {
+        dashboardUrl.searchParams.set("device_id", context.device_id);
+    }
+    dashboard = dashboardUrl.href;
     if (context.reason) {
         document.getElementById("explanation").textContent = context.reason;
     }
