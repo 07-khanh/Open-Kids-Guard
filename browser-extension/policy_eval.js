@@ -102,7 +102,7 @@
         const serverOrigin = options.serverOrigin || null;
 
         if (!snapshot || snapshot.policy_version == null) {
-            return { blocked: false, exempt: false, expired: false, kind: "", reason: "Chưa có chính sách", author: "Phụ huynh" };
+            return { blocked: false, exempt: false, expired: false, kind: "", reason: "Chưa có quy tắc", author: "Phụ huynh" };
         }
         if (isPolicyExpired(snapshot, nowMs)) {
             return {
@@ -110,8 +110,8 @@
                 exempt: false,
                 expired: true,
                 kind: "",
-                reason: "Chính sách đã hết hạn — tạm ngưng chặn trang đã lưu đệm",
-                author: "OGK-Agent",
+                reason: "Quy tắc đã hết hạn — tạm ngưng chặn trang đã lưu đệm",
+                author: "OpenGuard Kids",
             };
         }
 
@@ -119,7 +119,7 @@
         if (parsed && serverOrigin) {
             try {
                 if (parsed.origin === new URL(serverOrigin).origin) {
-                    return { blocked: false, exempt: true, expired: false, kind: "", reason: "Trang quản lý cục bộ", author: "OGK-Agent" };
+                    return { blocked: false, exempt: true, expired: false, kind: "", reason: "Trang quản lý cục bộ", author: "OpenGuard Kids" };
                 }
             } catch {
                 // Ignore malformed serverOrigin.
@@ -129,7 +129,7 @@
         const rawHost = parsed ? parsed.hostname.replace(/\.$/, "").toLowerCase() : String(hostOrUrl || "").trim().replace(/\.$/, "").toLowerCase();
         const serverHost = typeof snapshot.server_host === "string" ? snapshot.server_host.trim().replace(/\.$/, "").toLowerCase() : "";
         if (serverHost && rawHost === serverHost) {
-            return { blocked: false, exempt: true, expired: false, kind: "", reason: "Trang quản lý cục bộ", author: "OGK-Agent" };
+            return { blocked: false, exempt: true, expired: false, kind: "", reason: "Trang quản lý cục bộ", author: "OpenGuard Kids" };
         }
 
         const host = parsed ? normalizeHostname(parsed.hostname) : normalizeHostname(hostOrUrl);
@@ -141,7 +141,7 @@
             .map(normalizeHostname)
             .filter(Boolean);
         if (exemptDomains.some(safe => matchesDomain(host, safe))) {
-            return { blocked: false, exempt: true, expired: false, kind: "", reason: "Điểm đến an toàn NT6", author: "Phụ huynh" };
+            return { blocked: false, exempt: true, expired: false, kind: "", reason: "Trang an toàn được ưu tiên", author: "Phụ huynh" };
         }
 
         const dohDomains = (Array.isArray(snapshot.doh_domains) ? snapshot.doh_domains : [])
@@ -153,7 +153,7 @@
                 exempt: false,
                 expired: false,
                 kind: "blocked",
-                reason: "DNS-over-HTTPS không được hỗ trợ khi lọc DNS đang bật",
+                reason: "Chế độ vượt bộ lọc tên miền không được hỗ trợ khi bảo vệ mạng đang bật",
                 author: "Cài đặt an toàn",
             };
         }

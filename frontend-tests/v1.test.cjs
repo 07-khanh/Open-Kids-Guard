@@ -1059,3 +1059,40 @@ test('F-P1-13 & F-P1-15: child missing-telemetry hero, preserved details menus, 
     }
 });
 
+test('F-P2-10: request review targets request.device_id, loadWipes uses collapsible technical IDs, and tablist groups have role=presentation', async () => {
+    dom();
+    const {loadWipes} = await moduleAt('parent-app/lifecycle.js');
+
+    // 1. script.js must prefer request.device_id over selectedDeviceId for allow_domain/allow_app
+    const scriptSource = await fs.readFile(path.join(root, 'parent-app/script.js'), 'utf8');
+    assert.equal(
+        scriptSource.includes('selectedDeviceId || request.device_id'),
+        false,
+        'allow_domain/allow_app review must prefer request.device_id over selectedDeviceId',
+    );
+    assert.match(scriptSource, /payload\.device_id\s*=\s*request\.device_id\s*\|\|\s*selectedDeviceId/);
+
+    // 2. loadWipes formats friendly short device label and places full UUIDs in collapsible <details>
+    const holder = new Element('div');
+    await loadWipes({
+        call: async () => [{
+            deletion_id: '11111111-2222-4333-8444-555555555555',
+            device_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+            status: 'pending wipe',
+        }],
+    }, holder);
+    const walk = el => [el, ...(el.childNodes || []).flatMap(walk)];
+    const allNodes = walk(holder);
+    assert.ok(allNodes.some(n => n.tag === 'details'), 'loadWipes should tuck raw UUIDs inside collapsible <details>');
+    assert.match(holder.textContent, /11111111-2222-4333-8444-555555555555/);
+    assert.match(holder.textContent, /aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/);
+
+    // 3. parent-app/index.html tablist group wrappers carry role="presentation"
+    const parentHtml = await fs.readFile(path.join(root, 'parent-app/index.html'), 'utf8');
+    const groups = parentHtml.match(/<div class="sidebar-group"[^>]*>/g) || [];
+    assert.ok(groups.length >= 3);
+    for (const tag of groups) {
+        assert.match(tag, /role="presentation"/, `Expected role="presentation" on ${tag}`);
+    }
+});
+

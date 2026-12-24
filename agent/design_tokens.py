@@ -15,22 +15,22 @@ COLORS: dict[str, str] = {
     "border_subtle": "#EDF0F5",
     "border_strong": "#CBD5E1",
     "text_primary": "#1E2433",
-    "text_secondary": "#64748B",
-    "text_muted": "#94A3B8",
+    "text_secondary": "#475569",
+    "text_muted": "#5A6577",
     "on_primary": "#FFFFFF",
-    "primary": "#3B66F5",
-    "primary_hover": "#2B54E0",
+    "primary": "#2E54DB",
+    "primary_hover": "#2344BC",
     "primary_soft": "#EEF2FF",
     "primary_tint": "#F0F4FF",
     "primary_outline": "#C7D2FE",
     "amber": "#F6B91E",
     "amber_soft": "#FEF6E0",
-    "amber_hover": "#D97706",
+    "amber_hover": "#B45309",
     "amber_ink": "#92400E",
     "amber_border": "#FDE68A",
     "success": "#2EC46C",
     "success_soft": "#E9F9F0",
-    "success_hover": "#16A34A",
+    "success_hover": "#15803D",
     "success_ink": "#166534",
     "success_border": "#A7F3D0",
     "danger": "#EF4444",
@@ -43,7 +43,7 @@ COLORS: dict[str, str] = {
     "neutral_border": "#CBD5E1",
     "track": "#EEF1F6",
     "disabled_bg": "#EEF1F6",
-    "disabled_fg": "#94A3B8"
+    "disabled_fg": "#64748B"
 }
 
 SPACING: dict[str, int] = {

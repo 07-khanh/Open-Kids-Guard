@@ -10,7 +10,7 @@
     "description": "Single source of truth for visual design tokens across Parent Web, Child Web, Browser Extension, and Windows Tkinter Companion."
   },
   "colors": {
-    "primary": "#3B66F5",
+    "primary": "#2E54DB",
     "accent": "#F6B91E",
     "success": "#15803D",
     "warning": "#B45309",
@@ -235,7 +235,7 @@
     "awaiting_policy": {
       "text": "WAIT",
       "tone": "primary",
-      "color": "#3B66F5",
+      "color": "#2E54DB",
       "title": "OpenGuard Kids: Đã kết nối — đang chờ phụ huynh áp dụng quy tắc",
       "label": "Đã kết nối · Chờ áp dụng quy tắc"
     },

@@ -748,8 +748,10 @@ export class PolicyEditor {
             });
             if (row.action && typeof row.action.addEventListener === 'function') {
                 row.action.addEventListener('change', () => {
+                    const wasFocused = typeof document !== 'undefined' && document.activeElement === row.action;
                     syncLimitAvailability(row);
                     redraw();
+                    if (wasFocused && typeof row.action.focus === 'function') row.action.focus();
                 });
             }
             row.remove = kind === 'category' ? node('span', '') : node('button', 'Xóa', {type: 'button', class: 'btn-secondary'});

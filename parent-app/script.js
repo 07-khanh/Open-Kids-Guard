@@ -539,9 +539,7 @@ function renderRequestsInboxView() {
             try {
                 const payload = {action, feedback};
                 if (['unlock', 'add_15m', 'allow_domain', 'allow_app'].includes(action)) {
-                    payload.device_id = ['allow_domain', 'allow_app'].includes(action)
-                        ? (selectedDeviceId || request.device_id)
-                        : (request.device_id || selectedDeviceId);
+                    payload.device_id = request.device_id || selectedDeviceId;
                 }
                 if (action === 'allow_domain') {
                     if (!domain) throw Error('Hãy nhập tên miền cần cho phép.');

@@ -62,7 +62,7 @@ export async function submitChildRequest({
         const stale = isStaleSession(error);
         const detail = error?.message || 'Không thể gửi yêu cầu.';
         const guidance = stale
-            ? `${detail} Nội dung bạn viết vẫn được giữ bên dưới — hãy bấm "Đăng nhập lại" rồi gửi lại một lần.`
+            ? `${detail} Nội dung con viết vẫn được giữ bên dưới — hãy bấm "Đăng nhập lại" rồi gửi lại một lần.`
             : detail;
         setFeedback(guidance, 'error', {showReauth: stale});
         if (submitButton) submitButton.disabled = false;

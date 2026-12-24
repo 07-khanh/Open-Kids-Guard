@@ -2,6 +2,7 @@
  * Design tokens are generated from design-system/tokens.json into ./tokens.css.
  */
 @import url('./tokens.css');
+@import url('./fonts.css');
 
 :root {
   font: var(--text-base-size)/var(--text-base-leading) var(--font-sans);

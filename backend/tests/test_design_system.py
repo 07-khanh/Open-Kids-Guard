@@ -156,9 +156,11 @@ def test_windows_packaging_and_web_assets_include_design_system():
         assert icon_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
     # Web server serves generated CSS, JS terminology, and SVG brand assets with no-store.
+    tokens = json.loads((ROOT / "design-system/tokens.json").read_text(encoding="utf-8"))
+    primary_hex = tokens["color"]["brand"]["primary"]
     client = TestClient(app)
     for asset_path, expected_snippet in (
-        ("/assets/tokens.css", "--primary: #3B66F5;"),
+        ("/assets/tokens.css", f"--primary: {primary_hex};"),
         ("/assets/ogk-terminology.js", "OGK_TERMS"),
         ("/assets/brand/logo-shield.svg", "<svg"),
     ):
@@ -166,3 +168,50 @@ def test_windows_packaging_and_web_assets_include_design_system():
         assert resp.status_code == 200, asset_path
         assert "no-store" in resp.headers.get("cache-control", "")
         assert expected_snippet in resp.text
+
+
+def _relative_luminance(hex_color: str) -> float:
+    h = hex_color.lstrip("#")
+    rgb = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast_ratio(fg: str, bg: str) -> float:
+    l1, l2 = sorted([_relative_luminance(fg), _relative_luminance(bg)], reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+
+def test_p2_11_wcag_aa_contrast_bundled_fonts_and_clean_user_terminology():
+    tokens = json.loads((ROOT / "design-system/tokens.json").read_text(encoding="utf-8"))
+    colors = tokens["color"]
+
+    # 1. Core text and action tokens meet WCAG AA (>= 4.5:1) against their surfaces.
+    pairs = [
+        ("text.secondary on surface.canvas", colors["text"]["secondary"], colors["surface"]["canvas"]),
+        ("text.secondary on surface.card", colors["text"]["secondary"], colors["surface"]["card"]),
+        ("text.muted on surface.canvas", colors["text"]["muted"], colors["surface"]["canvas"]),
+        ("text.muted on surface.card", colors["text"]["muted"], colors["surface"]["card"]),
+        ("brand.primary on brand.primarySoft", colors["brand"]["primary"], colors["brand"]["primarySoft"]),
+        ("text.onPrimary on brand.primary", colors["text"]["onPrimary"], colors["brand"]["primary"]),
+        ("text.onPrimary on semantic.success.hover", colors["text"]["onPrimary"], colors["semantic"]["success"]["hover"]),
+        ("text.onPrimary on semantic.warning.hover", colors["text"]["onPrimary"], colors["semantic"]["warning"]["hover"]),
+    ]
+    for label, fg, bg in pairs:
+        ratio = _contrast_ratio(fg, bg)
+        assert ratio >= 4.5, f"WCAG AA contrast failure for {label} ({fg} on {bg}): {ratio:.2f}:1"
+
+    # 2. Local bundled fonts are imported by v1.css and referenced by typography.web.fontSans.
+    v1_css = (ROOT / "backend/app/assets/v1.css").read_text(encoding="utf-8")
+    assert "@import url('./fonts.css');" in v1_css
+    assert "Plus Jakarta Sans" in tokens["typography"]["web"]["fontSans"]
+
+    # 3. User-facing extension and child request copy avoids raw engineering/academic jargon and inconsistent pronouns.
+    policy_eval = (ROOT / "browser-extension/policy_eval.js").read_text(encoding="utf-8")
+    policy_eval_strings = "\n".join(re.findall(r'"[^"]*"', policy_eval))
+    for forbidden in ("NT6", "DNS-over-HTTPS", "OGK-Agent", "Chưa có chính sách", "Chính sách đã hết hạn"):
+        assert forbidden not in policy_eval_strings, f"Jargon {forbidden!r} leaked in browser-extension/policy_eval.js strings"
+
+    request_submit = (ROOT / "child-app/request-submit.js").read_text(encoding="utf-8")
+    assert "Nội dung bạn viết" not in request_submit
+    assert "Nội dung con viết" in request_submit

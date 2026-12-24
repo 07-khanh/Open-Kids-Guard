@@ -1,5 +1,5 @@
 <!-- GENERATED FILE — DO NOT EDIT MANUALLY. Source: design-system/brand/logo-shield.svg + design-system/tokens.json -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" fill="none">
-  <path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#EEF2FF" stroke="#3B66F5" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M18 3L30 8.5V17.5C30 25 24.8 30.8 18 33C11.2 30.8 6 25 6 17.5V8.5L18 3Z" fill="#EEF2FF" stroke="#2E54DB" stroke-width="2.4" stroke-linejoin="round"/>
   <path d="M18 11L24 16V23.5H20V19H16V23.5H12V16L18 11Z" fill="#F6B91E"/>
 </svg>

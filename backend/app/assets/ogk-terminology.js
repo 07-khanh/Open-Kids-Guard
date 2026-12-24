@@ -206,15 +206,15 @@ export const OGK_TERMS = Object.freeze({
 
 export const OGK_TOKENS = Object.freeze({
   "brand": {
-    "primary": "#3B66F5",
-    "primaryHover": "#2B54E0",
+    "primary": "#2E54DB",
+    "primaryHover": "#2344BC",
     "primarySoft": "#EEF2FF",
     "primaryTint": "#F0F4FF",
-    "primaryBorder": "#3B66F5",
+    "primaryBorder": "#2E54DB",
     "primaryOutline": "#C7D2FE",
     "accent": "#F6B91E",
     "accentSoft": "#FEF7E0",
-    "accentHover": "#D97706"
+    "accentHover": "#B45309"
   },
   "viz": {
     "primary": "#3B66F5",
@@ -228,7 +228,7 @@ export const OGK_TOKENS = Object.freeze({
   "semantic": {
     "success": {
       "base": "#2EC46C",
-      "hover": "#16A34A",
+      "hover": "#15803D",
       "solid": "#15803D",
       "bg": "#E9F9F0",
       "ink": "#166534",
@@ -236,7 +236,7 @@ export const OGK_TOKENS = Object.freeze({
     },
     "warning": {
       "base": "#F6B91E",
-      "hover": "#D97706",
+      "hover": "#B45309",
       "solid": "#B45309",
       "bg": "#FEF6E0",
       "ink": "#92400E",

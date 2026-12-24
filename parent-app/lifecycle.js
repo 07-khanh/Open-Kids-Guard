@@ -13,12 +13,31 @@ export async function loadWipes(api, holder) {
         holder.replaceChildren(node('p', 'Chưa có yêu cầu xóa dữ liệu nào đang chờ hoặc đã hoàn tất.', {class: 'empty-state'}));
         return;
     }
-    const headers = ['Mã yêu cầu', 'Thiết bị', 'Trạng thái xóa'];
+    const headers = ['Yêu cầu xóa', 'Thiết bị', 'Trạng thái xóa'];
+    const shortId = value => {
+        const s = String(value || '');
+        return s.length > 8 ? s.slice(0, 8).toUpperCase() : (s || '—');
+    };
+    const idCell = (prefix, fullId) => {
+        const wrap = node('div');
+        wrap.append(node('div', `${prefix} #${shortId(fullId)}`));
+        const details = node('details', undefined, {class: 'rule-details'});
+        details.append(
+            node('summary', 'Mã kỹ thuật'),
+            node('code', String(fullId || '')),
+        );
+        wrap.append(details);
+        return wrap;
+    };
     const tbl = table(
         headers,
         rows.map(row => {
             const [label, cls] = WIPE_STATUS_LABELS[row.status] || [row.status, 'badge-neutral'];
-            return [row.deletion_id, row.device_id, node('span', label, {class: `badge ${cls}`})];
+            return [
+                idCell('Yêu cầu', row.deletion_id),
+                idCell('Máy tính', row.device_id),
+                node('span', label, {class: `badge ${cls}`}),
+            ];
         }),
     );
     tbl.setAttribute('class', 'responsive-table');

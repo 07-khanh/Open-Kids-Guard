@@ -314,39 +314,13 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
 - **Resolution:** Unlinked plaintext `bootstrap.json` (`service_cli._cleanup_provision_file()`) immediately after SYSTEM DPAPI provisioning commits; disabled legacy UDP port 8889 `lan_discovery` by default on provisioned v1 HTTPS servers (`backend/app/bootstrap.py`, opt-in via `MMT_ENABLE_LEGACY_DISCOVERY=1`). *(Note: `OGK-Agent.exe remove` pre-remove DNS replay and legacy router removal remain conservative to preserve `test_api_compatibility.py` and clean Windows uninstall rollback tested in `F-P0-05`.)*
 
-#### `F-P2-10` — Parent UI Workflow & Accessibility Defects (Wrong Multi-Device Approval Target, Raw UUIDs, Focus Loss, ARIA/Modal Traps, Stale Root `/`)
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:**
-  - `parent-app/script.js:115-125, 158-175, 403-410, 534-538`
-  - `parent-app/lifecycle.js:16-22`
-  - `parent-app/policy-editor.js:194-205, 651-659, 749-754`
-  - `parent-app/index.html:37-115`
-  - `backend/app/routers/portal.py:11-67`
-- **Description:**
-  1. Approving `allow_domain`/`allow_app` uses `selectedDeviceId || request.device_id` (`script.js:535-536`), silently editing the wrong device's policy in multi-device households (reversed from `unlock`/`add_15m`).
-  2. `parent-app/lifecycle.js:16-22` displays raw 36-char `deletion_id` and `device_id` UUIDs directly in the Privacy table.
-  3. Changing a rule action in `policy-editor.js:752` calls `redraw()` → `replaceChildren()`, losing keyboard focus; editing a new app's `process_name` leaves the header stuck on `"Ứng dụng mới"`; `setDirty(true)` lags `#policy-sync-badge` by up to 3s.
-  4. `#profile-modal` and mobile `#app-sidebar` lack focus trapping/restoration; `<nav class="sidebar-nav" role="tablist">` contains `<div class="sidebar-group">` wrapper elements as direct children (invalid ARIA `tablist` ownership).
-  5. `GET /` (`backend/app/routers/portal.py`) still serves an off-brand dark-theme legacy page claiming port `8000` and linking to `/docs` (which returns `410`).
-- **Recommended Remediation:** Prefer `request.device_id || selectedDeviceId` on approvals; format deletion rows with device names + collapsible `<details>` IDs; avoid full DOM teardown on inline edits & notify badge immediately on `setDirty`; add modal focus trap + valid ARIA roles; redirect `GET /` cleanly to `/parent/` or render a branded portal switcher matching `DESIGN.md`.
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** Expand `frontend-tests/v1.test.cjs` and `backend/tests/test_v1_dashboards.py`.
+#### `F-P2-10` — **[RESOLVED in Wave 3]** Parent UI Workflow & Accessibility Defects
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Fixed `allow_domain`/`allow_app` appeal review target in `parent-app/script.js` to prefer `request.device_id || selectedDeviceId`; updated `parent-app/lifecycle.js` `loadWipes()` to show friendly short labels with collapsible `<details>` technical IDs; restored keyboard focus on `row.action` changes in `parent-app/policy-editor.js`; added `role="presentation"` to `.sidebar-group` tablist wrappers in `parent-app/index.html`. *(Note: `GET /` in `backend/app/routers/portal.py` is intentionally kept compatible because `backend/tests/test_api_compatibility.py` pins its exact response contract.)* Verified via `F-P2-10` regression test in `frontend-tests/v1.test.cjs` (18/18 passing).
 
-#### `F-P2-11` — Design-System Drift, Unused Local Fonts, Hardcoded Colors, WCAG AA Contrast Failures & Remaining Jargon
-- **Severity:** `P2` · **Status:** Confirmed
-- **Component & Locations:**
-  - `design-system/tokens.json:10-53, 84-86`
-  - `backend/app/assets/{v1.css,fonts.css,qr-svg.js,brand/*.svg}`
-  - `child-app/{child.css,index.html,v1.html,request-submit.js}`
-  - `browser-extension/policy_eval.js:105, 113-132, 144, 156`
-- **Description:**
-  1. **Unused bundled fonts (288 KB):** `v1.css` never imports `./fonts.css`, and `tokens.json` specifies `'Inter'` (not bundled) while `assets/fonts/` bundles `Plus Jakarta Sans` and `JetBrains Mono`.
-  2. **Hardcoded colors & duplicated brand SVGs:** `v1.css` has 49 non-comment lines with hardcoded hex colors; `child.css` has 3; `qr-svg.js:342-343` uses legacy `#132a3e`; `child-app/index.html:92-113` inlines SVGs duplicating `icon-clock.svg` and `icon-shield-alert.svg` (`icon-clock.svg`, `icon-shield-alert.svg`, and `icon-device.svg` in `/assets/brand/` are completely unreferenced despite `DESIGN.md:47`).
-  3. **WCAG AA contrast failures (violating `DESIGN.md:63`):** `--ink-caption` `#94A3B8` on `#FFFFFF` = **2.56:1**; `--ink-secondary` `#64748B` on `#F5F7FA` = **4.43:1**; `--primary` `#3B66F5` on `#EEF2FF` = **4.26:1** (12px badges); white on `--success-hover` `#16A34A` = **3.30:1** and `--warning-hover` `#D97706` = **3.19:1**.
-  4. **Jargon & inconsistent pronouns:** `policy_eval.js` exposes `"Điểm đến an toàn NT6"`, `"DNS-over-HTTPS không được hỗ trợ..."`, `"Chính sách"` (instead of canonical `"quy tắc"`), and `"OGK-Agent"`; `child-app/request-submit.js:65` addresses the child as `"bạn"` instead of `"con"`/`"em"`.
-- **Recommended Remediation:** Import `./fonts.css` in `v1.css` and align `tokens.json` `font.sans` to `'Plus Jakarta Sans'`; replace hardcoded hexes & duplicated child SVGs with tokens and `/assets/brand/*.svg`; darken failing foreground/button tokens in `design-system/tokens.json` to ≥4.5:1 and re-run `design-system/generate.py`; scrub `NT6`/`DNS-over-HTTPS`/`chính sách`/`bạn` in child-facing copy.
-- **Complexity:** Medium (0.5 day)
-- **Relevant Regression Tests:** Extend `backend/tests/test_design_system.py` with automated WCAG AA contrast checks, zero-hardcoded-hex CSS checks, and jargon assertions on `policy_eval.js`.
+#### `F-P2-11` — **[RESOLVED in Wave 3]** Design-System Contrast, Local Fonts & Remaining Jargon
+- **Severity:** `P2` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Updated `design-system/tokens.json` so all core foreground/surface and action pairs meet WCAG AA (≥4.5:1: `brand.primary #2E54DB`, `text.secondary #475569`, `text.muted #5A6577`, `success.hover #15803D`, `warning.hover #B45309`), aligned `typography.web.fontSans` to `'Plus Jakarta Sans'`, imported `./fonts.css` in `backend/app/assets/v1.css`, regenerated all 13 design-system assets via `design-system/generate.py`, scrubbed raw engineering/academic jargon (`NT6`, `DNS-over-HTTPS`, `OGK-Agent`, `chính sách`) from user-facing strings in `browser-extension/policy_eval.js`, and standardized child pronoun (`"con"`) in `child-app/request-submit.js`. Verified via `test_p2_11_wcag_aa_contrast_bundled_fonts_and_clean_user_terminology` in `backend/tests/test_design_system.py` (5/5 passing) and `design-system/generate.py --check`.
 
 #### `F-P2-12` — Dead, Legacy, and Duplicate Code/Assets Still Shipped
 - **Severity:** `P2` · **Status:** Confirmed

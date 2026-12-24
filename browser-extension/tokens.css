@@ -7,15 +7,15 @@
   color-scheme: light;
 
   /* Brand tokens */
-  --primary: #3B66F5;
-  --primary-hover: #2B54E0;
+  --primary: #2E54DB;
+  --primary-hover: #2344BC;
   --primary-soft: #EEF2FF;
   --primary-tint: #F0F4FF;
-  --primary-border: #3B66F5;
+  --primary-border: #2E54DB;
   --primary-outline: #C7D2FE;
   --amber: #F6B91E;
   --amber-soft: #FEF7E0;
-  --amber-hover: #D97706;
+  --amber-hover: #B45309;
 
   /* Surface, border & text tokens */
   --bg-canvas: #F5F7FA;
@@ -27,24 +27,24 @@
   --border: #E5E8EF;
   --border-subtle: #EDF0F5;
   --border-strong: #CBD5E1;
-  --border-focus: #3B66F5;
+  --border-focus: #2E54DB;
   --ink: #1E2433;
-  --ink-secondary: #64748B;
-  --ink-muted: #64748B;
-  --ink-caption: #94A3B8;
+  --ink-secondary: #475569;
+  --ink-muted: #475569;
+  --ink-caption: #5A6577;
   --ink-on-primary: #FFFFFF;
-  --ink-disabled: #94A3B8;
+  --ink-disabled: #64748B;
   --toolbar-dark: #333B48;
 
   /* Semantic status tokens (WCAG AA contrast) */
   --success: #2EC46C;
-  --success-hover: #16A34A;
+  --success-hover: #15803D;
   --success-solid: #15803D;
   --success-bg: #E9F9F0;
   --success-ink: #166534;
   --success-border: #A7F3D0;
   --warning: #F6B91E;
-  --warning-hover: #D97706;
+  --warning-hover: #B45309;
   --warning-solid: #B45309;
   --warning-bg: #FEF6E0;
   --warning-ink: #92400E;
@@ -69,7 +69,7 @@
   --viz-grid: #E5E8EF;
 
   /* Typography */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --font-sans: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --text-base-size: 14px;
   --text-base-leading: 20px;
