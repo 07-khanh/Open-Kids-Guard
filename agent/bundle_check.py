@@ -52,6 +52,7 @@ CORE_MODULES = (
     'agent.enforcement_worker',
     'agent.local_cache',
     'agent.loopback',
+    'agent.monitor',
     'agent.platform_adapters',
     'agent.secure_transport',
     'agent.service_platform',

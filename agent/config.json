@@ -1,9 +1,0 @@
-{
-  "hwid": "HWID-448C-6F44-D3A4-B31E",
-  "device_name": "PC-B31E",
-  "is_paired": false,
-  "pairing_code": null,
-  "backend_url": "http://127.0.0.1:8008",
-  "cloud_relay_ws": "ws://127.0.0.1:8008",
-  "last_sync": null
-}

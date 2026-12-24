@@ -136,15 +136,18 @@ def test_child_tray_web_shortcut_disables_offline_and_enables_online_with_valid_
 
 
 def test_ui_theme_tokens_bundle_registration_and_clean_vietnamese_formatters():
-    assert ui_theme.COLORS['primary'] == '#3B66F5'
+    assert ui_theme.COLORS['primary'] == '#2E54DB'
     assert ui_theme.COLORS['amber'] == '#F6B91E'
     assert ui_theme.COLORS['success'] == '#2EC46C'
     assert ui_theme.COLORS['canvas'] == '#F5F7FA'
     assert ui_theme.COLORS['surface'] == '#FFFFFF'
 
     assert 'agent.ui_theme' in bundle_check.CORE_MODULES
+    assert 'agent.monitor' in bundle_check.CORE_MODULES
     spec_src = (ROOT / 'packaging' / 'windows-agent.spec').read_text(encoding='utf-8')
     assert "'agent.ui_theme'" in spec_src
+    assert "'agent.monitor'" in spec_src
+    assert "'pywintypes'" in spec_src
 
     audit_text = child_tray.format_audit_entry({
         'ts': '2026-12-24T00:00:00Z',

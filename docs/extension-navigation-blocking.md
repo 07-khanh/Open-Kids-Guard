@@ -76,7 +76,7 @@ The extension popup ([notices.html](../browser-extension/notices.html) / [notice
 
 ### Installation and Connection (Edge / Chrome on Windows)
 1. Ensure `OGKAgentService` is running, the backend HTTPS server is reachable, and the lab CA certificate is trusted by Windows/Edge.
-2. Copy or update the repository's `browser-extension\` folder on the Windows test machine (contains `manifest.json`, `worker.js`, `policy_eval.js`, `blocked.html`, `blocked.js`, `blocked.css`, `connect.js`, `notices.html`, `notices.js`, `pulse.js`, `adult-rules.json`).
+2. Copy or update the repository's `browser-extension\` folder on the Windows test machine (contains `manifest.json`, `worker.js`, `policy_eval.js`, `blocked.html`, `blocked.js`, `blocked.css`, `connect.js`, `notices.html`, `notices.js`, `notices.css`, `tokens.css`, `ogk-design.js`, `pulse.js`, `adult-rules.json`, and `icons/`).
 3. Open `edge://extensions` (or `chrome://extensions`), enable **Developer mode**, click **Load unpacked**, and select `...\MMT-Project\browser-extension`.
 4. Confirm the extension loads cleanly with no errors and shows badge `OFF`; click the toolbar icon and verify it honestly reports **Chưa kết nối · Chặn trang đã lưu đệm KHÔNG HOẠT ĐỘNG** while noting DNS enforcement remains independent.
 5. Navigate to `https://<server-ip>:8008/child/`, sign in with the device ID and child PIN, and confirm the extension connects: badge changes to `ON`, popup shows `connected`, device ID, active `policy_version`, and `expires_at`.

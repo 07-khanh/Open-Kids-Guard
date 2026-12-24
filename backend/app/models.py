@@ -1,16 +1,20 @@
 from sqlalchemy import Column, String, Integer, Boolean, DateTime, ForeignKey, Text, Index
 from sqlalchemy.sql import func
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 from .database import Base
 from . import core_models  # Register the clean v1 tables in the shared metadata.
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 class User(Base):
     __tablename__ = "users"
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     username = Column(String(50), unique=True, nullable=False)
     role = Column(String(20), default="PARENT") # 'PARENT' hoặc 'CHILD'
-    created_at = Column(DateTime, server_default=func.now(), default=datetime.utcnow)
+    created_at = Column(DateTime, server_default=func.now(), default=_utcnow)
 
 class Device(Base):
     __tablename__ = "devices"
@@ -45,7 +49,7 @@ class Device(Base):
     created_at = Column(
         DateTime,
         server_default=func.now(),
-        default=datetime.utcnow
+        default=_utcnow
     )
     
 class TimeLimit(Base):
@@ -83,7 +87,7 @@ class MinimalTelemetryLog(Base):
     app_name = Column(String(100), nullable=False)
     domain = Column(String(255), nullable=True)
     duration_seconds = Column(Integer, nullable=False, default=0)
-    timestamp = Column(DateTime, server_default=func.now(), default=datetime.utcnow)
+    timestamp = Column(DateTime, server_default=func.now(), default=_utcnow)
 
 # Alias tương thích cho usage_logs
 UsageLog = MinimalTelemetryLog
@@ -97,7 +101,7 @@ class ChildRequest(Base):
     reason_from_child = Column(Text, nullable=False)
     status = Column(String(20), default="PENDING")    # PENDING, APPROVED, REJECTED
     parent_feedback = Column(Text, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), default=datetime.utcnow)
+    created_at = Column(DateTime, server_default=func.now(), default=_utcnow)
 
 TimeRequest = ChildRequest
 
@@ -111,7 +115,7 @@ class ChildProfile(Base):
     pin = Column(String(160))  # Salted PIN hash
     daily_limit_minutes = Column(Integer, default=120)
     is_active = Column(Boolean, default=False)
-    created_at = Column(DateTime, server_default=func.now(), default=datetime.utcnow)
+    created_at = Column(DateTime, server_default=func.now(), default=_utcnow)
 
 class DailyApproval(Base):
     __tablename__ = "daily_approvals"
@@ -139,4 +143,4 @@ class AlertLog(Base):
     reason = Column(String(255), nullable=False)
     category = Column(String(50), default="UNAPPROVED_ACCESS")
     is_web = Column(Boolean, default=True)
-    timestamp = Column(DateTime, server_default=func.now(), default=datetime.utcnow)
+    timestamp = Column(DateTime, server_default=func.now(), default=_utcnow)

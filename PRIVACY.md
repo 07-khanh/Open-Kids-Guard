@@ -13,7 +13,12 @@ a bundled Public Suffix List to retain registrable domains. Unknown domains are
 allowed by default.
 
 Data travels only to the parent-controlled HTTPS LAN server and authenticated
-127.0.0.1 IPC. Ordinary DNS forwarding to the configured LAN/lab resolver and
+127.0.0.1 IPC. The server's `/kids/` setup page and `/api/v1/server/binding-info`
+endpoint expose only public-trust artifacts (`OGK-Agent-Windows.zip`,
+`public-trust.zip`, certificate SHA-256 fingerprint, Ed25519 public keys, and
+verified LAN addresses) with zero secrets or child data. Legacy UDP port `8889`
+LAN broadcast discovery is disabled by default on provisioned v1 HTTPS servers.
+Ordinary DNS forwarding to the configured LAN/lab resolver and
 SafeSearch DNS queries are necessary name resolution, separate from prohibited
 telemetry; the resolver can see those queries. No cloud history, classification,
 analytics, relay or crash-reporting service is used. Installing dependencies at
@@ -153,8 +158,8 @@ status remains visible while an offline device has not acknowledged erasure.
 | `v1_security.document` | Typed canonical protocol state (expanded below); not arbitrary content | 30 days from ts | SQL | S; broader diagnostic access requires explicit authorization and audit |
 | `v1_quota_periods.child_id` | Bind records to the child profile | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_quota_periods.document` | Typed canonical protocol state (expanded below); not arbitrary content | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
-| `v1_collection_health.device_id` | Bind records or credentials to one enrolled device | Until profile deletion; operational/replay state | SQL | P/C minimized gap counts; S |
-| `v1_collection_health.document` | Typed canonical protocol state (expanded below); not arbitrary content | Until profile deletion; operational/replay state | SQL | P/C minimized gap counts; S |
+| `v1_collection_health.device_id` | Bind records or credentials to one enrolled device | Until profile deletion; operational/replay state | SQL | P minimized gap counts; S |
+| `v1_collection_health.document` | Typed canonical protocol state (expanded below); not arbitrary content | Until profile deletion; operational/replay state | SQL | P minimized gap counts; S |
 | `v1_deletion_wipes.device_id` | Bind records or credentials to one enrolled device | Pending: until applied; completed: 90 days | SQL | P opaque status; bound agent wipe/receipt only; S digests |
 | `v1_deletion_wipes.parent_id` | Authorize the owning parent | Pending: until applied; completed: 90 days | SQL | P opaque status; bound agent wipe/receipt only; S digests |
 | `v1_deletion_wipes.deletion_id` | Group minimal wipe delivery after erasure | Pending: until applied; completed: 90 days | SQL | P opaque status; bound agent wipe/receipt only; S digests |
