@@ -29,10 +29,22 @@ def delete_child(db, child, *, account=None, ip='127.0.0.1'):
             action='wipe_local_data', deletion_id=deletion_id)
         # Existing bearer secrets become wipe-only capabilities. Even expired
         # secrets can retrieve this one wipe; they can never refresh or upload.
-        # Include retired family members too: a removed device or a client
-        # with an ambiguous rotation may hold only a retired secret. Its sole
-        # remaining authority is the already parent-authorized erasure.
-        digests = [t.digest for t in db.query(m.DeviceToken).filter_by(device_id=device.id)]
+        # Bound delivery_digests to the most recent access + refresh tokens so
+        # long-lived devices with thousands of historical rotations stay compact
+        # while active, revoked, and ambiguous-rotation clients remain authorized.
+        recent_refresh = [
+            t.digest for t in db.query(m.DeviceToken)
+            .filter_by(device_id=device.id, kind='refresh')
+            .order_by(m.DeviceToken.expires.desc())
+            .limit(4)
+        ]
+        recent_access = [
+            t.digest for t in db.query(m.DeviceToken)
+            .filter_by(device_id=device.id, kind='access')
+            .order_by(m.DeviceToken.expires.desc())
+            .limit(2)
+        ]
+        digests = list(dict.fromkeys(recent_refresh + recent_access))
         prior_receipts = []
         for previous in db.query(m.PendingCommand).filter_by(device_id=device.id).filter(
                 m.PendingCommand.wipe_digest.is_not(None)):

@@ -168,43 +168,28 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
 - **Resolution:** Added `on_wipe_complete` teardown callback on `SyncEngine` (`agent/sync_engine.py:94-100, 229-237, 464-474`) invoked in `finally:` *after* `POST commands/wipe-ack` completes or fails; updated `AgentService.on_command()` (`agent/service_runtime.py:138-149`) to halt `EnforcementWorker` immediately upon wipe while deferring `self.stopping = True` / `bridge.stop()` to `finish_wipe_stop()`; and guarded `AgentService.supervise()` (`agent/service_runtime.py:296-300`) from calling `cache.maintain()` / `clock.save()` on a wiped cache while `wipe-ack` is in flight. Added async race test `test_wipe_local_data_completes_wipe_ack_before_service_teardown` in `backend/tests/test_lifecycle.py`. Verified: `10/10` `test_lifecycle.py` tests pass.
 
-#### `F-P1-04` — Global SQLite `BEGIN IMMEDIATE` Write Lock Held Across Argon2id, Multi-MB ZIP Hashing, Per-Pulse `doh.txt` Disk Reads, and 17+ Read-Only GET Endpoints
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:**
-  - `backend/app/services/core_auth.py:11, 30-60, 99-110, 139-140, 189-196`
-  - `backend/app/services/children.py:137, 167`
-  - `backend/app/routers/core.py:65-78, 138, 242, 259, 433` (and 17+ `GET` routes)
-  - `backend/app/services/extension_policy.py:58-197`
-- **Description:** `Depends(auth.transaction)` issues `BEGIN IMMEDIATE`, acquiring SQLite's single global write lock for the entire request lifecycle. That write lock is currently held during:
-  1. Argon2id password/PIN hashing & verification (`64 MiB, t=3, p=2`, ~50–200 ms) on `POST /auth/login`, `POST /auth/child-login`, and `PUT /devices/{id}/child-pin`.
-  2. Reading TLS certs and SHA-256 hashing `OGK-Agent-Windows.zip` (tens of MB) in `GET /server/binding-info`.
-  3. Querying today's `v1_activity`, re-reading `doh.txt` from disk, and hashing the 200+ domain policy on every 4-second `POST /extension/pulse`.
-  4. 17+ read-only `GET` endpoints including high-frequency `GET /agent/browser-domain`, `GET /extension/{status,policy,notices}`, `GET /children/{id}/devices`, `GET /devices/{id}/commands`, and `GET /deletions` (polled every 3s by the parent UI).
-- **Impact:** Severe SQLite lock contention (`database is locked`), degraded urgent-command latency (threatening F4.2 ≤5 s SLA), and trivial unauthenticated LAN DoS via concurrent login attempts.
-- **Recommended Remediation:**
-  1. Perform Argon2id verification/hashing outside the write transaction (read account under snapshot → run Argon2id → short `BEGIN IMMEDIATE` to record failure/session).
-  2. Switch all read-only `GET` routes (including `GET /server/binding-info`) to `read_transaction` (`BEGIN` WAL snapshot) and cache `OGK-Agent-Windows.zip` SHA-256 by `(mtime_ns, size)`.
-  3. Cache `doh.txt` in `DomainFilter` and avoid rebuilding the entire extension policy snapshot on every 4s pulse when policy version and daily usage are unchanged.
-- **Complexity:** Medium (0.5–1 day)
-- **Relevant Regression Tests:** Concurrency test in `backend/tests/test_server_core.py` verifying `GET` endpoints and `POST /auth/login` do not block concurrent `commands.create()` / `heartbeat()`.
+#### `F-P1-04` — **[RESOLVED in Wave 2]** Global SQLite `BEGIN IMMEDIATE` Write Lock Held Across Argon2id, Multi-MB ZIP Hashing, Per-Pulse `doh.txt` Disk Reads, and 17+ Read-Only GET Endpoints
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `backend/app/services/core_auth.py`, `backend/app/services/children.py`, `backend/app/routers/core.py`: moved Argon2id verification/hashing outside `BEGIN IMMEDIATE` on `POST /auth/login`, `POST /auth/child-login`, and `PUT /devices/{device_id}/child-pin` using a 3-phase pattern (short atomic IP/lockout check → lock-free Argon2id → short atomic session/failure commit with lockout re-check).
+  2. Added `read_parent` and `read_extension` WAL snapshot dependencies (`BEGIN`) and switched all 16+ read-only `GET` endpoints (including `/children`, `/children/{id}/devices`, `/devices/{id}/policy`, `/deletions`, `/agent/deletion/{id}`, `/server/binding-info`, `/policy`, `/agent/browser-domain`, `/extension/{status,policy,notices}`, `/audit`, `/children/{id}/{audit,events,requests,collection-health}`, `/admin/accounts`) to `read_transaction`. Updated `GET /devices/{id}/commands` to read under a WAL snapshot first and upgrade to `BEGIN IMMEDIATE` only when an overdue pending command actually needs expiry.
+  3. Split `POST /extension/pulse` so `last_pulse` commits in a short write transaction while `build_extension_policy()` runs under a read-only WAL snapshot; cached `doh.txt` at module level in `agent/domain_filter.py` (`_load_doh_domains()`) and verified `binding.py`'s existing `(path, size, mtime_ns)` SHA-256 cache runs outside write locks.
+  4. **Measured improvement (macOS Python 3.13, real SQLite WAL):** concurrent SQLite writer acquisition latency during active Argon2id login dropped from **62.77 ms median** (59.1–66.6 ms) to **0.18 ms median** (0.17–0.23 ms) — a **~349× reduction**. Verified via `test_readonly_get_routes_and_argon2_login_do_not_hold_sqlite_write_lock`.
 
-#### `F-P1-05` — Unbounded `v1_device_tokens` Growth Bloats Token Rotation and `v1_deletion_wipes.delivery_digests`
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/services/core_auth.py:147-172`, `backend/app/services/retention.py:13-40`, `backend/app/services/lifecycle.py:35, 48, 91-92`
-- **Description:** Every 15-minute access token refresh inserts 2 rows (`access` + `refresh`) into `v1_device_tokens` (~192 rows/day ≈ 70,080 rows/year/device). `retention.py` never prunes expired `access` tokens or long-expired `refresh` tokens. `rotate()` repeatedly `UPDATE`s all historical `access` rows in a family, and `delete_child()` serializes *every* historical digest into `v1_deletion_wipes.delivery_digests`, which `authorize_wipe()` linearly parses and runs `compare_digest` over.
-- **Impact:** Progressive database bloat, slower token refreshes, and multi-MB wipe-tombstone rows after months of operation.
-- **Recommended Remediation:** Prune expired `kind='access'` tokens (and expired `refresh` tokens past e.g. 30–90 days) in `retention.py`, and restrict `delivery_digests` to active/unexpired tokens plus the most recent retired family token(s).
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Add token-pruning and bounded `delivery_digests` assertions in `backend/tests/test_lifecycle.py`.
+#### `F-P1-05` — **[RESOLVED in Wave 2]** Unbounded `v1_device_tokens` Growth Bloats Token Rotation and `v1_deletion_wipes.delivery_digests`
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `backend/app/services/retention.py`: updated `cleanup()` to prune expired short-lived `kind='access'` tokens (`expires < instant`) and long-expired `kind='refresh'` tokens (`expires < instant - 90d`) while preserving active tokens, unexpired used refresh tokens (for refresh-reuse detection), and recently expired refresh tokens (for offline deletion wipe retrieval).
+  2. `backend/app/services/core_auth.py`: restricted `rotate()` access-token revocation update to `revoked=0` rows instead of rewriting historical rows.
+  3. `backend/app/services/lifecycle.py`: bounded `v1_deletion_wipes.delivery_digests` to the most recent 4 `refresh` + 2 `access` token digests per device (≤6 digests total regardless of rotation history) while preserving active, revoked, and ambiguous-rotation wipe authorization.
+  4. Verified via `test_retention_prunes_expired_device_tokens_and_bounds_deletion_wipe_digests`.
 
-#### `F-P1-06` — `core_reports.py` Uses Static `v1_households.timezone` Instead of Active `policy.timezone` / `QuotaPeriodState`
-- **Severity:** `P1` · **Status:** Confirmed
-- **Component & Locations:** `backend/app/services/core_reports.py:77-84, 176-182`, `backend/app/services/core.py:92-93, 134-148`
-- **Description:** `v1_households.timezone` is initialized at `seed()` (`Asia/Ho_Chi_Minh`) and has no update path anywhere in the codebase. Meanwhile, `heartbeat`, `commands`, `agent_status`, and `extension_policy` all compute quota periods using `policy.timezone` and `QuotaPeriodState`. If a parent publishes a policy with a different timezone, `core_reports.py` buckets events into wrong days and derives a mismatched `today_period` UUID, missing today's `HeartbeatUsage` and `QuotaGrant`s in `today_quota`.
-- **Impact:** Inconsistent remaining-time/report totals between enforcement (`heartbeat`) and parent/child dashboards whenever `policy.timezone != 'Asia/Ho_Chi_Minh'`.
-- **Recommended Remediation:** Synchronize `Household.timezone` (or derive the child's active timezone and `QuotaPeriodState` consistently across all devices of that child) and have `core_reports.py` read `today_period` from `QuotaPeriodState`.
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Add non-default timezone report/quota parity test in `backend/tests/test_v1_dashboards.py`.
+#### `F-P1-06` — **[RESOLVED in Wave 2]** `core_reports.py` Uses Static `v1_households.timezone` Instead of Active `policy.timezone` / `QuotaPeriodState`
+- **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:**
+  1. `backend/app/services/core.py`: synchronized `v1_households.timezone` with `policy.timezone` inside `publish_policy()` and added read-only `active_child_policy()` and `peek_quota_period()` helpers.
+  2. `backend/app/services/core_reports.py`: updated `report()` and `_today_quota_summary()` to honor `QuotaPeriodState` via `peek_quota_period()` across prospective timezone transitions (while preserving DST historical window queries), ensuring `today_quota` day, usage, and `+15m` grants stay consistent with `heartbeat()` in non-default timezones.
+  3. Verified via `test_reports_use_active_policy_timezone_and_quota_period_state_for_non_default_zone` alongside all DST report regressions (`61/61` backend suites pass).
 
 #### `F-P1-07` — **[RESOLVED in Wave 1]** Broken Automated Test on `HEAD` (`test_legacy_safety.py`) & Parent Wording Leak in Child Tray Companion
 - **Severity:** `P1` · **Status:** **Resolved & Verified (2026-12-24)**

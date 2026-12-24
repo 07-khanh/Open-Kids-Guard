@@ -513,3 +513,116 @@ def test_revoking_device_invalidates_pre_revocation_pairing_code_and_blocks_cros
     assert res.status_code == 401
     assert client.get('/api/v1/policy', headers=bearer(tokens)).status_code == 401
 
+
+def test_readonly_get_routes_and_argon2_login_do_not_hold_sqlite_write_lock(server, monkeypatch):
+    """F-P1-04 regression: read-only GET routes must use WAL read snapshots (never BEGIN IMMEDIATE),
+    and Argon2id verification during login/child-login must run outside SQLite's write lock so
+    concurrent urgent commands/heartbeats are never blocked."""
+    import sqlite3
+    from sqlalchemy import event as sa_event
+    from app.services import core_auth as auth_svc, extension_policy
+
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    publish(client, ids, tokens, headers)
+
+    # Set up child-view session + extension credential for testing extension/agent GETs.
+    child_res = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
+    assert child_res.status_code == 200
+    ext_token = client.post(
+        '/api/v1/auth/extension-credential',
+        headers={'X-CSRF-Token': child_res.json()['csrf_token']},
+    ).json()['extension_token']
+    ext_headers = {'Authorization': 'Bearer ' + ext_token}
+
+    # Re-login as parent for parent GET routes.
+    headers = login(client)
+
+    # 1. Verify read-only GET routes execute zero BEGIN IMMEDIATE statements.
+    engine = sessions.kw['bind']
+    begins = []
+
+    def track_sql(_conn, _cursor, statement, *_args):
+        norm = ' '.join(statement.strip().upper().split())
+        if norm.startswith('BEGIN'):
+            begins.append(norm)
+
+    sa_event.listen(engine, 'before_cursor_execute', track_sql)
+    try:
+        readonly_calls = [
+            ('GET', '/api/v1/children', headers),
+            ('GET', f"/api/v1/children/{ids['child']}/devices", headers),
+            ('GET', f"/api/v1/devices/{tokens['device_id']}/policy", headers),
+            ('GET', f"/api/v1/devices/{tokens['device_id']}/commands", headers),
+            ('GET', '/api/v1/deletions', headers),
+            ('GET', '/api/v1/server/binding-info', headers),
+            ('GET', '/api/v1/audit', headers),
+            ('GET', f"/api/v1/children/{ids['child']}/audit", headers),
+            ('GET', f"/api/v1/children/{ids['child']}/events", headers),
+            ('GET', f"/api/v1/children/{ids['child']}/requests", headers),
+            ('GET', f"/api/v1/children/{ids['child']}/collection-health", headers),
+            ('GET', '/api/v1/policy', bearer(tokens)),
+            ('GET', '/api/v1/agent/browser-domain', bearer(tokens)),
+            ('GET', '/api/v1/extension/status', ext_headers),
+            ('GET', '/api/v1/extension/policy', ext_headers),
+            ('GET', '/api/v1/extension/notices', ext_headers),
+        ]
+        for method, path, hdrs in readonly_calls:
+            begins.clear()
+            r = client.request(method, path, headers=hdrs)
+            assert r.status_code == 200, (path, r.status_code, r.text)
+            assert 'BEGIN IMMEDIATE' not in begins, f'{path} acquired BEGIN IMMEDIATE write lock!'
+    finally:
+        sa_event.remove(engine, 'before_cursor_execute', track_sql)
+
+    # 2. Verify Argon2id verify runs OUTSIDE SQLite BEGIN IMMEDIATE on both parent & child logins.
+    db_file = engine.url.database
+    real_verify = auth_svc.PASSWORD.verify
+    write_locks_free_during_verify = []
+
+    def probing_verify(secret, hashed):
+        # Attempt an independent BEGIN IMMEDIATE with 0ms timeout while Argon2id executes.
+        # If the login route held BEGIN IMMEDIATE across Argon2id, this raises OperationalError.
+        probe = sqlite3.connect(db_file, timeout=0.0, isolation_level=None)
+        try:
+            probe.execute('BEGIN IMMEDIATE')
+            probe.execute('ROLLBACK')
+            write_locks_free_during_verify.append(True)
+        except sqlite3.OperationalError:
+            write_locks_free_during_verify.append(False)
+        finally:
+            probe.close()
+        return real_verify(secret, hashed)
+
+    monkeypatch.setattr(auth_svc.PASSWORD, 'verify', probing_verify)
+    r_parent = client.post('/api/v1/auth/login', json={'username': 'parent', 'password': PASSWORD})
+    assert r_parent.status_code == 200
+    r_child = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
+    assert r_child.status_code == 200
+    assert write_locks_free_during_verify == [True, True], (
+        f'SQLite write lock was held during Argon2id verify: {write_locks_free_during_verify}'
+    )
+
+    # 3. Verify POST /extension/pulse runs build_extension_policy outside BEGIN IMMEDIATE.
+    pulse_lock_free = []
+    real_build = extension_policy.build_extension_policy
+
+    def probing_build(*args, **kwargs):
+        probe = sqlite3.connect(db_file, timeout=0.0, isolation_level=None)
+        try:
+            probe.execute('BEGIN IMMEDIATE')
+            probe.execute('ROLLBACK')
+            pulse_lock_free.append(True)
+        except sqlite3.OperationalError:
+            pulse_lock_free.append(False)
+        finally:
+            probe.close()
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(extension_policy, 'build_extension_policy', probing_build)
+    r_pulse = client.post('/api/v1/extension/pulse', headers=ext_headers, json={'domain': 'school.example'})
+    assert r_pulse.status_code == 204
+    assert pulse_lock_free == [True], 'SQLite write lock was held across extension_policy build during pulse'
+
+

@@ -5,11 +5,12 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from sqlalchemy import text
 from shared.contracts.commands import HeartbeatRequest, HeartbeatResponse, CommandAcknowledgement
 from shared.contracts.ipc import ChildAppeal
 from shared.contracts.events import ActivityBatch, BatchReceipt, AuditSnapshot, SecurityBatch
 from shared.contracts.policy import Policy, SignedPolicyEnvelope
-from .. import core_models as m, core_schemas as s
+from .. import core_models as m, core_schemas as s, database
 from ..services import core as service, core_auth as auth
 
 router = APIRouter()
@@ -23,12 +24,9 @@ def source_ip(request):
 
 
 @router.post('/auth/login')
-def login(payload: s.Login, request: Request, response: Response, db=Depends(auth.transaction)):
+def login(payload: s.Login, request: Request, response: Response, db=Depends(database.get_db)):
     if request.headers.get('origin') not in {None, f'{request.url.scheme}://{request.url.netloc}'}:
         raise HTTPException(403, 'Invalid login origin')
-    account = db.query(m.Account).filter_by(username=payload.username).first()
-    if account and account.role == 'child-view':
-        raise HTTPException(401, 'Use device-bound child login')
     token, csrf = auth.login(db, payload.username, payload.password, source_ip(request))
     response.set_cookie(auth.COOKIE, token, max_age=43200, secure=True, httponly=True, samesite='lax', path='/api/v1')
     response.headers['Cache-Control'] = 'no-store'
@@ -37,7 +35,7 @@ def login(payload: s.Login, request: Request, response: Response, db=Depends(aut
 
 @router.post('/auth/child-login')
 def child_login(payload: s.ChildLogin, request: Request, response: Response,
-                db=Depends(auth.transaction)):
+                db=Depends(database.get_db)):
     from ..services.children import login_device_pin
     if request.headers.get('origin') not in {None, f'{request.url.scheme}://{request.url.netloc}'}:
         raise HTTPException(403, 'Invalid login origin')
@@ -49,12 +47,44 @@ def child_login(payload: s.ChildLogin, request: Request, response: Response,
 
 @router.put('/devices/{device_id}/child-pin', status_code=204)
 def set_child_pin(device_id: UUID, payload: s.SetChildPIN, request: Request,
-                  account=Depends(auth.parent), db=Depends(auth.transaction)):
+                  db=Depends(database.get_db)):
+    import secrets
     from ..services.children import set_device_pin
-    device = service.device_query(db, account, device_id, write=True)
-    set_device_pin(db, device, payload.pin)
-    service.audit(db, account, db.get(m.Child, device.child_id), source_ip(request), 'credentials_reset',
-                  after=AuditSnapshot(device_id=device.id, enabled=True))
+
+    # Phase 1: authorize and inspect device under a read-only WAL snapshot.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('BEGIN'))
+    try:
+        account = auth.session_principal(request, db)
+        if account.role != 'parent':
+            raise HTTPException(403, 'Parent required')
+        device = service.device_query(db, account, device_id, write=True)
+        need_child_account = db.query(m.Account).filter_by(
+            role='child-view', child_id=device.child_id, parent_id=device.parent_id
+        ).first() is None
+    finally:
+        db.rollback()
+
+    # Phase 2: compute Argon2id hashes OUTSIDE SQLite write lock.
+    pin_hash = auth.PASSWORD.hash(payload.pin)
+    account_pw_hash = auth.hash_password(secrets.token_urlsafe(32)) if need_child_account else None
+
+    # Phase 3: short BEGIN IMMEDIATE to persist PIN, revoke child sessions, and audit.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        account = auth.session_principal(request, db)
+        if account.role != 'parent':
+            raise HTTPException(403, 'Parent required')
+        device = service.device_query(db, account, device_id, write=True)
+        set_device_pin(db, device, payload.pin, pin_hash=pin_hash, account_password_hash=account_pw_hash)
+        service.audit(db, account, db.get(m.Child, device.child_id), source_ip(request), 'credentials_reset',
+                      after=AuditSnapshot(device_id=device.id, enabled=True))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 @router.post('/auth/extension-credential')
@@ -64,23 +94,47 @@ def issue_extension(request: Request, account=Depends(auth.principal), db=Depend
 
 @router.post('/extension/pulse', status_code=204)
 def extension_pulse(payload: s.TimingPulse, request: Request, response: Response,
-                    device=Depends(auth.extension), db=Depends(auth.transaction)):
-    request.state.extension_credential.last_pulse = auth.now()
+                    db=Depends(database.get_db)):
     from ..services import browser_timing, extension_policy
+
+    # Phase 1: short BEGIN IMMEDIATE to authenticate credential and stamp last_pulse.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        device = auth._resolve_extension(request, db)
+        instant = auth.now()
+        cred = request.state.extension_credential
+        cred.last_pulse = instant
+        device_id = device.id
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     browser_timing.record(
-        request.state.extension_credential, payload.domain, payload.browser, auth.now(),
+        cred, payload.domain, payload.browser, instant,
         navigation_enforcing=payload.navigation_enforcing, policy_version=payload.policy_version,
     )
-    snapshot = extension_policy.build_extension_policy(db, device, server_host=request.url.hostname)
-    if snapshot['policy_version'] is not None:
-        response.headers['X-MMT-Policy-Version'] = str(snapshot['policy_version'])
-    response.headers['X-MMT-Policy-Hash'] = snapshot['policy_hash']
+
+    # Phase 2: build extension policy snapshot under a read-only WAL snapshot (zero write lock).
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('BEGIN'))
+    try:
+        fresh_device = db.get(m.Device, device_id)
+        if fresh_device is not None:
+            snapshot = extension_policy.build_extension_policy(db, fresh_device, server_host=request.url.hostname)
+            if snapshot['policy_version'] is not None:
+                response.headers['X-MMT-Policy-Version'] = str(snapshot['policy_version'])
+            response.headers['X-MMT-Policy-Hash'] = snapshot['policy_hash']
+    finally:
+        db.rollback()
     response.headers['Cache-Control'] = 'no-store'
 
 
 @router.get('/agent/browser-domain')
 def browser_domain(response: Response, browser: Literal['chrome.exe', 'msedge.exe'] = 'chrome.exe',
-                   device=Depends(auth.agent), db=Depends(auth.transaction)):
+                   device=Depends(auth.read_agent), db=Depends(auth.read_transaction)):
     from ..services import browser_timing
     state = browser_timing.current_state(db, device.id, browser, auth.now())
     if state['navigation_enforcing']:
@@ -93,7 +147,7 @@ def browser_domain(response: Response, browser: Literal['chrome.exe', 'msedge.ex
 
 @router.get('/extension/status')
 def extension_status(request: Request, response: Response,
-                     device=Depends(auth.extension), db=Depends(auth.transaction)):
+                     device=Depends(auth.read_extension), db=Depends(auth.read_transaction)):
     from ..services import extension_policy
     snapshot = extension_policy.build_extension_policy(db, device, server_host=request.url.hostname)
     if snapshot['policy_version'] is not None:
@@ -105,7 +159,7 @@ def extension_status(request: Request, response: Response,
 
 @router.get('/extension/policy')
 def extension_policy_view(request: Request, response: Response,
-                          device=Depends(auth.extension), db=Depends(auth.transaction)):
+                          device=Depends(auth.read_extension), db=Depends(auth.read_transaction)):
     from ..services import extension_policy
     snapshot = extension_policy.build_extension_policy(db, device, server_host=request.url.hostname)
     if snapshot['policy_version'] is not None:
@@ -116,7 +170,7 @@ def extension_policy_view(request: Request, response: Response,
 
 
 @router.get('/extension/notices')
-def extension_notices(device=Depends(auth.extension), db=Depends(auth.transaction)):
+def extension_notices(device=Depends(auth.read_extension), db=Depends(auth.read_transaction)):
     # Only block notices for this device, never sibling reports or policy controls.
     return [json.loads(row.canonical) for row in db.query(m.Activity).filter(
         m.Activity.device_id == device.id, m.Activity.type.in_(['blocked_app', 'blocked_domain'])).order_by(
@@ -130,12 +184,12 @@ def logout(request: Request, response: Response, account=Depends(auth.principal)
 
 
 @router.get('/children')
-def children(account=Depends(auth.principal), db=Depends(auth.transaction)):
+def children(account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     return [{'id': c.id, 'name': c.name} for c in auth.children_query(db, account).order_by(m.Child.id)]
 
 
 @router.get('/children/{child_id}/devices')
-def child_devices(child_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
+def child_devices(child_id: UUID, account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     child = auth.owned_child(db, account, child_id)
     now_iso = service.stamp().isoformat()
     devices = db.query(m.Device).filter_by(child_id=child.id, revoked=0).order_by(m.Device.id).all()
@@ -174,7 +228,7 @@ def child_devices(child_id: UUID, account=Depends(auth.principal), db=Depends(au
 
 
 @router.get('/devices/{device_id}/policy')
-def dashboard_policy(device_id: UUID, account=Depends(auth.principal), db=Depends(auth.transaction)):
+def dashboard_policy(device_id: UUID, account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     from ..services.dashboard import policy_view
     return policy_view(db, service.device_query(db, account, device_id))
 
@@ -239,7 +293,7 @@ def delete_profile(child_id: UUID, request: Request,
 
 
 @router.get('/deletions')
-def deletion_status(account=Depends(auth.parent), db=Depends(auth.transaction)):
+def deletion_status(account=Depends(auth.read_parent), db=Depends(auth.read_transaction)):
     return [{'deletion_id': row.deletion_id, 'device_id': row.device_id,
              'status': 'applied' if row.completed_at is not None else 'pending wipe'}
             for row in db.query(m.DeletionWipe).filter_by(parent_id=account.id).order_by(
@@ -247,7 +301,7 @@ def deletion_status(account=Depends(auth.parent), db=Depends(auth.transaction)):
 
 
 @router.get('/agent/deletion/{device_id}')
-def deletion_delivery(device_id: UUID, request: Request, response: Response, db=Depends(auth.transaction)):
+def deletion_delivery(device_id: UUID, request: Request, response: Response, db=Depends(auth.read_transaction)):
     from ..services.lifecycle import authorize_wipe
     row = authorize_wipe(db, device_id, request.headers.get('authorization'))
     response.headers['Cache-Control'] = 'no-store'
@@ -256,7 +310,7 @@ def deletion_delivery(device_id: UUID, request: Request, response: Response, db=
 
 
 @router.get('/server/binding-info')
-def server_binding_info(request: Request, response: Response, account=Depends(auth.parent)):
+def server_binding_info(request: Request, response: Response, account=Depends(auth.read_parent)):
     from ..services import binding
     response.headers['Cache-Control'] = 'no-store'
     return binding.build_binding_info(request.url)
@@ -332,7 +386,7 @@ def policy_update(device_id: UUID, payload: Policy, request: Request,
 
 
 @router.get('/policy', response_model=SignedPolicyEnvelope)
-def policy_get(device=Depends(auth.agent), db=Depends(auth.transaction)):
+def policy_get(device=Depends(auth.read_agent), db=Depends(auth.read_transaction)):
     policy = service.latest_policy(db, device.id)
     if policy is None:
         raise HTTPException(404, 'Policy not yet published')
@@ -367,7 +421,7 @@ def collection_health(payload: s.CollectionHealth, device=Depends(auth.agent), d
 
 
 @router.get('/children/{child_id}/collection-health')
-def read_collection_health(child_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
+def read_collection_health(child_id: UUID, account=Depends(auth.read_parent), db=Depends(auth.read_transaction)):
     child = auth.owned_child(db, account, child_id)
     return [{'device_id': row.device_id, 'gaps': json.loads(row.document)}
         for row in db.query(m.CollectionHealth).join(m.Device, m.Device.id == m.CollectionHealth.device_id).filter(
@@ -376,7 +430,7 @@ def read_collection_health(child_id: UUID, account=Depends(auth.parent), db=Depe
 
 @router.get('/audit')
 def parent_audit(offset: int = 0, limit: int = 100,
-                 account=Depends(auth.parent), db=Depends(auth.transaction)):
+                 account=Depends(auth.read_parent), db=Depends(auth.read_transaction)):
     if not 0 <= offset or not 1 <= limit <= 100:
         raise HTTPException(422, 'Invalid pagination')
     records = db.query(m.AuditRecord).filter_by(parent_id=account.id).order_by(
@@ -386,7 +440,7 @@ def parent_audit(offset: int = 0, limit: int = 100,
 
 @router.get('/children/{child_id}/audit')
 def audit(child_id: UUID, offset: int = 0, limit: int = 100,
-          account=Depends(auth.principal), db=Depends(auth.transaction)):
+          account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     child = auth.owned_child(db, account, child_id)
     if not 0 <= offset or not 1 <= limit <= 100:
         raise HTTPException(422, 'Invalid pagination')
@@ -397,7 +451,7 @@ def audit(child_id: UUID, offset: int = 0, limit: int = 100,
 
 @router.get('/children/{child_id}/events')
 def reports(child_id: UUID, offset: int = 0, limit: int = 100,
-            account=Depends(auth.principal), db=Depends(auth.transaction)):
+            account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     child = auth.owned_child(db, account, child_id)
     if not 0 <= offset or not 1 <= limit <= 100:
         raise HTTPException(422, 'Invalid pagination')
@@ -416,7 +470,7 @@ def request_time(payload: s.RequestReason, device=Depends(auth.agent), db=Depend
 
 
 @router.get('/admin/accounts')
-def accounts(account=Depends(auth.principal), db=Depends(auth.transaction)):
+def accounts(account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     if account.role != 'admin':
         raise HTTPException(403, 'Administrator required')
     return [{'id': a.id, 'username': a.username, 'role': a.role} for a in db.query(m.Account).order_by(m.Account.id)]
@@ -431,10 +485,9 @@ def issue_command(device_id: UUID, payload: s.NewCommand, request: Request,
 
 
 @router.get('/devices/{device_id}/commands')
-def command_states(device_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
+def command_states(device_id: UUID, request: Request, db=Depends(database.get_db)):
     from ..services import commands
-    device = service.device_query(db, account, device_id)
-    commands.pending(db, device)
+
     def _row_view(row):
         error_code = None
         if row.acknowledgement:
@@ -444,8 +497,46 @@ def command_states(device_id: UUID, account=Depends(auth.parent), db=Depends(aut
                 error_code = None
         return {'command': json.loads(row.document), 'status': row.status, 'error_code': error_code}
 
-    return [_row_view(row) for row in db.query(
-        m.PendingCommand).filter_by(device_id=device.id).order_by(m.PendingCommand.sequence)]
+    # Read under a WAL snapshot first; upgrade to BEGIN IMMEDIATE ONLY when an
+    # overdue pending command actually needs a durable expiry transition.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('BEGIN'))
+    try:
+        account = auth.session_principal(request, db)
+        if account.role != 'parent':
+            raise HTTPException(403, 'Parent required')
+        device = service.device_query(db, account, device_id)
+        rows = db.query(m.PendingCommand).filter_by(device_id=device.id).order_by(
+            m.PendingCommand.sequence
+        ).all()
+        now = service.stamp()
+        has_overdue = any(
+            row.status == 'pending' and commands.adapter.validate_json(row.document).expires_at <= now
+            for row in rows
+        )
+        if not has_overdue:
+            return [_row_view(row) for row in rows]
+    finally:
+        db.rollback()
+
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        account = auth.session_principal(request, db)
+        if account.role != 'parent':
+            raise HTTPException(403, 'Parent required')
+        device = service.device_query(db, account, device_id)
+        commands.pending(db, device)
+        rows = db.query(m.PendingCommand).filter_by(device_id=device.id).order_by(
+            m.PendingCommand.sequence
+        ).all()
+        result = [_row_view(row) for row in rows]
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
 
 
 @router.post('/commands/ack', status_code=204)
@@ -571,7 +662,7 @@ def agent_appeal(payload: ChildAppeal,
 
 
 @router.get('/children/{child_id}/requests')
-def child_requests(child_id: UUID, offset: int = 0, account=Depends(auth.principal), db=Depends(auth.transaction)):
+def child_requests(child_id: UUID, offset: int = 0, account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
     from ..services.dashboard import request_view
     child = auth.owned_child(db, account, child_id)
     if offset < 0:

@@ -10,6 +10,17 @@ from shared.contracts.policy import CategoryRule, DomainCategory, RuleAction
 
 
 DATA = Path(__file__).with_name("dns_data")
+_DOH_DOMAINS_CACHE = None
+
+
+def _load_doh_domains():
+    global _DOH_DOMAINS_CACHE
+    if _DOH_DOMAINS_CACHE is None:
+        with (DATA / "doh.txt").open(encoding="utf-8") as source:
+            _DOH_DOMAINS_CACHE = frozenset(
+                line.strip() for line in source if line.strip() and not line.startswith("#")
+            )
+    return _DOH_DOMAINS_CACHE
 
 
 def hostname(value, *, allow_underscore=False):
@@ -116,8 +127,7 @@ class DomainFilter:
                 if name in self.search:
                     raise ValueError("duplicate SafeSearch query domain")
                 self.search[name] = mapping.cname
-        with (DATA / "doh.txt").open() as source:
-            self.doh = frozenset(line.strip() for line in source if line.strip() and not line.startswith("#"))
+        self.doh = _load_doh_domains()
 
     def decision(self, name, *, allow_underscore=False):
         name = hostname(name, allow_underscore=allow_underscore)

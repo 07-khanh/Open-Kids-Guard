@@ -18,20 +18,11 @@ from .. import core_models as m
 from . import core
 
 
-def _today_quota_summary(db, child, zone, today, today_used_seconds, today_has_telemetry=False):
+def _today_quota_summary(db, child, zone, today, today_period, today_used_seconds,
+                         today_has_telemetry=False, best_policy=None):
     """Read-only summary of today's effective shared quota (base + active grants)."""
-    active_devices = db.query(m.Device.id).filter_by(child_id=child.id, revoked=0).all()
-    best_key = None
-    best_policy = None
-    for (dev_id,) in active_devices:
-        rec = core.latest_policy(db, dev_id)
-        if rec is None:
-            continue
-        pol = SignedPolicyEnvelope.model_validate_json(rec.envelope).policy
-        key = (pol.issued_at, pol.policy_version, str(pol.device_id))
-        if best_key is None or key > best_key:
-            best_key = key
-            best_policy = pol
+    if best_policy is None:
+        best_policy = core.active_child_policy(db, child.id)
     if best_policy is None:
         return None
     base_limit = (
@@ -39,13 +30,12 @@ def _today_quota_summary(db, child, zone, today, today_used_seconds, today_has_t
         if today.weekday() >= 5
         else best_policy.daily_quotas.weekday_seconds
     )
-    period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{today.isoformat()}'))
     grants = (
         db.query(func.coalesce(func.sum(m.QuotaGrant.seconds), 0))
         .outerjoin(m.PendingCommand, m.PendingCommand.id == m.QuotaGrant.command_id)
         .filter(
             m.QuotaGrant.child_id == child.id,
-            m.QuotaGrant.period_id == period,
+            m.QuotaGrant.period_id == today_period,
             or_(m.PendingCommand.id.is_(None), m.PendingCommand.status.notin_(('failed', 'expired'))),
         )
         .scalar()
@@ -74,8 +64,18 @@ def report(db, child, start, days, device_id=None):
         if owned_device is None:
             raise HTTPException(404, 'Device not found')
     owner = db.get(m.Account, child.parent_id)
-    zone = ZoneInfo(db.get(m.Household, owner.household_id).timezone)
-    today = core.stamp().astimezone(zone).date()
+    active_policy = core.active_child_policy(db, child.id)
+    household = db.get(m.Household, owner.household_id)
+    zone = ZoneInfo(household.timezone)
+    wall_today = core.stamp().astimezone(zone).date()
+    today_period, state_today = core.peek_quota_period(child.id, zone.key, db)
+    # Honor frozen QuotaPeriodState across prospective +/-1d timezone transitions,
+    # while still respecting wall_today if clock/state diverge beyond a single day.
+    if abs((wall_today - state_today).days) <= 1:
+        today = state_today
+    else:
+        today = wall_today
+        today_period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{today.isoformat()}'))
     start = start or today - timedelta(days=days-1)
     if start > today or start < today - timedelta(days=89) or start + timedelta(days=days-1) > today:
         raise HTTPException(422, 'Report range must be within the last ninety household days')
@@ -173,13 +173,14 @@ def report(db, child, start, days, device_id=None):
     def ranked_counts(values):
         return [{'subject': subject, 'count': count}
                 for subject, count in sorted(values.items(), key=lambda item: (-item[1], item[0]))[:10]]
-    today_period = str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{today.isoformat()}'))
     today_usage_rows = db.query(m.HeartbeatUsage.used_seconds).join(
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
         m.Device.child_id == child.id, m.HeartbeatUsage.period_id == today_period).all()
     today_used = sum(int(r[0] or 0) for r in today_usage_rows)
     today_has_telemetry = len(today_usage_rows) > 0
-    today_quota = _today_quota_summary(db, child, zone, today, today_used, today_has_telemetry)
+    today_quota = _today_quota_summary(
+        db, child, zone, today, today_period, today_used, today_has_telemetry, best_policy=active_policy,
+    )
     has_telemetry = any(v['has_telemetry'] for v in daily.values())
     return dict(child_id=child.id, device_id=device_filter, timezone=zone.key, start=start.isoformat(), days=days,
                 has_telemetry=has_telemetry,

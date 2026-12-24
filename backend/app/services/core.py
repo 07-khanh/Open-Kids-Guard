@@ -74,6 +74,36 @@ def latest_policy(db, device_id):
     return db.query(m.PolicyRecord).filter_by(device_id=device_id).order_by(m.PolicyRecord.version.desc()).first()
 
 
+def active_child_policy(db, child_id):
+    """Return the most recently issued policy among active (non-revoked) devices for a child."""
+    active_devices = db.query(m.Device.id).filter_by(child_id=str(child_id), revoked=0).all()
+    best_key = None
+    best_policy = None
+    for (dev_id,) in active_devices:
+        rec = latest_policy(db, dev_id)
+        if rec is None:
+            continue
+        pol = SignedPolicyEnvelope.model_validate_json(rec.envelope).policy
+        key = (pol.issued_at, pol.policy_version, str(pol.device_id))
+        if best_key is None or key > best_key:
+            best_key = key
+            best_policy = pol
+    return best_policy
+
+
+def peek_quota_period(child_id, timezone_name, db=None):
+    """Read-only quota period resolution matching quota_period() without mutating SQLite."""
+    from uuid import uuid5, NAMESPACE_URL
+    from zoneinfo import ZoneInfo
+    day = stamp().astimezone(ZoneInfo(timezone_name)).date()
+    if db is not None:
+        from shared.quota_period import advance
+        row = db.get(m.QuotaPeriodState, str(child_id))
+        value = advance(json.loads(row.document) if row else None, stamp(), timezone_name)
+        day = datetime.fromisoformat(value['day']).date()
+    return str(uuid5(NAMESPACE_URL, f'mmt-quota:{child_id}:{day.isoformat()}')), day
+
+
 def publish_policy(db, account, device, policy, ip):
     old = latest_policy(db, device.id)
     if (str(policy.parent_id), str(policy.child_id), str(policy.device_id)) != (device.parent_id, device.child_id, device.id):
@@ -88,9 +118,14 @@ def publish_policy(db, account, device, policy, ip):
         raise HTTPException(422, 'Unconfigured signing key ID')
     if db.get(m.PolicyRecord, str(policy.policy_id)):
         raise HTTPException(409, 'Policy ID already exists')
-    # Freeze this child's current reset boundary before a zone can change.
+    # Freeze this child's current reset boundary before a zone can change, and
+    # keep the household's persisted timezone aligned with published policies.
     old_policy = SignedPolicyEnvelope.model_validate_json(old.envelope).policy if old else policy
     quota_period(device.child_id, old_policy.timezone, db)
+    if account is not None and account.household_id:
+        household = db.get(m.Household, account.household_id)
+        if household is not None and household.timezone != policy.timezone:
+            household.timezone = policy.timezone
     envelope = sign_policy(policy, private_key)
     db.add(m.PolicyRecord(id=str(policy.policy_id), device_id=device.id,
                           version=policy.policy_version, envelope=envelope.model_dump_json()))

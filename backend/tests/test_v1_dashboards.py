@@ -540,3 +540,63 @@ def test_reports_distinguish_missing_telemetry_from_confirmed_zero_usage(server)
     assert after['daily'][0]['has_telemetry'] is False
 
 
+def test_reports_use_active_policy_timezone_and_quota_period_state_for_non_default_zone(server, monkeypatch):
+    """F-P1-06 regression: core_reports.report() must derive timezone and today_period from
+    the active policy / QuotaPeriodState rather than static v1_households.timezone so reports
+    and today_quota match heartbeat() usage & grants when policy.timezone != Asia/Ho_Chi_Minh."""
+    from datetime import datetime, timezone as dt_tz
+    from test_server_core import policy_data
+
+    client, sessions, ids = server
+    # Pick a UTC instant where Asia/Ho_Chi_Minh (UTC+7 -> 2026-12-24) and
+    # Pacific/Honolulu (UTC-10 -> 2026-12-23) fall on DIFFERENT calendar dates.
+    fixed_utc = datetime(2026, 12, 24, 1, 0, 0, tzinfo=dt_tz.utc)
+    monkeypatch.setattr(core, 'stamp', lambda: fixed_utc)
+
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+
+    pol = policy_data(ids, tokens, version=1)
+    pol['timezone'] = 'Pacific/Honolulu'
+    pol['issued_at'] = fixed_utc.isoformat()
+    pol['expires_at'] = (fixed_utc + timedelta(days=7)).isoformat()
+    pub = client.put(f"/api/v1/devices/{tokens['device_id']}/policy", headers=parent, json=pol)
+    assert pub.status_code == 200, pub.text
+
+    # Issue +15m grant and send heartbeat using Pacific/Honolulu period (2026-12-23).
+    cmd_res = client.post(
+        f"/api/v1/devices/{tokens['device_id']}/commands",
+        headers=parent, json={'action': 'add_15m'},
+    )
+    assert cmd_res.status_code == 200, cmd_res.text
+    honolulu_period = cmd_res.json()['period_id']
+    assert honolulu_period == str(uuid5(NAMESPACE_URL, f"mmt-quota:{ids['child']}:2026-12-23"))
+
+    hb = client.post('/api/v1/heartbeat', headers=bearer(tokens), json={
+        'device_id': tokens['device_id'],
+        'child_id': ids['child'],
+        'ts': fixed_utc.isoformat(),
+        'policy_version': 1,
+        'period_id': honolulu_period,
+        'local_used_seconds': 600,
+        'last_command_sequence': 0,
+        'tray_visible': True,
+    })
+    assert hb.status_code == 200, hb.text
+    hb_quota = hb.json()['quota']
+    assert hb_quota['day'] == '2026-12-23'
+    assert hb_quota['used_seconds'] == 600
+    assert hb_quota['limit_seconds'] == 5400 + 900
+
+    # Report MUST match Pacific/Honolulu timezone, day, used_seconds, and +15m grant!
+    rep = client.get(f"/api/v1/children/{ids['child']}/reports").json()
+    assert rep['timezone'] == 'Pacific/Honolulu'
+    assert rep['today_quota']['day'] == '2026-12-23'
+    assert rep['today_quota']['used_seconds'] == 600
+    assert rep['today_quota']['grant_seconds'] == 900
+    assert rep['today_quota']['effective_limit_seconds'] == hb_quota['limit_seconds']
+    assert rep['today_quota']['remaining_seconds'] == hb_quota['remaining_seconds']
+    assert rep['today_quota']['has_telemetry'] is True
+
+
+

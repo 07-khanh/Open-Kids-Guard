@@ -37,6 +37,18 @@ def cleanup(db, instant=None):
     db.query(m.Session).filter(m.Session.expires < instant).delete(synchronize_session=False)
     db.query(m.ExtensionCredential).filter(m.ExtensionCredential.expires < instant).delete(synchronize_session=False)
     db.query(m.LoginRate).filter(m.LoginRate.window < instant - DAY).delete(synchronize_session=False)
+    # Prune expired short-lived access tokens immediately and long-expired refresh
+    # tokens (>90d past expiry), keeping active tokens and unexpired used refresh
+    # tokens intact for refresh-reuse detection and offline deletion wipe delivery.
+    pruned_access = db.query(m.DeviceToken).filter(
+        m.DeviceToken.kind == 'access',
+        m.DeviceToken.expires < instant,
+    ).delete(synchronize_session=False)
+    pruned_refresh = db.query(m.DeviceToken).filter(
+        m.DeviceToken.kind == 'refresh',
+        m.DeviceToken.expires < cutoff,
+    ).delete(synchronize_session=False)
+    counts['v1_device_tokens'] = pruned_access + pruned_refresh
     return counts
 
 

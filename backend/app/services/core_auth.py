@@ -42,27 +42,62 @@ def transaction(db=Depends(database.get_db)):
 
 
 def login(db, username, password, ip):
-    instant = now()
-    limit_login_ip(db, ip)
-    account = db.query(m.Account).filter_by(username=username).first()
-    if account and account.locked_until > instant:
+    # Phase 1: short BEGIN IMMEDIATE to enforce IP rate limit and lockout check.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        instant = now()
+        limit_login_ip(db, ip)
+        account = db.query(m.Account).filter_by(username=username).first()
+        if account and account.role == 'child-view':
+            db.commit()
+            raise HTTPException(401, 'Use device-bound child login')
+        if account and account.locked_until > instant:
+            db.commit()
+            raise HTTPException(429, 'Account temporarily locked')
+        account_id = account.id if account else None
+        target_hash = account.password_hash if account else DUMMY_HASH
         db.commit()
-        raise HTTPException(429, 'Account temporarily locked')
-    valid = PASSWORD.verify(password, account.password_hash if account else DUMMY_HASH)
-    if not valid or account is None:
-        if account:
-            if account.locked_until:
-                account.failures, account.locked_until = 0, 0
-            account.failures += 1
-            if account.failures >= 5:
-                account.locked_until = instant + 900
-        db.commit()  # Failure evidence must survive the HTTP exception.
-        raise HTTPException(401, 'Invalid credentials')
-    account.failures, account.locked_until = 0, 0
-    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    db.add(m.Session(digest=digest(token), account_id=account.id,
-                     csrf_digest=digest(csrf), expires=instant + 43200))
-    return token, csrf
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    # Phase 2: CPU/memory-intensive Argon2id verification OUTSIDE SQLite write lock.
+    valid = PASSWORD.verify(password, target_hash)
+
+    # Phase 3: short BEGIN IMMEDIATE to record failure/lockout or create session.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        instant = now()
+        account = db.get(m.Account, account_id) if account_id is not None else None
+        if account and account.locked_until > instant:
+            db.commit()
+            raise HTTPException(429, 'Account temporarily locked')
+        if not valid or account is None:
+            if account:
+                if account.locked_until:
+                    account.failures, account.locked_until = 0, 0
+                account.failures += 1
+                if account.failures >= 5:
+                    account.locked_until = instant + 900
+            db.commit()  # Failure evidence must survive the HTTP exception.
+            raise HTTPException(401, 'Invalid credentials')
+        account.failures, account.locked_until = 0, 0
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        db.add(m.Session(digest=digest(token), account_id=account.id,
+                         csrf_digest=digest(csrf), expires=instant + 43200))
+        db.commit()
+        return token, csrf
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        raise
 
 
 def read_transaction(db=Depends(database.get_db)):
@@ -105,6 +140,12 @@ def read_principal(request: Request, db=Depends(read_transaction)):
 
 
 def parent(account=Depends(principal)):
+    if account.role != 'parent':
+        raise HTTPException(403, 'Parent required')
+    return account
+
+
+def read_parent(account=Depends(read_principal)):
     if account.role != 'parent':
         raise HTTPException(403, 'Parent required')
     return account
@@ -168,7 +209,7 @@ def rotate(db, token):
     if record.revoked or record.expires <= now() or device is None:
         raise HTTPException(401, 'Expired or revoked refresh token')
     record.used = 1
-    db.query(m.DeviceToken).filter_by(family=record.family, kind='access').update({'revoked': 1})
+    db.query(m.DeviceToken).filter_by(family=record.family, kind='access', revoked=0).update({'revoked': 1})
     return issue_tokens(db, device, record.family)
 
 
@@ -186,7 +227,7 @@ def limit_login_ip(db, ip):
         raise HTTPException(429, 'IP login limit; retry after fifteen minutes')
 
 
-def extension(request: Request, db=Depends(transaction)):
+def _resolve_extension(request: Request, db):
     scheme, _, token = request.headers.get('authorization', '').partition(' ')
     record = db.get(m.ExtensionCredential, digest(token)) if scheme.lower() == 'bearer' else None
     device = db.query(m.Device).filter_by(id=record.device_id, revoked=0).first() if record else None
@@ -194,6 +235,14 @@ def extension(request: Request, db=Depends(transaction)):
         raise HTTPException(401, 'Valid extension credential required')
     request.state.extension_credential = record
     return device
+
+
+def extension(request: Request, db=Depends(transaction)):
+    return _resolve_extension(request, db)
+
+
+def read_extension(request: Request, db=Depends(read_transaction)):
+    return _resolve_extension(request, db)
 
 
 def issue_extension(db, account, session):

@@ -391,3 +391,61 @@ def test_wipe_local_data_completes_wipe_ack_before_service_teardown(server, cach
     assert 'wipe_token' not in (cache.get('wiped') or {})
     assert client.get('/api/v1/deletions').json()[0]['status'] == 'applied'
 
+
+def test_retention_prunes_expired_device_tokens_and_bounds_deletion_wipe_digests(server):
+    """F-P1-05 regression: retention.cleanup() must prune expired access tokens and long-expired
+    refresh tokens without breaking active auth or unexpired refresh-reuse detection, and
+    delete_child() must bound v1_deletion_wipes.delivery_digests even after many rotations."""
+    client, sessions, ids = server
+    headers = login(client)
+    tokens, _ = enroll(client, ids, headers)
+    device_id = tokens['device_id']
+
+    # Rotate tokens 30 times (creating 62 total DeviceToken rows in one family).
+    current = tokens
+    prev_refresh = None
+    first_refresh = tokens['refresh_token']
+    for _ in range(30):
+        prev_refresh = current['refresh_token']
+        res = client.post('/api/v1/auth/refresh', json={'refresh_token': current['refresh_token']})
+        assert res.status_code == 200
+        current = res.json()
+
+    # Backdate old expired access tokens (>1h ago) and very old expired refresh tokens (>95d ago),
+    # while keeping first_refresh unexpired (for reuse detection check) and current active.
+    now_ts = auth.now()
+    with sessions.begin() as db:
+        rows = db.query(m.DeviceToken).filter_by(device_id=device_id).all()
+        assert len(rows) == 62
+        first_digest = auth.digest(first_refresh)
+        prev_digest = auth.digest(prev_refresh)
+        cur_access_digest = auth.digest(current['access_token'])
+        cur_refresh_digest = auth.digest(current['refresh_token'])
+        old_refresh_marked = 0
+        for row in rows:
+            if row.kind == 'access' and row.digest != cur_access_digest:
+                row.expires = now_ts - 3600
+            elif row.kind == 'refresh' and row.digest not in {first_digest, prev_digest, cur_refresh_digest}:
+                if old_refresh_marked < 20:
+                    row.expires = now_ts - 95 * retention.DAY
+                    old_refresh_marked += 1
+
+    with sessions.begin() as db:
+        counts = retention.cleanup(db, now_ts)
+    assert counts.get('v1_device_tokens', 0) >= 50, f'Expired device tokens were not pruned: {counts}'
+
+    # Active access token still works.
+    assert client.get('/api/v1/agent/status', headers=bearer(current)).status_code == 200
+
+    # Delete child -> delivery_digests must stay small/bounded AND authorize both current and prev refresh.
+    deleted = client.delete(f"/api/v1/children/{ids['child']}", headers=headers)
+    assert deleted.status_code == 200
+    with sessions() as db:
+        wipe = db.get(m.DeletionWipe, device_id)
+        assert wipe is not None
+        digests = json.loads(wipe.delivery_digests)
+        assert len(digests) <= 10, f'delivery_digests grew unbounded ({len(digests)} entries)'
+    assert client.get(f'/api/v1/agent/deletion/{device_id}', headers={'Authorization': 'Bearer ' + current['refresh_token']}).status_code == 200
+    assert client.get(f'/api/v1/agent/deletion/{device_id}', headers={'Authorization': 'Bearer ' + prev_refresh}).status_code == 200
+
+

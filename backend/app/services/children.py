@@ -126,7 +126,7 @@ def get_active_child(request: Request, db: Session):
 
 
 # v1 PIN state lives in SQLite, separate from the legacy in-memory flow above.
-def set_device_pin(db, device, pin):
+def set_device_pin(db, device, pin, *, pin_hash=None, account_password_hash=None):
     import secrets
     from .. import core_models as m
     from . import core_auth as auth
@@ -134,15 +134,16 @@ def set_device_pin(db, device, pin):
     if record is None:
         record = m.ChildPIN(device_id=device.id)
         db.add(record)
-    record.pin_hash = auth.PASSWORD.hash(pin)
+    record.pin_hash = pin_hash if pin_hash is not None else auth.PASSWORD.hash(pin)
     record.failures, record.locked_until = 0, 0
     # A child-view principal contains no usable password. PINs are per device.
     account = db.query(m.Account).filter_by(role='child-view', child_id=device.child_id,
                                            parent_id=device.parent_id).first()
     if account is None:
+        pw_hash = account_password_hash if account_password_hash is not None else auth.hash_password(secrets.token_urlsafe(32))
         db.add(m.Account(username='child-' + device.child_id, role='child-view',
             child_id=device.child_id, parent_id=device.parent_id,
-            password_hash=auth.hash_password(secrets.token_urlsafe(32))))
+            password_hash=pw_hash))
     revoke_child_access(db, device.id)
 
 
@@ -155,29 +156,63 @@ def revoke_child_access(db, device_id):
 
 def login_device_pin(db, device_id, pin, ip):
     import secrets
+    from sqlalchemy import text
     from .. import core_models as m
     from . import core_auth as auth
-    instant = auth.now()
-    auth.limit_login_ip(db, ip)
-    device = db.query(m.Device).filter_by(id=str(device_id), revoked=0).first()
-    record = db.get(m.ChildPIN, str(device_id)) if device else None
-    if record and record.locked_until > instant:
+
+    # Phase 1: short BEGIN IMMEDIATE to enforce IP rate limit and lockout state.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        instant = auth.now()
+        auth.limit_login_ip(db, ip)
+        device = db.query(m.Device).filter_by(id=str(device_id), revoked=0).first()
+        record = db.get(m.ChildPIN, str(device_id)) if device else None
+        if record and record.locked_until > instant:
+            db.commit()
+            raise HTTPException(429, 'PIN temporarily locked')
+        target_hash = record.pin_hash if record else auth.DUMMY_HASH
         db.commit()
-        raise HTTPException(429, 'PIN temporarily locked')
-    valid = auth.PASSWORD.verify(pin, record.pin_hash if record else auth.DUMMY_HASH)
-    account = db.query(m.Account).filter_by(role='child-view', child_id=device.child_id,
-        parent_id=device.parent_id).first() if device else None
-    if not valid or record is None or account is None:
-        if record:
-            if record.locked_until:
-                record.failures, record.locked_until = 0, 0
-            record.failures += 1
-            if record.failures >= 5:
-                record.locked_until = instant + 900
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    # Phase 2: CPU/memory-intensive Argon2id verification OUTSIDE SQLite write lock.
+    valid = auth.PASSWORD.verify(pin, target_hash)
+
+    # Phase 3: short BEGIN IMMEDIATE to record failure/lockout or create session.
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    db.execute(text('PRAGMA secure_delete=ON'))
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        instant = auth.now()
+        device = db.query(m.Device).filter_by(id=str(device_id), revoked=0).first()
+        record = db.get(m.ChildPIN, str(device_id)) if device else None
+        if record and record.locked_until > instant:
+            db.commit()
+            raise HTTPException(429, 'PIN temporarily locked')
+        account = db.query(m.Account).filter_by(role='child-view', child_id=device.child_id,
+            parent_id=device.parent_id).first() if device else None
+        if not valid or record is None or account is None:
+            if record:
+                if record.locked_until:
+                    record.failures, record.locked_until = 0, 0
+                record.failures += 1
+                if record.failures >= 5:
+                    record.locked_until = instant + 900
+            db.commit()
+            raise HTTPException(401, 'Invalid device or PIN')
+        record.failures, record.locked_until = 0, 0
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        db.add(m.Session(digest=auth.digest(token), csrf_digest=auth.digest(csrf),
+            account_id=account.id, device_id=device.id, expires=instant + 43200))
         db.commit()
-        raise HTTPException(401, 'Invalid device or PIN')
-    record.failures, record.locked_until = 0, 0
-    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    db.add(m.Session(digest=auth.digest(token), csrf_digest=auth.digest(csrf),
-        account_id=account.id, device_id=device.id, expires=instant + 43200))
-    return token, csrf
+        return token, csrf
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        raise
