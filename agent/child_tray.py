@@ -772,9 +772,9 @@ class ChildTray:
                 from pydantic import TypeAdapter
                 from shared.contracts.base import ProcessName
                 if pid := foreground_pid(max_idle_ms=300000):
+                    fg_pid = int(pid)
                     try:
                         foreground_app = TypeAdapter(ProcessName).validate_python(psutil.Process(pid).name())
-                        fg_pid = int(pid)
                     except (ValueError, psutil.Error):
                         pass
             with self.sample_lock:

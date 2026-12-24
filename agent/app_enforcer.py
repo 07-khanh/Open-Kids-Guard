@@ -1,11 +1,34 @@
 """F2 executable identity and process enforcement; no network or GUI imports."""
 import hashlib
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
+from shared.contracts.base import process_name as _validate_process_name
+
+
+def canonical_process_subject(name: str | None, fallback: str | None = None) -> str:
+    """Return a valid ProcessName for notices/events, preferring enrolled rule names."""
+    for candidate in (name, fallback):
+        if isinstance(candidate, str) and candidate:
+            try:
+                return _validate_process_name(candidate)
+            except ValueError:
+                pass
+    if isinstance(name, str) and name:
+        base = name.replace("\\", "/").rsplit("/", 1)[-1]
+        stem = base[:-4] if base.lower().endswith(".exe") else base
+        cleaned = re.sub(r"[^A-Za-z0-9_. +()-]+", "_", stem).lstrip(". +()-")
+        if cleaned:
+            candidate = cleaned[:123] + ".exe"
+            try:
+                return _validate_process_name(candidate)
+            except ValueError:
+                pass
+    return "unknown-app.exe"
 
 
 class IdentityFault(OSError):
@@ -223,12 +246,10 @@ class AppEnforcer:
 
     def resolve_digest(self, name, *, pid=None, processes=None):
         """Resolve a foreground executable's SHA-256 without storing paths."""
-        if not name:
-            return None
-        key = name.casefold()
+        key = name.casefold() if isinstance(name, str) and name else None
         if pid is not None:
             cached = self._pid_digests.get(pid)
-            if cached and cached[0] == key:
+            if cached and (key is None or cached[0] == key):
                 return cached[1]
         if processes is not None:
             fallback = None
@@ -236,14 +257,17 @@ class AppEnforcer:
                 try:
                     proc_pid = getattr(process, "pid", None)
                     proc_name = process.name()
-                    if not proc_name or proc_name.casefold() != key:
+                    if key is not None:
+                        if not proc_name or proc_name.casefold() != key:
+                            continue
+                    elif pid is None or proc_pid != pid:
                         continue
                     filename = process.exe()
                     if not filename:
                         continue
                     digest = self.hashes.digest(filename)
-                    if proc_pid is not None:
-                        self._pid_digests[proc_pid] = (key, digest)
+                    if proc_pid is not None and proc_name:
+                        self._pid_digests[proc_pid] = (proc_name.casefold(), digest)
                     if pid is not None and proc_pid == pid:
                         return digest
                     if fallback is None:
@@ -252,9 +276,18 @@ class AppEnforcer:
                     continue
             if fallback is not None:
                 return fallback
-        digests = self._name_digests.get(key)
-        if digests and len(digests) == 1:
-            return next(iter(digests))
+        if key is not None:
+            digests = self._name_digests.get(key)
+            if digests and len(digests) == 1:
+                return next(iter(digests))
+        return None
+
+    def enrolled_name_for_digest(self, digest: str | None) -> str | None:
+        if not digest:
+            return None
+        for rule in self.rules:
+            if rule.sha256 == digest:
+                return rule.process_name
         return None
 
     def decision(self, name, digest):
@@ -263,7 +296,8 @@ class AppEnforcer:
         name_key = name.casefold()
         for rule in self.rules:
             if rule.action in {"block", "ask"} and (rule.process_name.casefold() == name_key or rule.sha256 == digest):
-                return AppDecision(name, "Ứng dụng bị chặn theo quy tắc của phụ huynh")
+                subject = canonical_process_subject(name, fallback=rule.process_name)
+                return AppDecision(subject, "Ứng dụng bị chặn theo quy tắc của phụ huynh")
         # Explicit per-app daily limits match by enrolled hash or process name
         # so renaming an enrolled executable across multiple filenames cannot
         # mint a fresh daily budget.
@@ -277,7 +311,8 @@ class AppEnforcer:
             names = {name_key, rule.process_name.casefold()}
             used = max(self.used_hash(rule.sha256), sum(self.used_seconds(target) for target in names))
             if used >= rule.daily_limit_seconds:
-                return AppDecision(name, "Ứng dụng đã hết thời gian sử dụng hôm nay")
+                subject = canonical_process_subject(name, fallback=rule.process_name)
+                return AppDecision(subject, "Ứng dụng đã hết thời gian sử dụng hôm nay")
         # Shared desktop application-group budgets apply across all enrolled
         # binaries assigned to that group (still bounded by overall daily quota).
         for rule in matched_rules:
@@ -289,7 +324,8 @@ class AppEnforcer:
             if group_rule is None or group_rule.daily_limit_seconds is None:
                 continue
             if self.used_group(group_key) >= group_rule.daily_limit_seconds:
-                return AppDecision(name, f"Nhóm ứng dụng ({group_key}) đã hết thời gian sử dụng hôm nay")
+                subject = canonical_process_subject(name, fallback=rule.process_name)
+                return AppDecision(subject, f"Nhóm ứng dụng ({group_key}) đã hết thời gian sử dụng hôm nay")
         # Unknown programs remain allowed. A familiar filename is never proof of
         # an allow rule; explicit blocks above always win over allow identities.
         return None
@@ -324,9 +360,14 @@ class AppEnforcer:
                         raise IdentityFault("executable_changed")
                     if not permitted():
                         return
-                    notice(decision)
+                    subject = canonical_process_subject(decision.name)
+                    safe_decision = (
+                        decision if subject == decision.name
+                        else AppDecision(subject, decision.reason, decision.author)
+                    )
+                    notice(safe_decision)
                     process.terminate()
-                    blocked(name)
+                    blocked(subject)
             except psutil.NoSuchProcess:
                 continue
             except (psutil.AccessDenied, OSError):

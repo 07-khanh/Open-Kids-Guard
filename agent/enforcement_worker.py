@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from shared.contracts.events import ActivityEvent, ClockTamperEvent
-from agent.app_enforcer import AppDecision, AppEnforcer
+from agent.app_enforcer import AppDecision, AppEnforcer, canonical_process_subject
 from agent.time_enforcer import TimePolicy
 
 
@@ -73,15 +73,17 @@ class EnforcementWorker:
             return self.counter.state.trusted_time
 
     def event(self, kind, subject="mmt-agent.exe"):
+        safe_subject = canonical_process_subject(subject) if kind in {"app_start", "app_stop", "blocked_app"} else subject
         self.activity_sink(ActivityEvent(ts=self._current_trusted_time(),
             device_id=self.policy.device_id, child_id=self.policy.child_id,
-            type=kind, subject=subject, duration_sec=0, policy_id=self.policy.policy_id))
+            type=kind, subject=safe_subject, duration_sec=0, policy_id=self.policy.policy_id))
 
-    def _resolve_foreground_digest(self, name):
-        if not name:
+    def _resolve_foreground_digest(self, name, *, pid=None):
+        if pid is None:
+            pid = self.foreground_pid()
+        if not name and pid is None:
             return None
-        pid = self.foreground_pid()
-        key = (pid, name.casefold())
+        key = (pid, name.casefold() if name else "")
         cached = self._foreground_digest_cache
         if cached is not None and cached[0] == key and cached[1] is not None:
             return cached[1]
@@ -121,7 +123,7 @@ class EnforcementWorker:
         else:
             event = ActivityEvent(
                 ts=ts, device_id=self.policy.device_id, child_id=self.policy.child_id,
-                type='app_stop', subject=value, duration_sec=seconds,
+                type='app_stop', subject=canonical_process_subject(value), duration_sec=seconds,
                 policy_id=self.policy.policy_id,
             )
             self.activity_sink(event)
@@ -187,6 +189,11 @@ class EnforcementWorker:
         else:
             delta = max(0.0, current_used - previous_used)
         name = self.foreground() if observation.unlocked and observation.idle_seconds < 300 else None
+        if not name and observation.unlocked and observation.idle_seconds < 300:
+            fg_pid = self.foreground_pid()
+            if fg_pid is not None:
+                fg_digest = self._resolve_foreground_digest(None, pid=fg_pid)
+                name = self.apps.enrolled_name_for_digest(fg_digest)
         domain = self.browser_timing.active(name) if self.browser_timing else None
         target = ('domain', domain) if domain else (('app', name) if name else None)
         if target is None:

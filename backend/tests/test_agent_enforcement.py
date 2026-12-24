@@ -1047,3 +1047,117 @@ def test_time_enforcer_lock_remains_stable_and_serializes_concurrent_access(tmp_
     assert enforcer._lock is original_lock
     assert enforcer.policy.weekday_seconds == 7200
 
+
+def test_renamed_blocked_executable_with_special_or_unicode_chars_still_terminates_without_crashing(tmp_path):
+    """F-P0-02 regression: renaming a SHA-256-blocked binary to characters outside
+    ProcessName (e.g., '#game.exe', 'tròchơi.exe', >127 chars) must still terminate
+    the process and emit valid notices/events without crashing EnforcementWorker."""
+    from shared.contracts.ipc import BlockExplanation
+
+    payload = b"roblox-blocked-binary"
+    digest = hashlib.sha256(payload).hexdigest()
+    long_name = ("g" * 130) + ".exe"
+    files = {}
+    for bad_name in ("#game.exe", "tròchơi.exe", long_name):
+        p = tmp_path / bad_name
+        p.write_bytes(payload)
+        proc_obj = Process(p, name=bad_name)
+        proc_obj.pid = 100 + len(files)
+        files[bad_name] = proc_obj
+
+    eng = TimeEnforcer.provision(TimePolicy(3600, 3600, "1" * 336), MONDAY, monotonic=0.0, observation=ACTIVE)
+    pol = SimpleNamespace(
+        daily_quotas=SimpleNamespace(weekday_seconds=3600, weekend_seconds=3600),
+        weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh",
+        expires_at=MONDAY + timedelta(days=7), device_id=uuid4(), child_id=uuid4(),
+        policy_id=uuid4(),
+        app_rules=(AppRule(process_name="roblox.exe", sha256=digest, action="block"),),
+        app_group_rules=(),
+    )
+    events, notices = [], []
+
+    def strict_notice(decision):
+        # Mirror CompanionBridge.send() validating BlockExplanation.subject against ProcessName.
+        explanation = BlockExplanation(
+            explanation_id=uuid4(), session_id=uuid4(), target_type="app",
+            subject=decision.name, reason_code="parent_rule",
+            rule_author="parent", policy_id=pol.policy_id,
+        )
+        notices.append(explanation)
+
+    inst = EnforcementWorker(
+        policy=pol, counter=eng,
+        store=CounterStore(tmp_path / "bad-names", SimpleNamespace(protect=lambda v: v)),
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: None),
+        processes=lambda: list(files.values()),
+        activity_sink=events.append, security_sink=lambda _: None,
+        tray=SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=strict_notice),
+    )
+    inst.scan_apps()
+    for bad_name, proc in files.items():
+        assert proc.terminated, f"Blocked binary renamed to {bad_name!r} was not terminated"
+    blocked_events = [e for e in events if e.type == "blocked_app"]
+    assert len(blocked_events) == 3
+    assert all(e.subject == "roblox.exe" for e in blocked_events)
+    assert len(notices) == 3
+    assert all(n.subject == "roblox.exe" for n in notices)
+
+
+def test_per_app_budget_cannot_be_bypassed_by_special_char_filename_via_foreground_pid(tmp_path):
+    """F-P0-02 adjacent regression: renaming a budgeted binary to '#tròchơi.exe' must still
+    charge its enrolled SHA-256 budget via foreground_pid and terminate on exhaustion."""
+    from agent.app_enforcer import AppTiming
+    from agent.local_cache import LocalCache
+    from shared.contracts.ipc import BlockExplanation
+
+    payload = b"budgeted-game-binary"
+    digest = hashlib.sha256(payload).hexdigest()
+    renamed = tmp_path / "#tròchơi.exe"
+    renamed.write_bytes(payload)
+    proc = Process(renamed, name="#tròchơi.exe")
+    proc.pid = 4242
+
+    cache = LocalCache(tmp_path / "special-budget", SimpleNamespace(protect=lambda v: v, unprotect=lambda v: v))
+    app_timing = AppTiming(cache)
+    eng = TimeEnforcer.provision(TimePolicy(7200, 7200, "1" * 336), MONDAY, monotonic=0.0, observation=ACTIVE)
+    pol = SimpleNamespace(
+        daily_quotas=SimpleNamespace(weekday_seconds=7200, weekend_seconds=7200),
+        weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh",
+        expires_at=MONDAY + timedelta(days=7), device_id=uuid4(), child_id=uuid4(),
+        policy_id=uuid4(),
+        app_rules=(AppRule(process_name="game.exe", sha256=digest, action="allow", daily_limit_seconds=600),),
+        app_group_rules=(),
+    )
+    events, notices = [], []
+
+    def strict_notice(decision):
+        notices.append(BlockExplanation(
+            explanation_id=uuid4(), session_id=uuid4(), target_type="app",
+            subject=decision.name, reason_code="parent_rule",
+            rule_author="parent", policy_id=pol.policy_id,
+        ))
+
+    inst = EnforcementWorker(
+        policy=pol, counter=eng,
+        store=CounterStore(tmp_path / "special-budget-store", SimpleNamespace(protect=lambda v: v)),
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: None),
+        processes=lambda: [proc],
+        activity_sink=events.append, security_sink=lambda _: None,
+        tray=SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=strict_notice),
+        foreground=lambda: None,  # ChildTray omits invalid ProcessName, but sends foreground_pid
+        foreground_pid=lambda: 4242,
+    )
+    inst.app_timing = app_timing
+
+    t = 0
+    for _ in range(150):
+        t += 4
+        inst.step(monotonic=t, wall_time=MONDAY + timedelta(seconds=t), scan_apps=False)
+    assert app_timing.used_hash(inst.counter.state.period, digest) == 600
+    inst.scan_apps()
+    assert proc.terminated
+    assert any(e.type == "blocked_app" and e.subject == "game.exe" for e in events)
+    assert any(n.subject == "game.exe" for n in notices)
+    cache.close()
+
+

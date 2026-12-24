@@ -140,22 +140,9 @@ All findings below are **Confirmed** by direct source inspection and/or live exe
 - **Complexity:** Medium (0.5 day)
 - **Relevant Regression Tests:** New tests in `backend/tests/test_binding_flow.py` and `test_guided_onboarding.py` asserting refusal/relocation when `service_exe` is user-writable, `ca_file` staged inside `data_dir`, and `sc.exe` command arguments.
 
-#### `F-P0-02` — Unprivileged Child Can Bypass SHA-256 App Blocking and Permanently Kill `OGKAgentService` via `.exe` Filename Characters
-- **Severity:** `P0` · **Status:** Confirmed
-- **Component & Locations:**
-  - `agent/app_enforcer.py:310-335`
-  - `agent/loopback.py:101-104`
-  - `agent/enforcement_worker.py:67-70, 238-239, 262-265`
-  - `shared/contracts/base.py:43-46`
-  - `agent/windows_service.py:63-65`
-- **Description:** `shared/contracts/base.py:43-46` restricts `ProcessName` to `r"[A-Za-z0-9_][A-Za-z0-9_. +()-]{0,122}\.exe"`. Windows allows many valid filename characters outside this regex (`#`, `!`, `@`, `$`, `&`, `[`, `]`, `~`, leading `.`/`-`, Vietnamese/Unicode letters, or >127-char names). When a child renames a SHA-256-blocked executable to `#game.exe` or `tròchơi.exe`, `AppEnforcer.scan()` matches by SHA-256, calls `notice(decision)` *before* `process.terminate()`, and `CompanionBridge.send()` raises an uncaught `pydantic.ValidationError` (and `blocked(name)` → `ActivityEvent` raises the same error). `AppEnforcer.scan()` only catches `(psutil.NoSuchProcess, psutil.AccessDenied, OSError)`. The unhandled `ValidationError` cancels `EnforcementWorker`, exits `AgentService.run()` (restoring unfiltered DNS), and `SvcDoRun()` catches `Exception` and returns cleanly without SCM restart.
-- **Concrete Evidence:** Verified directly in `agent/app_enforcer.py:320-335`: line 327 calls `notice(decision)` before line 328 `process.terminate()`; `except` clauses at lines 330-332 omit `ValueError`/`ValidationError`. Contrast `agent/child_tray.py:776-778`, which explicitly catches `ValueError` for `ProcessName`.
-- **Impact:** Complete bypass of F2.1 app blocking **plus** permanent termination of all time, schedule, app, and DNS enforcement by an unprivileged child user.
-- **Recommended Remediation:**
-  1. When a rule matches by enrolled SHA-256 (`rule.sha256`), use the enrolled canonical `rule.process_name` (guaranteed valid `ProcessName`) as the `BlockExplanation`/`ActivityEvent` subject when the observed basename fails `ProcessName` validation (falling back to a sanitized safe basename or `"unknown-app.exe"`).
-  2. Never let a notice/event validation error prevent `process.terminate()` or crash `_app_loop()`; validate/sanitize before calling `notice()`/`blocked()`, and handle non-visibility `ValueError` safely with a diagnostic log.
-- **Complexity:** Small (0.25 day)
-- **Relevant Regression Tests:** Add regression in `backend/tests/test_agent_enforcement.py` renaming a SHA-256-blocked binary to `#game.exe` and `tròchơi.exe`, asserting termination succeeds, a valid notice + `blocked_app` event are emitted, and the worker keeps running.
+#### `F-P0-02` — **[RESOLVED in Wave 1]** Unprivileged Child Can Bypass SHA-256 App Blocking and Permanently Kill `OGKAgentService` via `.exe` Filename Characters
+- **Severity:** `P0` · **Status:** **Resolved & Verified (2026-12-24)**
+- **Resolution:** Added `canonical_process_subject()` in `agent/app_enforcer.py` (preferring valid `ProcessName`, falling back to enrolled `rule.process_name` on SHA-256 matches, then strict ASCII sanitization / `"unknown-app.exe"`), applied it in `AppEnforcer.decision()`, `AppEnforcer.scan()`, and `EnforcementWorker.{event,_emit_interval}` so malformed/Unicode/long filenames can never raise `ValidationError` or bypass `process.terminate()`. Closed the adjacent per-app budget bypass by preserving `fg_pid` in `agent/child_tray.py:774-779` even when `ProcessName` validation fails and resolving enrolled SHA-256 by PID in `AppEnforcer.resolve_digest()` / `EnforcementWorker.step()`. Added two regression tests in `backend/tests/test_agent_enforcement.py` (`test_renamed_blocked_executable_with_special_or_unicode_chars_still_terminates_without_crashing` and `test_per_app_budget_cannot_be_bypassed_by_special_char_filename_via_foreground_pid`). Verified: `51/51` tests in `test_agent_enforcement.py` pass. *(Native Windows standard-user execution remains part of `F-P0-05`.)*
 
 #### `F-P0-03` — **[RESOLVED in Wave 1]** `TimeEnforcer` Overwrites Its Held `RLock` on Every Tick + Unlocked Cross-Thread Mutations in `SyncEngine`
 - **Severity:** `P0` · **Status:** **Resolved & Verified (2026-12-24)**
@@ -655,7 +642,7 @@ The smallest, highest-value ordered plan to reach release readiness without unne
 The following items **must** be resolved and verified before tagging a release:
 
 - [ ] **`F-P0-01`**: Eliminate `LocalSystem` installation from user-writable folders in `/kids/` + `setup_wizard.py`; fix `sc.exe failure` + `failureflag 0` + `ca_file` staging.
-- [ ] **`F-P0-02`**: Fix `AppEnforcer` `ValidationError` bypass/crash on renamed executables with special/Unicode characters.
+- [x] **`F-P0-02`**: Fix `AppEnforcer` `ValidationError` bypass/crash on renamed executables with special/Unicode characters. *(Resolved in Wave 1; live Windows confirmation in `F-P0-05`)*
 - [x] **`F-P0-03`**: Fix `TimeEnforcer` overwriting `self._lock` on every tick and unsynchronized `SyncEngine` counter mutations. *(Resolved in Wave 1)*
 - [ ] **`F-P0-04`**: Prevent arbitrary websites from hijacking the browser extension origin and exfiltrating browsing history.
 - [ ] **`F-P1-01`**: Prevent pre-revocation pairing codes from un-revoking revoked devices.
