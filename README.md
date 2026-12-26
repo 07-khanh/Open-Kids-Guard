@@ -106,8 +106,7 @@ Load `browser-extension/` unpacked in Chrome/Edge (`chrome://extensions` or `edg
 
 ---
 
-## Retired Legacy Launchers & Recovery
+## Diagnostics & Acceptance Status
 
-- `Chay_MayCon.bat` and `Chay_MayCon.sh` (legacy plain-HTTP/hosts launchers) are retired; use `OGK-Agent.exe enroll` + SCM service installation on Windows (or `python -m agent.service_cli --diagnostic` for non-Windows diagnostics).
-- `GoChan_MayCon.bat` / `GoChan_MayCon.sh` remain solely as legacy hosts-file cleanup utilities removing only `# MMT_BLOCK` loopback lines.
+- For non-Windows cross-platform diagnostics, run `python -m agent.service_cli --diagnostic` (Windows 10/11 x64 is the supported enforcement target via `OGK-Agent.exe` SCM service).
 - Full Windows 10/11 runtime validation, DPAPI/ACL checks, timing measurements, DNS/SafeSearch checks, and the two-device demonstration are tracked in [docs/windows-acceptance.md](./docs/windows-acceptance.md) and remain pending until executed with recorded evidence.
