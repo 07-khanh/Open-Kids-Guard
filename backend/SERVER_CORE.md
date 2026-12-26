@@ -1,10 +1,6 @@
 # Server database, security, RBAC and core APIs
 
-This implements the scope explicitly requested as **Milestone 2 (Server Database,
-Security, RBAC, and Core APIs)**. It corresponds to server portions of revised
-milestones 4–8 in [AGENTS.md](../AGENTS.md). It does not implement Windows service,
-agent trust/pinning, offline reconciliation, command delivery, time enforcement,
-DNS, dashboard conversion, retention/deletion workflows or release acceptance.
+Authoritative reference for the OGK-Server v1 backend (`/api/v1`, **49 HTTP endpoints + 1 WebSocket `/commands` = 50 routes**, backed by **23 `v1_*` SQLite tables / 110 columns** inventoried in [PRIVACY.md](../PRIVACY.md)). For current test baselines and release status, see [PROGRESS.md](../PROGRESS.md) and [AUDIT.md](../AUDIT.md).
 
 ## Provisioning
 
@@ -57,14 +53,17 @@ the same HTTPS origin. No third-party identity provider or telemetry is used.
 
 ## API and runtime boundary
 
-The versioned application is mounted at `/api/v1`; its OpenAPI is available at
-`/api/v1/openapi.json`. Existing routes and their schemas retain the captured
-compatibility fixtures. **Once any v1 account exists, legacy HTTP APIs return
-410 and legacy WebSocket credentials are rejected.** Old dashboards/agents need
-an API adapter before they can operate against a provisioned v1 server. Static
-portals remain available; they are not an operational v1 dashboard. Legacy
-rollover and schema migration routines are skipped for provisioned installations.
-Unprovisioned legacy development behavior is retained for existing tests.
+The versioned application is mounted at `/api/v1` (with `/api/v1/docs`,
+`/api/v1/redoc`, and `/api/v1/openapi.json` disabled by default unless
+`MMT_ENABLE_API_DOCS=1` is set). Existing legacy routes and their schemas retain
+captured compatibility fixtures (`test_api_compatibility.py`). **Once any v1
+account exists, legacy HTTP APIs return 410, legacy WebSocket credentials are
+rejected, and legacy UDP port 8889 discovery is disabled by default.** The v1
+HTML portals (`/parent/`, `/child/`, `/kids/`) consume `/api/v1` directly over
+same-origin HTTPS with security headers (`CSP`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and HTTPS
+`HSTS`). Legacy rollover and schema migration routines are skipped for
+provisioned installations.
 
 | Endpoint relative to `/api/v1` | Authentication / behavior |
 | --- | --- |
@@ -107,9 +106,12 @@ Ownership is applied in SQL queries before selecting child/device/report/audit
 resources. Child-view is read-only for activity/policy audit; admins cannot inherit
 parent permissions. Foreign keys and composite child/parent constraints protect
 the v1 ownership chain; SQLite foreign-key enforcement is enabled for v1
-transactions. Transactions use BEGIN IMMEDIATE and a ten-second busy timeout to
-serialize single-use transitions, lockout, versions and event deduplication.
-SQLite connections use WAL. Legacy tables are retained for development tests,
+transactions. Write transactions use `BEGIN IMMEDIATE` and a ten-second busy
+timeout to serialize single-use transitions, lockout, versions and event
+deduplication, while Argon2id hashing/verification executes outside `BEGIN IMMEDIATE`
+(3-phase login/PIN flow) and read-only `GET` routes, reports, and idle WebSocket
+checks use WAL `BEGIN` snapshots so urgent-command writes are never blocked.
+SQLite connections use WAL. Legacy tables are retained for compatibility tests,
 not populated from the v1 ownership model.
 
 ## Policy, events and heartbeat semantics
@@ -136,17 +138,19 @@ Reports expose attributed F3 intervals without deriving overall quota from them.
 Registrable-domain aggregation using the bundled PSL belongs to later reporting
 work; the existing contract accepts canonical hostnames, not URLs.
 
-Heartbeat returns the latest policy version and a sixty-second polling interval.
+Heartbeat returns the latest policy version, a sixty-second polling interval,
+the authoritative shared child quota snapshot, and ordered pending commands.
 Before a first heartbeat, publish a policy. The current period UUID is deterministically
 UUIDv5(`NAMESPACE_URL`, `mmt-quota:{child_uuid}:{household-local-ISO-date}`). A
 mismatched period gets 409 with `expected_period_id`. Per-device cumulative
 observations never decrease within a period and are summed per child; F3 uploads
-do not increment this counter. These are server observations, not an implementation
-of trusted-time, offline reconciliation or enforcement. Clients must preserve the
-cumulative local observation; later time/reconnect milestones must validate its
-clock/reset behavior. Pending commands are empty and command acknowledgements
-are rejected until durable command delivery is implemented. This milestone makes
-no five-second urgent-command or agent enforcement claim.
+do not increment this counter. Durable urgent commands (`lock_now`, `unlock`,
+`add_15m`, `schedule_exception`, `wipe_local_data`) and post-commit `policy_updated`
+wakeups are delivered over authenticated WSS `/api/v1/commands` (using per-device
+`asyncio.Event` wakeups and read-only WAL snapshots) with heartbeat fallback and
+durable command acknowledgements. See [offline and timing](../docs/offline-and-timing.md)
+and [lifecycle and release](../docs/lifecycle-and-release.md) for offline
+reconciliation, 90-day retention, and atomic profile erasure.
 
 ## Encryption and key rotation
 

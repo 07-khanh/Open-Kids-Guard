@@ -43,14 +43,17 @@ The extension bearer authorizes exactly these operations:
 | --- | --- |
 | `POST /api/v1/extension/pulse` | Scoped active `domain`/`browser` observation (or empty liveness signal); stores one receipt timestamp and relays the hostname transiently. Rejects URLs, text, durations and identity claims. Service observation alone measures usage. |
 | `GET /api/v1/extension/status` | Bound device ID and latest policy version only. |
+| `GET /api/v1/extension/policy` | Device-scoped navigation policy snapshot (`DomainFilter` parity, zero agent credentials) for complementary MV3 cached-page blocking ([extension-navigation-blocking.md](./extension-navigation-blocking.md)). |
 | `GET /api/v1/extension/notices` | Latest twenty blocked app/domain F3 notices for this device only. |
 
-It cannot read reports, other devices, policy bodies or agent status, submit
+It cannot read reports, other devices, signed agent policy envelopes or agent status, submit
 activity/usage/appeals, acknowledge or issue commands, rotate credentials, enroll
 or access WebSockets. Its popup displays status and notices. In v1 mode the
-extension retires its legacy redirect rules and static adult rules: the visible
-SYSTEM agent owns filtering and its immutable safety exemptions. This mode
-persists across browser restarts; reconnect after extension token expiry.
+extension pins the household HTTPS origin (`trustedOrigin` / optional `chrome.storage.managed.serverOrigin`)
+and retires its legacy redirect rules and static adult rules: the visible
+SYSTEM agent owns authoritative DNS filtering and its immutable safety exemptions,
+while MV3 rules complement it for cached-page navigation. This mode persists across
+browser restarts; reconnect after extension token expiry or browser restart.
 
 Dashboard logout/expiry does not revoke the independent extension credential or
 device access/refresh tokens, stop the SYSTEM agent, or reset counters. Extension
@@ -87,9 +90,11 @@ generation (POSIX file modes alone do not establish Windows ACLs).
 `MMT_TLS_KEY`, including when started through the Windows batch launcher. Missing
 or invalid TLS fails before listening. Uvicorn's server SSL context explicitly
 requires TLS 1.2 or newer. The original `backend.app.main:app` target remains.
-`MMT_PARENT_PASSWORD` is still required for the unprovisioned legacy launcher;
-it does not create or override a provisioned v1 account. Provision v1 accounts
-using the existing explicit database administration commands.
+When a v1 database is already provisioned (e.g. via `setup_server.py` or
+`backend.scripts.database seed`), `backend.serve` skips the legacy
+`MMT_PARENT_PASSWORD` prompt automatically; unprovisioned legacy launches still
+require it. Provision v1 accounts using `setup_server.py` or the explicit
+database administration commands.
 
 An administrator must verify certificate fingerprints and signing public keys
 through a trusted local/out-of-band channel before copying public material to
@@ -171,11 +176,10 @@ restart affected services; do not maintain overlap with a compromised key.
 
 ## Acceptance evidence and remaining Windows checks
 
-Verified 2026-11-30 on macOS, CPython 3.13.7: `.venv/bin/python -m pytest -v`
-completed with **275 passed** (26.99 seconds); the two Node extension suites
-completed with **8 passed**. Pytest reports dependency deprecations and deliberate
-TLS 1.1 test deprecations; no failures. Tests used disposable databases and
-certificates; no existing database was reset.
+Historical Milestones 5–6 baseline (2026-11-30, macOS arm64, CPython 3.13.7):
+`.venv/bin/python -m pytest -v` completed with **275 passed** (26.99 seconds);
+the two Node extension suites completed with **8 passed**. For current automated
+test baselines across tested revisions, see [PROGRESS.md](../PROGRESS.md).
 
 The Python acceptance suite covers persistent PIN/IP lockout, CSRF, ownership,
 token scoping/revocation, dashboard-independent counter advancement and native

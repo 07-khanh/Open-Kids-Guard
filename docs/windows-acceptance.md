@@ -1,6 +1,6 @@
 # Windows 10/11 x64 release acceptance and two-device demonstration
 
-Status: **not executed**. Run on both Windows 10 x64 and Windows 11 x64, using
+Status: **not executed on native Windows 10/11 `AMD64` (`F-P0-05` OPEN)**. Run on both Windows 10 x64 and Windows 11 x64, using
 Python 3.13 and declared current Chrome/Edge versions. Record actual OS builds,
 browser versions, bundle SHA-256, test date, tester, observed/expected result,
 elapsed measurement and local evidence path for every checkbox. A checklist

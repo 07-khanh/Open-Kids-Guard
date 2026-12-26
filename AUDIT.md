@@ -1,13 +1,26 @@
 # OpenGuard Kids — Comprehensive Pre-Release Audit
 
-> **Audit Date:** 2026-12-24  
-> **Audited Commit:** `d927092` (`main`)  
+> **Original Audit Date:** 2026-12-24 · **Original Audited Commit:** `d927092` (`main`)  
+> **Current Status Sync:** 2026-12-26 (post-Wave 3 & Wave 4 Stage 1; see Section 1A below)  
 > **Baseline Documents:** [SPEC.md](./SPEC.md), [AGENTS.md](./AGENTS.md), [PROGRESS.md](./PROGRESS.md), [DESIGN.md](./DESIGN.md), [PRIVACY.md](./PRIVACY.md), [shared/contracts/README.md](./shared/contracts/README.md)  
-> **Audit Policy:** Evidence-based inspection of actual production source code, packaging scripts, design assets, and live automated test execution. **No production code, tests, databases, or existing documentation were modified during this audit.**
+> **Audit Policy:** Evidence-based inspection of actual production source code, packaging scripts, design assets, and live automated test execution. Original `d927092` findings are preserved verbatim below; remediation status is tracked inline and in Section 1A / Section 8.
 
 ---
 
-## 1. Executive Summary
+## 1A. Current Release Status (Post-Wave 3 & Wave 4 Stage 1)
+
+- **Current Verdict:** **NO-GO — Release Candidate Awaiting Native Windows 10/11 `AMD64` Acceptance (`F-P0-05` OPEN).**
+- **Completed Remediation (Waves 1–3, `3b9ad85`..`3c17933`, plus Wave 4 Stage 1 fixes `546fad2`..`8dca802`):**
+  - All 4 code-level P0 defects (`F-P0-01`–`F-P0-04`) and all 16 P1 defects (`F-P1-01`–`F-P1-16`) are resolved and covered by automated regressions (with Windows-native behavior of `F-P0-01`, `F-P0-02`, `F-P1-08`, `F-P1-11`, `F-P1-16`, and `8dca802` queued for live confirmation in `F-P0-05`).
+  - 13 of 14 P2 findings (`F-P2-01`–`F-P2-11`, `F-P2-13`, `F-P2-14`) and 2 of 6 P3 findings (`F-P3-03`, `F-P3-05`) are resolved.
+- **Intentionally Deferred / Open Non-Blocking Items (Feature Freeze):**
+  - `F-P2-12` (partial): unused `chart.umd.js` and `agent/config.json` removed; legacy backend routers/tables and legacy extension test paths remain conservatively retained to preserve `test_api_compatibility.py`.
+  - `F-P3-01` (unbounded local state maps/hash cache), `F-P3-02` (minor agent/backend edge cases), `F-P3-04` (minor frontend/extension polish), and `F-P3-06` (optional bonus features: F1 task rewards and F5 TOTP 2FA) remain open/deferred.
+- **Open Release Blocker:** **`F-P0-05`** — Native Windows 10/11 x64 (`AMD64`) build, guided install/upgrade/uninstall, Chrome + Edge extension/SafeSearch, 1-hour physical stopwatch, 7-day/100-MiB harnesses, and Two-Device Demo ([docs/windows-amd64-handoff.md](./docs/windows-amd64-handoff.md)). Preliminary Wave 4 Stage 1 runs on Windows 11 **ARM64** in UTM (`546fad2`..`a4b2efd`) are recorded separately in [docs/windows-acceptance.md](./docs/windows-acceptance.md) and do not close `F-P0-05`.
+
+---
+
+## 1. Original Executive Summary (Historical Snapshot at `d927092`, 2026-12-24)
 
 ### Release-Readiness Verdict: **NO-GO (Not Ready for Release)**
 
@@ -80,7 +93,9 @@ Executed live on `HEAD` (`d927092`) on **2026-12-24**, macOS (Darwin), CPython `
 
 ---
 
-## 4. Requirement-Compliance Matrix (`SPEC.md`)
+## 4. Original Requirement-Compliance Matrix (Historical Snapshot at `d927092`)
+
+> **Historical note:** This table preserves the pre-remediation `d927092` audit baseline. For post-Wave 3 resolution status of every defect cited below (`F-P0-01`–`F-P0-04`, `F-P1-01`–`F-P1-16`, `F-P2-01`–`F-P2-14`, `F-P3-03`, `F-P3-05`), see **Section 1A**, **Section 5**, and **Section 8**. `F-P0-05` (native Windows 10/11 `AMD64` acceptance) remains **OPEN**.
 
 Status legend: `Verified (Automated)` · `Implemented — Windows x64 Verification Pending` · `Partially Compliant / Defect Found` · `Intentionally Deferred (Optional)`.
 

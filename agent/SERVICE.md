@@ -1,10 +1,11 @@
-# Milestone 5: OGK-Agent service integration
+# OGK-Agent service architecture and integration
 
-This change follows the **four-part integration scope in the user's Milestone 5
-request**. The older milestone table in ../AGENTS.md calls authentication
-Milestone 5; it has not been renumbered. No database reset, legacy migration,
-content inspection, relay, third-party telemetry, installer bundle, or complete
-server profile-deletion workflow is introduced here.
+Authoritative reference for the `LocalSystem` Windows service, user-session Tray
+Companion, authenticated `127.0.0.1:8765` IPC, and agent synchronization lifecycle.
+For guided installation (`OGK-Agent.exe setup` / `CaiDat_MayCon.bat`), see
+[README.md](../README.md) and [docs/windows-development.md](../docs/windows-development.md).
+For current test baselines and pending native `AMD64` acceptance (`F-P0-05`), see
+[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
 ## Components and trust boundaries
 
@@ -18,12 +19,18 @@ server profile-deletion workflow is introduced here.
 | Persistence | `local_cache.py`: SQLite WAL/FULL, AES-GCM values with unique nonces and record-key AAD, separately DPAPI-wrapped random data key |
 | Network | `secure_transport.py`: one HTTPX client, concurrent requests, serialized token rotation, WSS; CA/hostname validation plus SHA256 SPKI pins |
 
-The service never runs Tk in session zero. It waits before logon without
-collecting or enforcing, launches the companion into the active console session,
-and only enables workers after authenticated icon visibility and startup-notice
-acknowledgement. A new service start creates a new UUID/token bound to the user's
-SID and Windows session. Logoff/session change stops the service; a restart is
-required for a new user, rather than silently observing concurrent users.
+The service never runs Tk in session zero. It registers both `SvcStop` and
+`SvcShutdown` (cleanly flushing counters and restoring DNS on OS shutdown/reboot),
+waits before logon without collecting or enforcing, launches the companion into
+the active console session, and only enables workers after authenticated icon
+visibility and startup-notice acknowledgement. A new service start creates a new
+UUID/token bound to the user's SID and Windows session. On user logoff or fast
+user switching (`SessionChanged`), the service tears down the old session's
+companion/bridge/handoff and returns to pre-login standby to issue freshly rotated
+IPC credentials on next logon (it never observes concurrent users). By contrast,
+loss of tray visibility (`VisibilityUnavailable`) while an interactive session is
+active suspends enforcement and stops the service cleanly with `sc.exe failureflag 0`
+so SCM recovery cannot loop around the visibility stop.
 
 `%ProgramData%\OGK-Agent` has a protected SYSTEM/Administrators ACL. The separate
 `%ProgramData%\OGK-Agent-IPC\<session>` handoff grants the selected SID read/execute
@@ -181,12 +188,17 @@ new service entry point.
 ## Synchronization and offline semantics
 
 Heartbeat and outbox/report synchronization run in separate tasks. Heartbeat
-starts on a sixty-second cadence; uploads/report pagination cannot hold up WSS
-commands or heartbeat. The server polls its durable command queue at 250ms for
-WSS and also returns commands through heartbeat. Native-lock explanation and
-execution each require a companion acknowledgement with a two-second deadline.
-The under-five-second connected target is subject to Windows VM/network timing
-acceptance; local integration tests verify prompt delivery.
+runs on a sixty-second cadence (falling back to forty-five seconds when WSS is
+disconnected), while post-commit WSS `policy_updated` wakeups trigger immediate
+policy sync (`<2 s` when connected) and uploads/report pagination cannot hold up
+WSS commands or heartbeat. The server delivers WSS commands via post-commit
+per-device `asyncio.Event` wakeups with read-only WAL snapshot fallback, and also
+returns commands through heartbeat. Native-lock explanation and execution each
+require a companion acknowledgement with a two-second deadline; `CommandProcessor`
+allows a bounded 5-second clock-skew tolerance (`COMMAND_TIME_SKEW_TOLERANCE`)
+for benign LAN RTT lag while rejecting uncertain clocks or expired commands.
+The under-five-second connected target is subject to native Windows x64 timing
+acceptance (`F-P0-05`).
 
 Ed25519 validation covers the frozen canonical signed bytes. Unknown keys,
 tampering, wrong ownership/device binding, older versions, and conflicting bodies

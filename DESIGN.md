@@ -56,17 +56,17 @@ python design-system/generate.py --check
 
 Preserve the established OpenGuard Kids visual language across all updates:
 
-- **Brand Primary:** Royal Blue `#3B66F5` (hover `#2B54E0`, soft `#EEF2FF`, tint `#F0F4FF`, outline `#C7D2FE`).
-- **Brand Accent:** Warm Amber `#F6B91E` (soft `#FEF7E0`, hover `#D97706`) — used for the house emblem inside the shield and warning/highlight accents.
+- **Brand Primary:** Royal Blue `#2E54DB` (hover `#2344BC`, soft `#EEF2FF`, tint `#F0F4FF`, outline `#C7D2FE` — WCAG AA compliant).
+- **Brand Accent:** Warm Amber `#F6B91E` (soft `#FEF7E0`, hover `#B45309`) — used for the house emblem inside the shield and warning/highlight accents.
 - **Surfaces:** Soft neutral canvas `#F5F7FA`, crisp white cards `#FFFFFF`, subtle surface `#F8F9FC`, default border `#E5E8EF`.
-- **Text:** Deep slate primary `#1E2433`, secondary `#64748B`, muted `#94A3B8`.
+- **Text:** Deep slate primary `#1E2433`, secondary `#475569`, muted `#5A6577`, disabled `#64748B`.
 - **Semantic Status (WCAG AA foreground contrast):**
-  - Success: base `#2EC46C`, solid `#15803D`, bg `#E9F9F0`, ink `#166534`, border `#A7F3D0`.
-  - Warning: base `#F6B91E`, solid `#B45309`, bg `#FEF6E0`, ink `#92400E`, border `#FDE68A`.
-  - Danger: base `#EF4444`, solid `#DC2626`, bg `#FEECEC`, ink `#B91C1C`, border `#FECACA`.
+  - Success: base `#2EC46C`, hover/solid `#15803D`, bg `#E9F9F0`, ink `#166534`, border `#A7F3D0`.
+  - Warning: base `#F6B91E`, hover/solid `#B45309`, bg `#FEF6E0`, ink `#92400E`, border `#FDE68A`.
+  - Danger: base `#EF4444`, solid `#DC2626`, hover `#B91C1C`, bg `#FEECEC`, ink `#B91C1C`, border `#FECACA`.
   - Neutral: bg `#F1F5F9`, ink `#475569`, border `#CBD5E1`.
 - **Typography:**
-  - Web: Inter / system sans stack (`--font-sans`), JetBrains Mono / system monospace (`--font-mono`), 14px parent / 14.5px child base size.
+  - Web: Locally bundled `'Plus Jakarta Sans'` (via `backend/app/assets/fonts.css`) with `'Inter'` / system sans fallback (`--font-sans`), locally bundled `'JetBrains Mono'` / system monospace (`--font-mono`), 14px parent / 14.5px child base size.
   - Desktop Companion: `Segoe UI` (Windows) / `SF Pro Text` (macOS) / `DejaVu Sans` (Linux) with tabular-friendly sizes defined in `typography.desktop.scale`.
 
 ---

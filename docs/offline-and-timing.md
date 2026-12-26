@@ -49,13 +49,15 @@ receipts are protocol state, not expiring activity: they survive until the serve
 acknowledges them (and may be delivered again safely).
 
 Measured on CPython 3.13.7/macOS, 2026-11-30: 1,000 representative F3 domain
-intervals use **308,000 sealed bytes / 864,000 charged bytes**. At one interval per
-second, thirty days would charge 2,239,488,000 bytes; ordinary capacity is 109,226
-such intervals (about 30.3 hours). This deliberately exercises visible pressure
-rather than promising thirty days of lossless high-volume recording. The sizing
-regression and scaled saturation tests verify the reserve, exact accounting,
-retention boundary, restart, gap evidence and untouched quota state. Actual Windows
-storage/timing observations belong to the physical VM measurements below.
+intervals use **308,000 sealed bytes / 864,000 charged bytes**. At a worst-case
+uncoalesced rate of one interval per second, ordinary 90% capacity holds 109,226
+such intervals (about 30.3 hours). With 60-second foreground and DNS
+`domain_query` coalescing enabled (`agent/enforcement_worker.py`,
+`agent/dns_proxy.py`), routine 30-day offline volume stays well below the 100-MiB
+cap (`< 10 MiB` in regression estimates), while scaled saturation tests still
+verify the 10% critical reserve, exact accounting, retention boundary, restart,
+gap evidence, and untouched quota state. Actual Windows storage/timing
+observations belong to the pending native `AMD64` acceptance run (`F-P0-05`).
 
 ## Local parent recovery
 
@@ -181,9 +183,8 @@ schedule boundary and ±30 seconds/hour timing. Other milestones' Windows servic
 DPAPI/ACL, visibility, browser certificate and packaging release gates remain
 recorded in [the project instructions](../AGENTS.md).
 
-Final verification on 2026-11-30, CPython 3.13.7/macOS:
-`.venv/bin/python -m pytest -v` **297 passed in 31.27 seconds**, with 46 existing
-dependency/legacy deprecation warnings and the pytest-asyncio configuration
-warning. `node --test browser-extension/tests/*.test.cjs` **9 passed**. Existing
-databases were not reset. The reconnect regression verifies that old cumulative
-usage is reconciled before a newly effective server timezone/period is adopted.
+Historical Milestones 9–10 baseline (2026-11-30, macOS arm64, CPython 3.13.7):
+`.venv/bin/python -m pytest -v` **297 passed in 31.27 seconds**;
+`node --test browser-extension/tests/*.test.cjs` **9 passed**. For current
+automated test baselines and pending native `AMD64` measurements (`F-P0-05`),
+see [PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](./windows-acceptance.md).

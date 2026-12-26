@@ -1,12 +1,24 @@
-# MMT protocol v1 — Milestone 1 contract freeze
+# MMT protocol v1 — Canonical wire contracts
+
+> **Current integration status:** All v1 contracts in `shared/contracts/` are now
+> live in `/api/v1` ([backend/SERVER_CORE.md](../../backend/SERVER_CORE.md)) and
+> `OGK-Agent` ([agent/SERVICE.md](../../agent/SERVICE.md),
+> [agent/ENFORCEMENT.md](../../agent/ENFORCEMENT.md),
+> [agent/DNS.md](../../agent/DNS.md)). Historical "future" phrasing in the
+> original contract-freeze text below is preserved for specification traceability;
+> for current test baselines and pending native `AMD64` acceptance (`F-P0-05`),
+> see [PROGRESS.md](../../PROGRESS.md) and
+> [docs/windows-acceptance.md](../../docs/windows-acceptance.md).
 
 **Milestones 5–6 authentication update:** the v1 child login now takes a device
 UUID and per-device PIN, never an account password or agent bearer. The extension
-has a separate opaque capability for scoped timing pulses, device status and
-device-only block notices. See [authentication and trust](../../docs/auth-and-trust.md)
-for exact endpoints, TTLs, persisted limits, revocation semantics, HTTPS launch,
-and administrator-controlled TLS/signing-key overlap. These additions do not
-alter F3 event fields or policy signing bytes.
+has a separate opaque capability for scoped timing pulses, device status,
+device-scoped navigation policy snapshots, and device-only block notices. See
+[authentication and trust](../../docs/auth-and-trust.md) and
+[extension navigation blocking](../../docs/extension-navigation-blocking.md) for
+exact endpoints, TTLs, persisted limits, revocation semantics, HTTPS launch, and
+administrator-controlled TLS/signing-key overlap. These additions do not alter
+F3 event fields or policy signing bytes.
 
 Milestone 10 extends the pulse with a domain/browser observation, without client
 duration or device identity claims; see [offline and timing operations](../../docs/offline-and-timing.md).

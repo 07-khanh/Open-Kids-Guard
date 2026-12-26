@@ -13,7 +13,7 @@ administrator privileges.
 ## Create an empty environment
 
 ```powershell
-git clone https://github.com/huynhyesen/MMT-Project.git
+git clone https://github.com/07-khanh/Open-Kids-Guard.git MMT-Project
 Set-Location MMT-Project
 py -3.13 -c "import sys, struct; print(sys.version); assert struct.calcsize('P') == 8"
 node --version
@@ -160,11 +160,13 @@ The explicit pywin32 pin also checks its wheel when this command runs on a
 non-Windows host, whose marker evaluation would otherwise skip it. A wheel check
 does not replace a native Windows install/test run.
 
-## Recorded baseline (2026-11-30)
+## Recorded historical foundation baseline (2026-11-30)
 
-Host: macOS arm64, CPython **3.13.7**. Installed all three compiled sets into the
-existing environment and independently into an empty `.venv/foundation-check`
-environment created with `python -m venv` (no system site packages).
+Host: macOS arm64, CPython **3.13.7** (Milestone 2 clean-environment check).
+Installed all three compiled sets into the existing environment and independently
+into an empty `.venv/foundation-check` environment created with `python -m venv`
+(no system site packages). For current automated test baselines across later
+revisions, see [PROGRESS.md](../PROGRESS.md).
 
 | Verification | Result |
 | --- | --- |

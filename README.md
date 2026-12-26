@@ -4,14 +4,17 @@
 
 Open Kids Guard (OGK) is a transparent, household/lab LAN parental support system for **Windows 10/11 x64** child devices with a cross-platform FastAPI/SQLite backend. It enforces visible screen-time limits, weekly schedules, executable-hash app rules, and local DNS filtering (`127.0.0.1:53` + SafeSearch) with **zero covert operation, zero content inspection, and zero third-party telemetry**.
 
-See [SPEC.md](./SPEC.md), [PRIVACY.md](./PRIVACY.md), and the operational documentation:
+See [SPEC.md](./SPEC.md) (instructor specification), [PRIVACY.md](./PRIVACY.md) (data schema & privacy inventory), [PROGRESS.md](./PROGRESS.md) (current implementation & test status), [AUDIT.md](./AUDIT.md) (security audit & remediation tracker), and the operational documentation:
 - [Reproducible development setup (Python 3.13 / Windows 10/11 x64)](./docs/windows-development.md)
+- [Backend server core & v1 API contract](./backend/SERVER_CORE.md)
 - [Authentication, child PINs, TLS provisioning and key rotation](./docs/auth-and-trust.md)
 - [OGK-Agent Windows service, IPC and visible companion](./agent/SERVICE.md)
 - [Offline operation, queue limits, local recovery and timing](./docs/offline-and-timing.md)
+- [DNS proxy, SafeSearch and bundled classification dataset](./agent/DNS.md) ([dataset details](./agent/dns_data/README.md))
 - [v1 dashboards, reports and curated DNS filtering](./docs/v1-dashboards-and-reports.md)
+- [Browser-extension cached-page navigation blocking](./docs/extension-navigation-blocking.md)
 - [Lifecycle, 90-day retention, erasure and backup procedures](./docs/lifecycle-and-release.md)
-- [Windows 10/11 packaging, acceptance runbook and two-device demo](./docs/windows-acceptance.md) *(execution pending)*
+- [Windows 10/11 packaging, acceptance runbook and two-device demo](./docs/windows-acceptance.md) and [native AMD64 handoff](./docs/windows-amd64-handoff.md) *(execution pending — `F-P0-05`)*
 
 ---
 

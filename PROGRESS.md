@@ -1,24 +1,24 @@
 # Project Progress
 
-> **Audit Date:** 2026-12-21 · **Audited Commit:** `112dcc3` (`main`)  
-> **Authoritative Baseline:** [SPEC.md](./SPEC.md) (University Assignment Specification) and [AGENTS.md](./AGENTS.md) (Approved Engineering Decisions).  
-> **Audit Policy:** Evidence-based inspection of actual production execution paths. No production code, tests, live databases, or existing docs were modified during this audit.
+> **Initial Audit Baseline:** 2026-12-21 (`112dcc3`) · **Status Synchronized:** 2026-12-26 (feature freeze; see tested revisions in Section 6)  
+> **Authoritative Baseline:** [SPEC.md](./SPEC.md) (University Assignment Specification), [AGENTS.md](./AGENTS.md) (Approved Engineering Decisions), and [AUDIT.md](./AUDIT.md) (Comprehensive Pre-Release Audit).
 
 ---
 
 ## 1. Executive Summary
 
 ### Current Implementation Status
-Open Kids Guard (OGK) has a strong architectural and security foundation: the v1 FastAPI/SQLite backend (`backend/app/routers/core.py`, `services/`), pinned TLS 1.2+ transport (`agent/secure_transport.py`), Ed25519 signed policies (`shared/contracts/policy.py`), AES-GCM/DPAPI encrypted local cache (`agent/local_cache.py`), `LocalSystem` Windows service + user-session Win32 tray companion (`agent/windows_service.py`, `agent/child_tray.py`, `agent/loopback.py`), loopback UDP/TCP DNS proxy (`agent/dns_proxy.py`), Chrome/Edge navigation-blocking extension (`browser-extension/`), and 100%-inventoried `PRIVACY.md` (110/110 `v1_*` columns documented) are implemented and backed by **391/392 passing Python tests on macOS** (`392/392` on Windows ARM64 VM) and **24/24 passing Node tests**.
+OpenGuard Kids (OGK) has a complete v1 implementation under feature freeze: the FastAPI/SQLite backend ([backend/SERVER_CORE.md](./backend/SERVER_CORE.md)), pinned TLS 1.2+ transport (`agent/secure_transport.py`), Ed25519 signed policies (`shared/contracts/policy.py`), AES-GCM/DPAPI encrypted local cache (`agent/local_cache.py`), `LocalSystem` Windows service + user-session Win32 tray companion (`agent/windows_service.py`, `agent/child_tray.py`, `agent/loopback.py`), loopback UDP/TCP DNS proxy (`agent/dns_proxy.py`), Chrome/Edge navigation-blocking extension (`browser-extension/`), unified offline design system (`design-system/`, 13 generated assets), and 100%-inventoried [PRIVACY.md](./PRIVACY.md) (`110/110` `v1_*` columns across `23` tables).
 
-### Major Findings
-Tracing actual production paths uncovered **2 P0 (Critical)**, **7 P1 (High)**, **7 P2 (Medium)**, and **3 P3 (Low)** issues—including **all 12 targeted hypotheses (A–L)** confirmed (with H qualified by execution). **Steps 1–8 (`P0-1`, ALL 7 P1s `P1-1`–`P1-7`, ALL 7 P2s `P2-1`–`P2-7`, and `P3-1`) are now fixed and verified**; remaining open issues are **1 P0 (`P0-2`, native Windows 10/11 x64 acceptance)** and **2 P3 (`P3-2`, `P3-3`)**:
-1. **Resolved in Steps 1–7 (`P0-1`, `P1-1`–`P1-7`, `P2-1`–`P2-6`, `P3-1`):** Coalesced 60 s foreground & DNS intervals with exact switch carry and bounded read-only transparency sync (`P0-1`, `P1-4`); re-armed 10/5/1-min warnings after grants/increases & manual-lock F3 `locked` events (`P1-2`, `P1-7`); event-driven read-only WSS + `<2 s` connected / `≤45 s` fallback policy propagation (`P1-1`, `P2-3`); SHA-256 canonical app-budget timing & shared desktop app-group budgets (`P1-3`, `P2-1`); real safe public DNS acceptance corpora + strict `NOERROR`+answers & 6-group Appendix checks + SafeSearch `AAAA` NODATA fix (`P1-5`, `P2-4`); complete audit logging for `create_child`, `pairing`, `repair`, and zero-PII `data_deleted` with nullable `v1_audit.child_id` + consistent two-device shared child quota (`P1-6`, `P2-6`); hardened `browser_child_login.test.cjs` (10/10 passes), retired `agent/anti_tamper/{windows,systemd}_service.py`, synced `child-app/v1.html`, and updated DNS corpus README (`P2-2`, `P2-5`, `P3-1`).
-2. **Resolved in Step 8 (`P2-7`):** Complete household UX/UI upgrade across Parent Dashboard (4-tab keyboard-accessible layout, online/offline device status badges, today's effective quota with grants & progress bar, color-coded urgent controls with honest queued-vs-applied command badges, click-drag 7×48 schedule editor, contextual request review, 1-click child login link, Danger Zone), Child Dashboard (friendly Vietnamese for ages 6–11, above-the-fold remaining time / usage / upcoming scheduled break hero cards, `?device_id=` prefill with URL cleanup & zero `localStorage`), Tray Companion & Notices (styled Tk windows, human-readable Vietnamese audit/activity/request formatting without raw JSON dumps, complete 4-part block explanations), and double-clickable pure-ASCII `packaging/CaiDat_MayCon.bat` UAC launcher. Visually verified via real-browser screenshots at `375`, `768`, `1280`, and `1920 px` with `0 px` horizontal overflow.
-3. **Native Windows 10/11 x64 Acceptance Unexecuted (`P0-2`):** All live Windows runs so far occurred on **Windows 11 Home ARM64 in UTM** (Edge only, single device). Native `AMD64`, Chrome, 1-hour stopwatch accuracy (`≤ ±30 s/hr`), 7-day fail-open, 100-MiB queue, clean uninstall/reinstall, and Two-Device Demo remain unverified.
+### Remediation & Deferred Work Summary
+1. **Steps 1–8 (`112dcc3` → `4f92450` + UX upgrade, 2026-12-21–22):** Resolved `P0-1`, `P1-1`–`P1-7`, `P2-1`–`P2-7`, and `P3-1` (60 s coalesced foreground/DNS intervals, post-grant warning re-arm, manual-lock `locked` event, event-driven WSS `<2 s` policy sync, SHA-256 app timing + shared app-group budgets, real public DNS acceptance corpora + SafeSearch `AAAA` NODATA, complete audit logging, two-device shared quota, and household UX/UI upgrade).
+2. **Audit Waves 1–3 (`3b9ad85` → `3c17933`, 2026-12-24, tracked in [AUDIT.md](./AUDIT.md)):** Resolved all 4 code-level P0 defects (`F-P0-01`–`F-P0-04`), all 16 P1 defects (`F-P1-01`–`F-P1-16`), 13 of 14 P2 findings (`F-P2-01`–`F-P2-11`, `F-P2-13`, `F-P2-14`), and 2 P3 items (`F-P3-03`, `F-P3-05`).
+3. **Wave 4 Stage 1 Preliminary Windows ARM64 Verification (`546fad2` → `a4b2efd`, 2026-12-24):** Executed automated harnesses on Windows 11 Home ARM64 (UTM + Prism emulation, Edge only) and fixed 4 architecture-independent defects (`546fad2` CRLF check, `5cc9af2` `os` import, `88afa4d` non-interactive SSH prompt, `8dca802` visibility-stop timer anchoring).
+4. **Intentionally Deferred / Open Non-Blocking Items:** `F-P2-12` (legacy backend routers/tables and legacy extension compatibility tests conservatively retained under feature freeze), `F-P3-01` (unbounded local state maps/hash cache), `F-P3-02` (minor agent/backend edge cases), `F-P3-04` (minor UI/extension polish), and `F-P3-06` / `P3-2` (optional bonus features: F1 task rewards and F5 TOTP 2FA).
+5. **Open Release Blocker (`F-P0-05` / `P0-2`):** Native Windows 10/11 x64 (`AMD64`), Google Chrome + Microsoft Edge, physical 1-hour stopwatch (`≤ ±30 s/hr`), 7-day fail-open & 100-MiB harnesses, clean guided install/uninstall, and Two-Device Manual Demo remain **unexecuted** ([docs/windows-amd64-handoff.md](./docs/windows-amd64-handoff.md)).
 
 ### Submission Readiness
-**RELEASE CANDIDATE READY FOR NATIVE WINDOWS 10/11 x64 (`AMD64`) ACCEPTANCE (`F-P0-05` OPEN — NOT YET RELEASE-READY).** All confirmed P0 code defects (`F-P0-01`–`F-P0-04`), all 16 P1 findings (`F-P1-01`–`F-P1-16`), and Wave 3 P2/P3 hardening (`F-P2-01`–`F-P2-14`, `F-P3-03`, `F-P3-05`) are resolved and verified across **459 passed Python tests** (`0` failed, `1` macOS PowerShell skip, only 2 third-party warnings), **34 passed Node unit tests**, **2 passed real-browser Chrome tests** (covering all 16 dashboard JS modules), `design-system/generate.py --check` (`13` files synced), and `pip check` clean. Remaining release blocker before tagging a release: physical **native Windows 10/11 x64 (`AMD64`) + Chrome/Edge + Two-Device** acceptance testing (`F-P0-05`, ~1.0–1.5 days).
+**RELEASE CANDIDATE AWAITING NATIVE WINDOWS 10/11 x64 (`AMD64`) ACCEPTANCE (`F-P0-05` OPEN — NOT YET RELEASE-READY).** All code-level P0/P1 findings are closed with automated regression coverage (see exact tested revisions and environments in Section 6). Remaining release blocker before tagging a release: physical **native Windows 10/11 x64 (`AMD64`) + Chrome/Edge + Two-Device** acceptance testing (`F-P0-05`).
 
 ---
 
@@ -183,24 +183,19 @@ Status legend: `Fully implemented and verified` · `Implemented but insufficient
 
 ---
 
-## 6. Automated Test Baseline (Updated 2026-12-22 after Step 8)
+## 6. Verified Automated Test Baselines (By Tested Revision & Environment)
 
-**Host Environment:** macOS (Darwin), CPython `3.13.7` (`.venv`), `pytest 9.2.0`, Node.js (macOS Chrome available outside sandbox).
+Each row below records actual executed test runs with their original tested Git revision, OS/CPU architecture, and execution date. Historical runs are preserved without relabeling.
 
-| Test Suite | Command | Passed | Failed | Skipped | Notes / Limitations |
-| --- | --- | ---: | ---: | ---: | --- |
-| Dependency check | `.venv/bin/python -m pip check` | 1 | 0 | 0 | `No broken requirements found.` |
-| Python full suite (sandboxed) | `.venv/bin/python -m pytest -v` | 406 | 7* | 1 | *All 7 failures are sandbox loopback socket blocks (`ConnectError` / `EPERM`). 1 skipped: `test_update_windows_ps1_parses_with_powershell` (`pwsh`/`powershell` not installed on macOS). 40 warnings (`P3-3`). |
-| Python loopback/TLS subset (unsandboxed) | `.venv/bin/python -m pytest <7 loopback/TLS tests> -v` | 7 | 0 | 0 | **Combined macOS Python total: 413 passed, 0 failed, 1 skipped** (414 collected). |
-| Node frontend + extension (sandboxed) | `node --test frontend-tests/v1.test.cjs browser-extension/tests/*.test.cjs` | 24 | 0 | 0 | Covers extension worker/v1 rules, policy editor, app groups, shared reports, onboarding, device connection state, command badges, audit summaries. |
-| Node real-browser test (unsandboxed) | `node --test frontend-tests/browser_child_login.test.cjs` | 2 | 0 | 0 | **Combined macOS Node total: 26/26 passed, 0 skipped.** Verifies ES module exports, `/child/` POST+CSRF+stale-CSRF+fail-closed, `/child/?device_id=` prefill & URL cleanup, child hero card, parent login/tabs/keyboard nav/command badges, and `0 px` horizontal overflow across `375/768/1280/1920 px`. |
+| Date | Tested Revision | Environment (OS / CPU / Runtime) | Python (`pytest`) | Node (`node --test`) | Auxiliary Checks |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **2026-12-22** | Post-Step 8 | macOS (arm64), CPython `3.13.7`, Node.js + macOS Chrome | **413 passed, 0 failed, 1 skipped** (`406` sandboxed + `7` loopback/TLS; `1` macOS `pwsh` skip) | **26 passed, 0 failed, 0 skipped** (`24` unit + `2` real Chrome) | `pip check` clean |
+| **2026-12-24** | `3c17933` (Post-Wave 3) | macOS (arm64), CPython `3.13.7`, Node.js + macOS Chrome | **459 passed, 0 failed, 1 skipped** (`452` sandboxed + `7` loopback/TLS; `1` macOS `pwsh` skip; 2 third-party warnings) | **36 passed, 0 failed, 0 skipped** (`34` unit + `2` real Chrome) | `pip check` clean; `generate.py --check` (`13` files) |
+| **2026-12-24** | `546fad2` (Wave 4 Stage 1) | Windows 11 Home Build 26300 **ARM64** (UTM VM, x64 Python `3.13.17` via Prism), Node `v26.14.0`, Edge `159` | **460 passed, 0 failed, 0 skipped** | **36 passed, 0 failed, 0 skipped** | `pip check` clean; 5 `.ps1` AST checks (`0` errors) |
+| **2026-12-24** | `a4b2efd` (incl. `5cc9af2`, `8dca802`) | macOS (arm64), CPython `3.13.7` | **461 passed, 0 failed, 1 skipped** (`462` collected; `1` macOS `pwsh` skip) | **36 passed, 0 failed, 0 skipped** | `pip check` clean; `generate.py --check` (`13` files) |
+| **Pending** | Native `AMD64` candidate (`>= b245555`) | Native Windows 10/11 x64 (`AMD64`), Python 3.13 x64, Chrome + Edge | **Pending execution (`F-P0-05`)** | **Pending execution (`F-P0-05`)** | Full Stage 2 runbook ([docs/windows-amd64-handoff.md](./docs/windows-amd64-handoff.md)) |
 
-**Weak / Misleading Tests Identified:**
-- `packaging/run-windows-acceptance.ps1:330,334`: Passes on `NXDOMAIN`/`SERVFAIL`/empty answers (`P1-5`).
-- `backend/tests/test_dns_proxy.py:120-130`: Mocked `Resolver` returns synthetic `192.0.2.42` for `.example` names; validates filter lookup, not live public DNS resolution.
-- `backend/tests/test_agent_enforcement.py:351-405`: Only tests rename *after* budget exhaustion, missing multi-rename accumulation (`P1-3`).
-- `backend/tests/test_agent_enforcement.py:77-97`: Tests single countdown only, never warning re-arm after `+15m` (`P1-2`).
-- `backend/tests/test_agent_service.py`: Tests `manual_lock` calling `bridge.lock()`, never checks for F3 `locked` event (`P1-7`).
+*(Note: All five "weak test" items originally flagged in the 2026-12-21 `112dcc3` audit — DNS `NOERROR`+answers assertions, real public DNS corpus, multi-rename SHA-256 budget accumulation, post-grant warning re-arm, and manual-lock F3 `locked` event — were resolved and covered by regression tests in Steps 2–5.)*
 
 ---
 

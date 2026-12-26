@@ -6,11 +6,11 @@ Use the existing HTTPS launcher and locally provisioned keys/certificates in
 [authentication and trust](./auth-and-trust.md). No credentials are embedded in
 the HTML. Serve the dashboards from the **same origin** as the API:
 
-- `/parent/`: parent sign-in, owned child/device selection, pairing, policy editor,
-  urgent commands, expiry-bound schedule exceptions, request review and reports.
+- `/parent/`: parent sign-in, owned child/device selection, 2-step QR/code pairing wizard (`/api/v1/server/binding-info`), policy editor (including shared desktop `AppGroup` budgets), urgent commands, expiry-bound schedule exceptions, request review, reports, and lifecycle deletion.
 - `/parent/v1-auth.html`: device-bound child PIN provisioning/reset.
 - `/child/`, `/child/index.html`, `/child/v1.html`: device PIN login, scoped
   extension handoff, own reports, requests/responses and rule-change history.
+- `/kids/`: public-only LAN setup download page (`OGK-Agent-Windows.zip`, `public-trust.zip`, certificate SHA-256 fingerprint, zero secrets).
 
 The duplicate Tkinter dashboards are retired with synchronous instructions to
 use these pages. This does not retire the visible Windows tray/dialog companion.
@@ -78,7 +78,10 @@ No device bearer or refresh credential enters a dashboard.
 `GET /api/v1/children/{child_id}/reports?days=7` defaults to the last seven
 household dates including today. `days` is 1–90; optional `start=YYYY-MM-DD`
 selects a bounded date range entirely within the last ninety household days.
-Timezone comes from the owned household, never from a caller-supplied zone.
+Timezone comes from the owned household synchronized with the active policy
+timezone and read-only `QuotaPeriodState` (never from a caller-supplied zone),
+ensuring `today_quota` usage and `+15m` grants match `heartbeat()` across
+non-default timezones and prospective timezone changes.
 `daily` and Monday-based `weekly` contain overall/attributed/app/domain seconds
 and separate app/domain block counts, plus boolean `has_telemetry` flags (also
 included at top level and on `today_quota`) so dashboards distinguish missing
@@ -168,9 +171,8 @@ claimed by the automated suite.
   selected device is unchanged, preserving unsaved policy edits. Live browser
   re-verification after service restart remains part of Windows VM validation.
 
-Verified 2026-11-30 on CPython 3.13.7/macOS: `.venv/bin/python -m pytest -v`
-**314 passed**, 46 existing dependency/legacy warnings plus the pytest-asyncio
-configuration warning. Node.js 24.15.0:
+Historical Milestones 8, 12 and 13 baseline (2026-11-30, macOS arm64, CPython 3.13.7):
+`.venv/bin/python -m pytest -v` **314 passed**; Node.js 24.15.0:
 `node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs`
-**13 passed** (3 frontend, 10 extension). Dependency locks were recompiled and
-`pip check` reported no broken requirements. No existing database was modified.
+**13 passed** (`3` frontend, `10` extension); `pip check` clean. For current
+automated test baselines across tested revisions, see [PROGRESS.md](../PROGRESS.md).

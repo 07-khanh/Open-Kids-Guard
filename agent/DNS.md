@@ -1,18 +1,23 @@
-# DNS and classification — Milestone 12
+# Local DNS Proxy and Domain Classification
 
-This implements the user's DNS scope (NT2, NT6, F2/F3, Appendix, decisions
-28–31). The older [milestone plan](../AGENTS.md) calls this Milestone 12;
-its data-foundation Milestone 4 is outside this change. No database resets,
-authentication changes, service installation, content inspection or TLS
-interception are introduced.
+Authoritative reference for `DNSProxy`, `DomainFilter`, SafeSearch mapping, and
+reversible Windows DNS/browser Secure DNS settings (NT2, NT6, F2/F3, Appendix).
+For dataset curation details (`421` entries), see [dns_data/README.md](./dns_data/README.md);
+for complementary cached-page browser blocking, see
+[docs/extension-navigation-blocking.md](../docs/extension-navigation-blocking.md);
+for current test baselines and pending native `AMD64` acceptance (`F-P0-05`), see
+[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
 ## Components and composition
 
 - [DNSProxy](./dns_proxy.py) binds UDP and TCP exclusively to `127.0.0.1:53`
-  and, when IPv6 loopback is supported, `::1:53`. Pass `port=0` for an
-  OS-selected test port, or an explicit lab test port. DNS settings activation
-  is rejected on any port other than 53, and IPv6 DNS is pointed to `::1` only
-  when both `::1:53` UDP and TCP listeners are active.
+  and, when IPv6 loopback is supported, `::1:53` (disabling Winsock
+  `SIO_UDP_CONNRESET` via `WSAIoctl` with bounded UDP listener recovery, separate
+  TCP/UDP inflight pools, in-place `replace_filter()` reloads on policy updates,
+  and 60-second `domain_query` coalescing while preserving every `blocked_domain`).
+  Pass `port=0` for an OS-selected test port, or an explicit lab test port. DNS
+  settings activation is rejected on any port other than 53, and IPv6 DNS is
+  pointed to `::1` only when both `::1:53` UDP and TCP listeners are active.
 - [DomainFilter](./domain_filter.py) consumes an already verified effective
   canonical [Policy](../shared/contracts/policy.py), the bundled classification
   table and PSL, and installation-controlled school/emergency destinations.
@@ -58,11 +63,10 @@ domain allowances do not waive those restrictions. Supply prospective verified
 policies by replacing the filter on the same event loop, preserving the installed
 permanent safety set and trusted usage source.
 
-The current legacy launcher is unchanged, consistent with the preceding
-[enforcement component](./ENFORCEMENT.md). This is a composable DNS runtime and
-Windows adapter, not a claim of service/IPC/policy-sync integration or an
-installed production demo. The host must supervise `run()`; `start()/close()`
-are also available for controlled test lifecycles.
+The service runtime ([service_runtime.py](./service_runtime.py)) composes and
+supervises `DNSProxy` directly alongside `EnforcementWorker`, swapping filters
+in place via `replace_filter()` on policy updates without dropping port 53.
+`start()/close()` are also available for controlled test lifecycles.
 
 ## Decisions and wire behavior
 
@@ -94,12 +98,15 @@ are also available for controlled test lifecycles.
 5. Google uses `forcesafesearch.google.com`; Bing uses `strict.bing.com`.
    Query-domain lists are explicit signed policy (include `www`/regional names
    such as `www.google.com.vn` when declaring support). A/AAAA return a CNAME to
-   the forced target plus its upstream address records. CNAME queries return
+   the forced target plus its upstream address records (preserving valid `NOERROR`
+   NODATA + authority SOA for IPv4-only targets such as `strict.bing.com` on
+   `AAAA` queries without raising a false `SERVFAIL`). CNAME queries return
    that forced target; other types, including HTTPS/SVCB hints, get no address
    answers for mapped names. Synthetic answers never assert DNSSEC AD.
-   Missing/failed SafeSearch address resolution returns `SERVFAIL` plus a
-   visible fault, never an ordinary search answer. Aliases into a mapped
-   search name get `SERVFAIL` rather than leak ordinary search addresses.
+   Missing/failed SafeSearch `A` resolution returns `SERVFAIL` plus a visible
+   fault, never an ordinary search answer. Aliases (including underscore-bearing
+   CDN CNAME/DNAME targets) are checked against current policy; aliases into a
+   mapped search name get `SERVFAIL` rather than leak ordinary search addresses.
 6. Upstream is an explicit numeric LAN/lab resolver. UDP truncation retries
    over TCP. Positive replies use a bounded 2,048-entry in-memory TTL cache,
    capped at one hour. Reply TTLs decrease on hits; expired entries are purged
@@ -193,17 +200,18 @@ timeouts/mismatches, real UDP/TCP loopback sockets, upstream TCP fallback,
 visibility/output failure, shutdown and reversible adapter transactions.
 All network tests use local fake DNS; they do not alter system DNS or browsers.
 
-Validation on macOS/Python 3.13.7: `.venv/bin/python -m pytest -v` completed
-with **208 passed**, including 38 DNS cases. The blocked corpus result was
-**50/50 (100%)**; educational false positives were **0/20**. Forty existing
-dependency/API deprecation warnings remain. These are synthetic lab results.
+Historical Milestone 12 baseline (macOS/CPython 3.13.7): `.venv/bin/python -m pytest -v`
+completed with **208 passed** (including 38 DNS cases; synthetic corpus **50/50**
+blocked, **0/20** educational false positives). For current automated test
+baselines and preliminary Windows 11 ARM64 DNS corpus runs, see
+[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
-Windows VM acceptance remains required: Windows 10/11 x64 with standard-user
-Chrome and Edge, actual UDP/TCP port 53, IPv4/IPv6 adapter behavior, policy
-refresh, nslookup and browser SafeSearch, static/DHCP restoration, partial apply,
-service crash/restart and uninstall, icon loss, and explanation display. Check
-NT6 destinations under conflicting policy and verify the active adapter has no
-alternate IPv6 resolver bypass. These tests cannot be established on macOS.
+Native Windows 10/11 x64 (`AMD64`) acceptance (`F-P0-05`) remains required with
+standard-user Chrome and Edge, actual UDP/TCP port 53, IPv4/IPv6 adapter behavior,
+policy refresh, `nslookup` and browser SafeSearch, static/DHCP restoration,
+partial apply, service crash/restart and uninstall, icon loss, and explanation
+display. Check NT6 destinations under conflicting policy and verify the active
+adapter has no alternate IPv6 resolver bypass.
 
 ## Integrated v1 directory and counters (2026-11-30)
 

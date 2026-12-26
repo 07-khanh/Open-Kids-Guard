@@ -2,7 +2,7 @@
 
 > **Release Gate Status:** **`F-P0-05` is OPEN.** Do **not** tag a release or declare the application release-ready until every mandatory native `AMD64` check below is executed with recorded evidence and signed off in [docs/windows-acceptance.md](./windows-acceptance.md).
 >
-> **Baseline Revision:** `a4b2efd` (plus this handoff commit on `main`) · **Preliminary Stage 1 (UTM Windows 11 ARM64) Verified:** `461/461` macOS Python (`460/460` Windows Python, `0` skipped), `36/36` Node, `design-system/generate.py --check` (`13` files).
+> **Historical Tested Baselines:** macOS arm64 (`a4b2efd`, 2026-12-24): `461` passed / `1` macOS `pwsh` skip (`462` collected), `36/36` Node, `design-system/generate.py --check` (`13` files). Preliminary Stage 1 Windows 11 **ARM64** in UTM (`546fad2`, 2026-12-24): `460/460` passed Windows `pytest`, `36/36` Node. *(Target for Stage 2 native `AMD64` execution: `main` at `>= b245555`.)*
 > **Visibility-Stop Fix (`8dca802`):** Code-verified by unit regression test (`test_supervise_visibility_stop_anchors_at_last_heartbeat_avoiding_6s_plus_15s_double_wait`); **awaiting live verification from a freshly built native `AMD64` `OGK-Agent.exe`**.
 
 ---
