@@ -124,11 +124,11 @@ def test_preflight_port_conflict_multi_adapter_loopback_san_mismatch_and_private
         8008, explicit_consent=True, run_cmd=fake_netsh, is_windows_override=True,
     )
     assert fw_res['applied'] is True and fw_res['profile'] == 'private'
-    add_cmd = [c for c in recorded_cmds if 'add' in c][0]
-    assert 'profile=private' in add_cmd
-    assert 'protocol=TCP' in add_cmd
-    assert 'localport=8008' in add_cmd
-    assert 'profile=public' not in add_cmd and 'profile=any' not in add_cmd
+    add_cmds = [c for c in recorded_cmds if 'add' in c]
+    assert len(add_cmds) == 2
+    assert 'profile=private' in add_cmds[0] and 'protocol=TCP' in add_cmds[0] and 'localport=8008' in add_cmds[0]
+    assert 'profile=private' in add_cmds[1] and 'protocol=UDP' in add_cmds[1] and 'localport=8890' in add_cmds[1]
+    assert all('profile=public' not in c and 'profile=any' not in c for c in add_cmds)
 
     # 5. Parent browser cert trust uses least-privileged CurrentUser\Root and fails closed without consent
     cert_path = state_dir / 'tls' / 'cert.pem'
@@ -384,3 +384,18 @@ def test_phase7_root_cause_regressions_pipe_deadlock_health_clean_init_and_brows
         assert r_head.status_code == 200, f'probe_server_health target HEAD /parent/ returned {r_head.status_code}'
     app_security.reset_core_provisioned_cache()
     assert app_security._CORE_PROVISIONED_CACHE_KEY is None
+
+    # 9. Windows psutil.net_if_addrs() broadcast=None fallback derives subnet broadcast (e.g. 192.168.64.255)
+    import psutil
+    from shared import lan_discovery_v1
+    monkeypatch.setattr(
+        psutil,
+        'net_if_addrs',
+        lambda: {
+            'Ethernet': [SimpleNamespace(family=socket.AF_INET, address='192.168.64.2', netmask='255.255.255.0', broadcast=None)],
+            'Loopback': [SimpleNamespace(family=socket.AF_INET, address='127.0.0.1', netmask='255.0.0.0', broadcast=None)],
+        },
+    )
+    bcast_targets = lan_discovery_v1._default_broadcast_targets(8890)
+    assert ('192.168.64.255', 8890) in bcast_targets
+    assert ('127.255.255.255', 8890) not in bcast_targets

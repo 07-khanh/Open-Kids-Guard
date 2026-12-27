@@ -204,9 +204,20 @@ def _default_broadcast_targets(port: int) -> list[tuple[str, int]]:
         import psutil
         for addrs in psutil.net_if_addrs().values():
             for addr in addrs:
-                if addr.family == socket.AF_INET and addr.broadcast:
+                if addr.family != socket.AF_INET or not addr.address:
+                    continue
+                bcast_str = getattr(addr, 'broadcast', None)
+                if not bcast_str and getattr(addr, 'netmask', None):
+                    # Windows psutil.net_if_addrs() leaves addr.broadcast=None; derive subnet broadcast.
                     try:
-                        ip = ipaddress.IPv4Address(addr.broadcast)
+                        iface = ipaddress.IPv4Interface(f'{addr.address}/{addr.netmask}')
+                        if not iface.ip.is_loopback and not iface.ip.is_link_local:
+                            bcast_str = str(iface.network.broadcast_address)
+                    except ValueError:
+                        bcast_str = None
+                if bcast_str:
+                    try:
+                        ip = ipaddress.IPv4Address(bcast_str)
                         if not ip.is_loopback and (str(ip), port) not in targets:
                             targets.append((str(ip), port))
                     except ValueError:

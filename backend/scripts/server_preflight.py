@@ -270,7 +270,25 @@ def configure_windows_firewall_rule(
         raise PermissionError(
             f'Không thể thêm quy tắc tường lửa Windows (cần quyền Quản trị viên): {detail or "exit " + str(proc.returncode)}'
         )
-    return {'applied': True, 'rule_name': rule_name, 'profile': 'private', 'port': int(port)}
+    # Also allow least-privileged Private-only UDP 8890 for address-only LAN discovery.
+    udp_rule_name = f'OpenGuard Kids Server (UDP {V1_DISCOVERY_PORT} Discovery)'
+    run_cmd(
+        ['netsh.exe', 'advfirewall', 'firewall', 'delete', 'rule', f'name={udp_rule_name}'],
+        capture_output=True, text=True, timeout=8, check=False,
+    )
+    run_cmd(
+        [
+            'netsh.exe', 'advfirewall', 'firewall', 'add', 'rule',
+            f'name={udp_rule_name}',
+            'dir=in',
+            'action=allow',
+            'protocol=UDP',
+            f'localport={int(V1_DISCOVERY_PORT)}',
+            'profile=private',
+        ],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    return {'applied': True, 'rule_name': rule_name, 'discovery_rule_name': udp_rule_name, 'profile': 'private', 'port': int(port)}
 
 
 def get_windows_autostart(*, is_windows_override: bool | None = None) -> bool:
