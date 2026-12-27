@@ -113,6 +113,19 @@ class TimeEnforcer:
         with self._lock:
             self.policy = policy
 
+    def _remaining_locked(self) -> float:
+        quota_day = datetime.fromisoformat(self.state.period).weekday()
+        quota = self.policy.weekend_seconds if quota_day >= 5 else self.policy.weekday_seconds
+        remaining = max(0.0, float(quota - self.state.used_seconds))
+        if self.remaining_override is not None:
+            remaining = max(0.0, float(self.remaining_override()))
+        return remaining
+
+    def remaining(self) -> float:
+        """Thread-safe current remaining daily quota in seconds (honoring remaining_override)."""
+        with self._lock:
+            return self._remaining_locked()
+
     def save(self, store):
         with self._lock:
             store.save(self.state)
@@ -208,9 +221,7 @@ class TimeEnforcer:
         # During ambiguous reboot retain both the budget period and its quota type.
         quota_day = datetime.fromisoformat(self.state.period).weekday()
         quota = self.policy.weekend_seconds if quota_day >= 5 else self.policy.weekday_seconds
-        remaining = max(0, quota - self.state.used_seconds)
-        if self.remaining_override is not None:
-            remaining = max(0, self.remaining_override())
+        remaining = self._remaining_locked()
         # Re-arm any warning threshold once a grant or quota increase lifts remaining above it,
         # and evaluate thresholds against the effective budget (base quota + grants).
         effective_quota = max(quota, self.state.used_seconds + remaining)
