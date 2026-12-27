@@ -21,6 +21,14 @@ def _format_size(size_bytes: int | None) -> str:
     return f'{size_bytes} B'
 
 
+def _format_safety_code(fingerprint: str | None) -> str:
+    hex_chars = ''.join(ch for ch in str(fingerprint or '').upper() if ch in '0123456789ABCDEF')
+    if len(hex_chars) < 8:
+        return ''
+    prefix = hex_chars[:16]
+    return ' · '.join(prefix[i:i + 4] for i in range(0, len(prefix), 4))
+
+
 def _render_kids_html(info: dict) -> str:
     esc = html.escape
     api_url = esc(info['server_api_url'])
@@ -35,8 +43,11 @@ def _render_kids_html(info: dict) -> str:
           </a>
         </div>
         <div class="kids-verify-box">
-          <pre class="kids-code"><code>(Get-FileHash .\\OGK-Agent-Windows.zip -Algorithm SHA256).Hash</code></pre>
-          <p class="kids-hash-line"><strong>SHA-256:</strong> <code>{inst_sha}</code></p>
+          <p class="kids-hash-line"><strong>SHA-256 bộ cài:</strong> <code>{inst_sha}</code></p>
+          <details class="tech-details" style="margin-top:8px;">
+            <summary>Kiểm tra mã băm thủ công bằng PowerShell (nâng cao)</summary>
+            <pre class="kids-code"><code>(Get-FileHash .\\OGK-Agent-Windows.zip -Algorithm SHA256).Hash</code></pre>
+          </details>
         </div>
         """
     else:
@@ -48,8 +59,14 @@ def _render_kids_html(info: dict) -> str:
 
     if info['trust_configured']:
         fp = esc(info['certificate_fingerprint'])
+        safety_code = esc(_format_safety_code(info['certificate_fingerprint']))
         pins = esc(', '.join(info['tls_pins']))
         key_ids = esc(', '.join(info['signing_key_ids']))
+        safety_line = (
+            f'<p class="kids-hash-line"><strong>Mã đối chiếu nhanh:</strong> '
+            f'<code class="binding-safety-code">{safety_code}</code></p>'
+            if safety_code else ''
+        )
         trust_block = f"""
         <div class="kids-action-row">
           <a class="kids-download-btn secondary" href="/kids/public-trust.zip" download="public-trust.zip">
@@ -58,7 +75,8 @@ def _render_kids_html(info: dict) -> str:
           <a class="nav-link" href="/kids/SHA256SUMS.txt">SHA256SUMS.txt</a>
         </div>
         <div class="kids-verify-box">
-          <p class="kids-hash-line"><strong>Vân tay chứng chỉ máy chủ (SHA-256):</strong> <code>{fp}</code></p>
+          {safety_line}
+          <p class="kids-hash-line"><strong>Vân tay chứng chỉ máy chủ đầy đủ (SHA-256):</strong> <code>{fp}</code></p>
           <details class="tech-details" style="margin-top:8px;">
             <summary>Thông tin xác thực nâng cao</summary>
             <p class="kids-hash-line"><strong>Mã ghim chứng chỉ:</strong> <code>{pins}</code></p>

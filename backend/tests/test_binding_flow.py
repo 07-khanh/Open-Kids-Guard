@@ -247,3 +247,53 @@ def test_forged_host_header_never_injects_untrusted_origin_into_kids_or_binding_
         binding.load_public_trust()
 
 
+def test_phase1_kids_safety_code_and_recoverable_initial_policy_publish(server, tmp_path, monkeypatch):
+    """Phase 1 regression: /kids/ displays grouped Safety Code alongside full SHA-256 and
+    tucks manual PowerShell verification in <details>; enrolled device awaiting policy v1
+    immediately unblocks once parent confirms and publishes the preselected template."""
+    client, _sessions, ids = server
+    pub_dir = _stage_public_trust(tmp_path, 'C' * 43 + '=', ['localhost', '127.0.0.1', '192.168.10.12'])
+    installer_zip = tmp_path / 'OGK-Agent-Windows.zip'
+    installer_zip.write_bytes(b'PK\x05\x06' + b'\x00' * 18)
+    monkeypatch.setenv('MMT_PUBLIC_TRUST_DIR', str(pub_dir))
+    monkeypatch.setenv('MMT_AGENT_PACKAGE_PATH', str(installer_zip))
+
+    kids_html = client.get('/kids/').text
+    assert 'Mã đối chiếu nhanh:' in kids_html
+    assert 'binding-safety-code' in kids_html
+    assert 'Vân tay chứng chỉ máy chủ đầy đủ (SHA-256):' in kids_html
+    assert '<details class="tech-details"' in kids_html
+    assert 'Get-FileHash' in kids_html
+
+    # Reproduce enrollment -> 404 policy -> parent template confirm -> 200 policy -> inline PIN
+    parent = login(client)
+    pair_res = client.post(f"/api/v1/children/{ids['child']}/pairing", headers=parent)
+    assert pair_res.status_code == 200
+    code = pair_res.json()['code']
+
+    enrolled = client.post('/api/v1/enroll', json={'code': code, 'fingerprint': 'fp-phase1-test'})
+    assert enrolled.status_code == 201
+    dev_id = enrolled.json()['device_id']
+    dev_token = enrolled.json()['access_token']
+
+    # Before parent confirmation, agent receives 404
+    assert client.get('/api/v1/policy', headers={'Authorization': f'Bearer {dev_token}'}).status_code == 404
+
+    # Parent fetches preselected v1 template and confirms publish
+    tpl = client.get(f'/api/v1/devices/{dev_id}/policy', headers=parent).json()
+    assert tpl['published'] is False
+    assert tpl['policy']['policy_version'] == 1
+    pub = client.put(f'/api/v1/devices/{dev_id}/policy', json=tpl['policy'], headers=parent)
+    assert pub.status_code == 200
+
+    # Agent immediately retrieves verified signed policy v1
+    got = client.get('/api/v1/policy', headers={'Authorization': f'Bearer {dev_token}'})
+    assert got.status_code == 200
+    assert got.json()['policy']['policy_version'] == 1
+
+    # Parent sets Child PIN using active session + CSRF (no separate login page required)
+    pin_res = client.put(f'/api/v1/devices/{dev_id}/child-pin', json={'pin': '246810'}, headers=parent)
+    assert pin_res.status_code == 204
+
+
+

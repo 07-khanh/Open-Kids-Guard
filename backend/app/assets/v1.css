@@ -2878,6 +2878,91 @@ html, body {
   font-size: 12.5px;
   color: var(--ink-secondary);
 }
+.onboarding-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin: 10px 0 14px;
+}
+.onboarding-progress-fill {
+  height: 100%;
+  background: var(--brand);
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+.onboarding-recovery-callout {
+  margin: 0 0 14px;
+}
+.binding-safety-code {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-outline);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+}
+.binding-policy-confirm {
+  background: var(--brand-tint);
+  border-color: var(--brand-outline);
+}
+.binding-preset-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.binding-preset-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.binding-preset-item.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+.binding-preset-item input[type="radio"] {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+.binding-preset-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.binding-preset-copy span {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.pin-child-card {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+}
+.pin-child-card strong {
+  color: var(--success-ink);
+  display: block;
+  margin-bottom: 4px;
+}
+.pin-child-card p {
+  margin: 0;
+  font-size: 13px;
+}
+#pin-modal {
+  max-height: 90vh;
+  overflow-y: auto;
+}
 
 /* Inline disclosure & expandable info rules */
 .inline-disclosure-panel {

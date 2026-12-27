@@ -7,6 +7,22 @@ export function formatPairingCode(code) {
     return cleaned;
 }
 
+/**
+ * Format the leading 16 hex characters of a SHA-256 fingerprint into 4 readable
+ * groups (e.g. "A1B2 · C3D4 · E5F6 · 7890") as a visual comparison aid alongside
+ * — never replacing — the full 64-character SHA-256 certificate fingerprint.
+ */
+export function formatSafetyCode(fingerprint) {
+    const hex = String(fingerprint || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+    if (hex.length < 8) return '';
+    const slice = hex.slice(0, 16);
+    const groups = [];
+    for (let i = 0; i < slice.length; i += 4) {
+        groups.push(slice.slice(i, i + 4));
+    }
+    return groups.join(' · ');
+}
+
 export function formatCountdown(remainingSeconds) {
     const clamped = Math.max(0, Math.floor(Number(remainingSeconds) || 0));
     const mins = String(Math.floor(clamped / 60)).padStart(2, '0');
@@ -20,6 +36,40 @@ export function formatFileSize(bytes) {
     if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
     if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
     return `${n} B`;
+}
+
+export const INITIAL_POLICY_PRESETS = [
+    {
+        id: 'primary_6_11',
+        label: 'Tiểu học (6–11 tuổi) — Khuyến nghị',
+        summary: '90 phút ngày thường · 120 phút cuối tuần · Chặn nội dung không phù hợp, bật tìm kiếm an toàn và giữ mở cổng trường học & tổng đài 111.',
+        weekday_seconds: 5400,
+        weekend_seconds: 7200,
+    },
+    {
+        id: 'middle_12_15',
+        label: 'THCS (12–15 tuổi)',
+        summary: '120 phút ngày thường · 180 phút cuối tuần · Cân bằng học tập và giải trí, giữ mở cổng trường học & tổng đài 111.',
+        weekday_seconds: 7200,
+        weekend_seconds: 10800,
+    },
+];
+
+export function buildInitialPolicyPayload(templatePolicy, presetId = 'primary_6_11') {
+    const preset = INITIAL_POLICY_PRESETS.find(p => p.id === presetId) || INITIAL_POLICY_PRESETS[0];
+    const p = structuredClone(templatePolicy);
+    const now = new Date();
+    p.policy_id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : p.policy_id;
+    p.policy_version = 1;
+    p.issued_at = now.toISOString();
+    p.expires_at = new Date(now.getTime() + 7 * 86400000).toISOString();
+    p.daily_quotas = {
+        weekday_seconds: preset.weekday_seconds,
+        weekend_seconds: preset.weekend_seconds,
+    };
+    return p;
 }
 
 /**
@@ -63,16 +113,30 @@ function copyText(text, onResult) {
 }
 
 export class BindingViewController {
-    constructor(container, {api, onClose, onCheckStatus, onOpenPolicy, onMessage}) {
+    constructor(container, {
+        api,
+        onClose,
+        onCheckStatus,
+        onOpenPolicy,
+        onOpenPin,
+        onPolicyPublished,
+        onMessage,
+        pollIntervalMs = 3000,
+    }) {
         this.container = container;
         this.api = api;
         this.onClose = onClose;
         this.onCheckStatus = onCheckStatus;
         this.onOpenPolicy = onOpenPolicy;
+        this.onOpenPin = onOpenPin;
+        this.onPolicyPublished = onPolicyPublished;
         this.onMessage = onMessage || (() => {});
+        this.pollIntervalMs = Number(pollIntervalMs) || 0;
         this.active = false;
         this.state = null;
         this._timer = null;
+        this._pollTimer = null;
+        this._pollInFlight = false;
         this._countdownEl = null;
         this._codeEl = null;
         this._regenBtn = null;
@@ -86,8 +150,38 @@ export class BindingViewController {
         }
     }
 
+    _clearPoll() {
+        if (this._pollTimer !== null) {
+            clearInterval(this._pollTimer);
+            this._pollTimer = null;
+        }
+        this._pollInFlight = false;
+    }
+
+    _startPoll() {
+        this._clearPoll();
+        if (!this.active || !this.state || this.state.boundDevice || !this.onCheckStatus || this.pollIntervalMs <= 0) {
+            return;
+        }
+        this._pollTimer = setInterval(() => {
+            if (!this.active || !this.state || this.state.boundDevice || this._pollInFlight) return;
+            if (typeof document !== 'undefined' && document.hidden) return;
+            this._pollInFlight = true;
+            Promise.resolve(this.onCheckStatus())
+                .then(devices => {
+                    if (this.active) this.updateDevices(devices || []);
+                })
+                .catch(() => {})
+                .finally(() => {
+                    this._pollInFlight = false;
+                });
+        }, this.pollIntervalMs);
+        if (typeof this._pollTimer?.unref === 'function') this._pollTimer.unref();
+    }
+
     async open({childId, childName, mode = 'new', repairDeviceId = null, repairBaselineSeen = null, baselineIds = [], existingPairing = null}) {
         this._clearTimer();
+        this._clearPoll();
         this.active = true;
         this.state = {
             childId,
@@ -100,6 +194,11 @@ export class BindingViewController {
             code: existingPairing?.code || '',
             expiresAt: existingPairing ? Date.now() + (Number(existingPairing.expires_in) || 600) * 1000 : 0,
             boundDevice: null,
+            policyTemplate: null,
+            policyPreset: INITIAL_POLICY_PRESETS[0].id,
+            policyPublished: false,
+            publishingPolicy: false,
+            policyError: '',
             checking: false,
             error: '',
         };
@@ -141,6 +240,7 @@ export class BindingViewController {
 
         this.render();
         this._startTimer();
+        this._startPoll();
         return pairingResult.status === 'fulfilled' ? pairingResult.value : null;
     }
 
@@ -158,9 +258,66 @@ export class BindingViewController {
             this.state.error = '';
             this.render();
             this._startTimer();
+            this._startPoll();
             this.onMessage('Đã tạo mã ghép đôi mới (hiệu lực 10 phút).', 'success');
         } catch (error) {
             this.onMessage(error.message, 'error');
+        }
+    }
+
+    async _loadPolicyTemplate(deviceId) {
+        if (!this.active || !this.state || !deviceId) return;
+        try {
+            const res = await this.api.call(`devices/${encodeURIComponent(deviceId)}/policy`);
+            if (!this.active || !this.state || this.state.boundDevice?.id !== deviceId) return;
+            this.state.policyTemplate = res?.policy || null;
+            this.state.policyPublished = Boolean(res?.published);
+            this.state.policyError = '';
+            this.render();
+        } catch (error) {
+            if (!this.active || !this.state) return;
+            this.state.policyError = error?.message || 'Không tải được mẫu quy tắc ban đầu.';
+            this.render();
+        }
+    }
+
+    async publishInitialPolicy() {
+        if (!this.active || !this.state || !this.state.boundDevice || this.state.publishingPolicy) return false;
+        const devId = this.state.boundDevice.id;
+        this.state.publishingPolicy = true;
+        this.state.policyError = '';
+        this.render();
+        try {
+            let template = this.state.policyTemplate;
+            if (!template) {
+                const res = await this.api.call(`devices/${encodeURIComponent(devId)}/policy`);
+                if (res?.published) {
+                    this.state.policyPublished = true;
+                    this.state.publishingPolicy = false;
+                    this.render();
+                    await this.onPolicyPublished?.(devId);
+                    return true;
+                }
+                template = res?.policy;
+            }
+            if (!template) throw new Error('Không thể khởi tạo mẫu quy tắc ban đầu.');
+            const payload = buildInitialPolicyPayload(template, this.state.policyPreset);
+            await this.api.call(`devices/${encodeURIComponent(devId)}/policy`, payload, 'PUT');
+            if (!this.active || !this.state) return true;
+            this.state.policyPublished = true;
+            this.state.publishingPolicy = false;
+            this.state.policyError = '';
+            this.render();
+            this.onMessage('Đã áp dụng quy tắc bảo vệ ban đầu! Máy tính của con sẽ hoàn tất cài đặt trong giây lát.', 'success');
+            await this.onPolicyPublished?.(devId);
+            return true;
+        } catch (error) {
+            if (!this.active || !this.state) return false;
+            this.state.publishingPolicy = false;
+            this.state.policyError = error?.message || 'Không thể áp dụng quy tắc ban đầu.';
+            this.onMessage(this.state.policyError, 'error');
+            this.render();
+            return false;
         }
     }
 
@@ -175,9 +332,16 @@ export class BindingViewController {
         });
         if (outcome.bound) {
             this.state.boundDevice = outcome.device;
+            this.state.policyPublished = outcome.device.latest_policy_version != null;
             this._clearTimer();
+            this._clearPoll();
             this.render();
-            this.onMessage('Thiết bị của con đã ghép đôi thành công!', 'success');
+            if (!this.state.policyPublished) {
+                this.onMessage('Máy tính của con đã ghép đôi! Hãy xác nhận áp dụng quy tắc ban đầu để hoàn tất.', 'success');
+                this._loadPolicyTemplate(outcome.device.id);
+            } else {
+                this.onMessage('Thiết bị của con đã ghép đôi thành công!', 'success');
+            }
             return true;
         }
         return false;
@@ -185,6 +349,7 @@ export class BindingViewController {
 
     close() {
         this._clearTimer();
+        this._clearPoll();
         this.active = false;
         this.state = null;
         this._countdownEl = null;
@@ -199,6 +364,7 @@ export class BindingViewController {
         if (!this.state || !this.state.expiresAt || this.state.boundDevice) return;
         this._updateCountdown();
         this._timer = setInterval(() => this._updateCountdown(), 1000);
+        if (typeof this._timer?.unref === 'function') this._timer.unref();
     }
 
     _updateCountdown() {
@@ -221,7 +387,10 @@ export class BindingViewController {
             this.container.replaceChildren();
             return;
         }
-        const {childName, mode, info, code, boundDevice, error} = this.state;
+        const {
+            childName, mode, info, code, boundDevice, error,
+            policyPublished, publishingPolicy, policyError, policyPreset,
+        } = this.state;
         const shell = node('div', undefined, {class: 'binding-shell'});
 
         // Top navigation bar: Back button + focused context pill
@@ -245,24 +414,93 @@ export class BindingViewController {
             card.append(node('p', 'Phiên cũ đã được thu hồi. Hoàn tất 2 bước để kết nối lại.', {class: 'binding-subtitle'}));
         }
 
-        // Bound success state banner (when detected)
+        // Bound state banner: either immediate Initial Policy Confirmation OR Complete
         if (boundDevice) {
-            const successBox = node('div', undefined, {class: 'binding-success', role: 'status'});
-            successBox.append(
-                node('h3', `✓ Đã kết nối thành công thiết bị của ${childName}`),
-                node('p', 'Bước tiếp theo: kiểm tra giới hạn thời gian, lưu & áp dụng quy tắc ban đầu và đặt mã PIN cho Góc của con.'),
-            );
-            const actions = node('div', undefined, {class: 'binding-success-actions'});
-            const policyBtn = node('button', 'Thiết lập & áp dụng quy tắc', {type: 'button'});
-            policyBtn.onclick = () => this.onOpenPolicy?.(boundDevice.id);
-            const pinLink = node('a', 'Đặt mã PIN cho thiết bị này', {
-                href: `v1-auth.html?device_id=${encodeURIComponent(boundDevice.id)}`,
-                class: 'nav-link',
+            const successBox = node('div', undefined, {
+                class: policyPublished ? 'binding-success' : 'binding-success binding-policy-confirm',
+                role: 'status',
             });
-            const doneBtn = node('button', 'Quay lại Tổng quan', {type: 'button', class: 'btn-secondary'});
-            doneBtn.onclick = () => this.onClose?.();
-            actions.append(policyBtn, pinLink, doneBtn);
-            successBox.append(actions);
+
+            if (!policyPublished) {
+                successBox.append(
+                    node('h3', `✓ Đã kết nối thành công thiết bị của ${childName}`),
+                    node('p', 'Máy tính của con đang chờ bộ quy tắc đầu tiên để hoàn tất thiết lập. Chọn mẫu phù hợp rồi xác nhận áp dụng ngay:'),
+                );
+
+                const presetWrap = node('div', undefined, {class: 'binding-preset-list'});
+                for (const preset of INITIAL_POLICY_PRESETS) {
+                    const labelEl = node('label', undefined, {
+                        class: `binding-preset-item${policyPreset === preset.id ? ' is-selected' : ''}`,
+                    });
+                    const radio = node('input', undefined, {
+                        type: 'radio',
+                        name: 'binding-initial-preset',
+                        value: preset.id,
+                    });
+                    radio.checked = policyPreset === preset.id;
+                    radio.onchange = () => {
+                        if (!this.state) return;
+                        this.state.policyPreset = preset.id;
+                        this.render();
+                    };
+                    const copy = node('div', undefined, {class: 'binding-preset-copy'});
+                    copy.append(
+                        node('strong', preset.label),
+                        node('span', preset.summary, {class: 'muted'}),
+                    );
+                    labelEl.append(radio, copy);
+                    presetWrap.append(labelEl);
+                }
+                successBox.append(presetWrap);
+
+                if (policyError) {
+                    successBox.append(node('p', policyError, {class: 'form-feedback', 'data-state': 'error', role: 'alert'}));
+                }
+
+                const actions = node('div', undefined, {class: 'binding-success-actions'});
+                const publishBtn = node('button',
+                    publishingPolicy ? 'Đang áp dụng quy tắc…' : 'Xác nhận & áp dụng quy tắc bảo vệ',
+                    {type: 'button', id: 'binding-publish-initial'},
+                );
+                publishBtn.disabled = publishingPolicy;
+                publishBtn.onclick = () => this.publishInitialPolicy();
+
+                const customizeBtn = node('button', 'Tùy chỉnh chi tiết trước', {
+                    type: 'button',
+                    id: 'binding-customize-policy',
+                    class: 'btn-secondary',
+                });
+                customizeBtn.onclick = () => this.onOpenPolicy?.(boundDevice.id);
+
+                actions.append(publishBtn, customizeBtn);
+                successBox.append(actions);
+            } else {
+                successBox.append(
+                    node('h3', `✓ Đã kết nối thành công thiết bị của ${childName}`),
+                    node('p', 'Quy tắc bảo vệ ban đầu đã được áp dụng. Bước khuyến nghị tiếp theo: đặt mã PIN cho Góc của con hoặc quay lại Tổng quan.'),
+                );
+                const actions = node('div', undefined, {class: 'binding-success-actions'});
+                if (typeof this.onOpenPin === 'function') {
+                    const pinBtn = node('button', 'Đặt mã PIN cho Góc của con', {
+                        type: 'button',
+                        id: 'binding-open-pin',
+                    });
+                    pinBtn.onclick = () => this.onOpenPin(boundDevice.id);
+                    actions.append(pinBtn);
+                } else {
+                    const pinLink = node('a', 'Đặt mã PIN cho thiết bị này', {
+                        href: `v1-auth.html?device_id=${encodeURIComponent(boundDevice.id)}`,
+                        class: 'nav-link',
+                    });
+                    actions.append(pinLink);
+                }
+                const policyBtn = node('button', 'Xem & chỉnh quy tắc', {type: 'button', class: 'btn-secondary'});
+                policyBtn.onclick = () => this.onOpenPolicy?.(boundDevice.id);
+                const doneBtn = node('button', 'Quay lại Tổng quan', {type: 'button', class: 'btn-secondary'});
+                doneBtn.onclick = () => this.onClose?.();
+                actions.append(policyBtn, doneBtn);
+                successBox.append(actions);
+            }
             card.append(successBox);
         }
 
@@ -297,13 +535,25 @@ export class BindingViewController {
         urlRow.append(urlLink, copyUrlBtn);
         step1.append(urlRow);
 
-        // Out-of-band TLS fingerprint + Installer SHA-256 verification strip
+        // Out-of-band TLS fingerprint (grouped Safety Code + full SHA-256) + Installer SHA-256
         const verifyBox = node('div', undefined, {class: 'binding-verify'});
         if (info?.trust_configured && info.certificate_fingerprint) {
+            const safetyCode = formatSafetyCode(info.certificate_fingerprint);
+            if (safetyCode) {
+                const safetyRow = node('div', undefined, {class: 'binding-verify-row'});
+                const safetyText = node('div', undefined, {class: 'binding-verify-value'});
+                safetyText.append(
+                    node('span', 'Mã đối chiếu nhanh (16 ký tự đầu chứng chỉ)', {class: 'binding-verify-label'}),
+                    node('code', safetyCode, {class: 'binding-safety-code', id: 'binding-safety-code'}),
+                );
+                safetyRow.append(safetyText);
+                verifyBox.append(safetyRow);
+            }
+
             const fpRow = node('div', undefined, {class: 'binding-verify-row'});
             const fpText = node('div', undefined, {class: 'binding-verify-value'});
             fpText.append(
-                node('span', 'Vân tay chứng chỉ TLS (SHA-256)', {class: 'binding-verify-label'}),
+                node('span', 'Vân tay chứng chỉ TLS đầy đủ (SHA-256)', {class: 'binding-verify-label'}),
                 node('code', info.certificate_fingerprint, {class: 'binding-hash'}),
             );
             const copyFp = node('button', 'Sao chép', {type: 'button', class: 'btn-secondary binding-mini-btn'});
@@ -383,15 +633,17 @@ export class BindingViewController {
         step2.append(regenWrap);
         card.append(step2);
 
-        // Footer: Check binding status
+        // Footer: Live auto-polling indicator + manual Check binding status
         const footer = node('div', undefined, {class: 'binding-footer'});
-        const checkBtn = node('button', 'Kiểm tra trạng thái ghép đôi', {
+        const checkBtn = node('button', 'Kiểm tra trạng thái ghép đôi ngay', {
             type: 'button',
             id: 'binding-check-status',
             class: 'binding-check-link',
         });
         const statusHint = node('p',
-            boundDevice ? 'Đã kết nối thiết bị mới.' : '',
+            boundDevice
+                ? (policyPublished ? 'Đã kết nối và áp dụng quy tắc bảo vệ.' : 'Đã kết nối thiết bị mới — đang chờ bạn xác nhận quy tắc ban đầu ở trên.')
+                : (this.pollIntervalMs > 0 ? 'Đang tự động kiểm tra kết nối từ máy con mỗi 3 giây…' : ''),
             {class: 'muted binding-status-hint', role: 'status', 'aria-live': 'polite'},
         );
         this._statusWrap = statusHint;

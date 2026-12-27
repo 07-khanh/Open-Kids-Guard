@@ -53,6 +53,66 @@
     </div>
   </div>
 
+  <!-- Hộp thoại thiết lập mã PIN Góc của con ngay trong Bảng điều khiển -->
+  <div id="pin-modal-backdrop" class="modal-backdrop" hidden>
+    <div id="pin-modal" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="pin-modal-title">Mã PIN cho Góc của con</h2>
+          <p class="section-sub">Đặt mã PIN 6–12 chữ số riêng cho từng máy tính của con để xem thời gian còn lại, kết nối tiện ích trình duyệt và gửi yêu cầu.</p>
+        </div>
+        <button id="pin-modal-close" type="button" class="icon-close-btn" aria-label="Đóng hộp thoại mã PIN">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <form id="pin-modal-reauth" class="pin-form" hidden>
+        <div class="info-callout warn" style="margin:0 0 10px;">
+          <strong>Xác nhận lại tài khoản phụ huynh</strong>
+          <p>Phiên làm việc hiện tại cần được xác thực lại trước khi thay đổi mã PIN trên máy con.</p>
+        </div>
+        <div class="form-row">
+          <label>Tên đăng nhập<input name="username" required autocomplete="username" placeholder="parent"></label>
+          <label>Mật khẩu phụ huynh<input type="password" name="password" required autocomplete="current-password"></label>
+        </div>
+        <div class="action-bar" style="margin-top:8px;">
+          <button type="submit">Xác nhận &amp; tiếp tục</button>
+        </div>
+      </form>
+
+      <form id="pin-modal-form" class="pin-form">
+        <div class="form-row">
+          <label>Thiết bị áp dụng
+            <select id="pin-modal-device" name="device_id" aria-label="Chọn thiết bị đặt mã PIN"></select>
+          </label>
+        </div>
+        <div id="pin-modal-summary" class="info-callout" hidden></div>
+        <div class="form-row">
+          <label>Mã PIN mới (6–12 chữ số)
+            <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Nhập 6–12 chữ số">
+          </label>
+          <label>Xác nhận mã PIN mới
+            <input type="password" name="pin_confirm" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Nhập lại mã PIN">
+          </label>
+        </div>
+        <p id="pin-modal-feedback" class="form-feedback" role="status" aria-live="polite"></p>
+        <div class="action-bar" style="margin-top:8px;">
+          <button type="submit" id="pin-modal-submit">Lưu mã PIN</button>
+          <button type="button" id="pin-modal-cancel" class="btn-secondary">Đóng</button>
+        </div>
+      </form>
+
+      <div id="pin-modal-child-card" class="pin-child-card" hidden>
+        <strong>Liên kết đăng nhập nhanh Góc của con</strong>
+        <p class="muted">Mở liên kết này trên máy tính của con để điền sẵn thiết bị — con chỉ cần nhập mã PIN vừa đặt.</p>
+        <div class="binding-url-pill" style="margin-top:8px;">
+          <code id="pin-modal-child-url" class="binding-url-text"></code>
+          <button type="button" id="pin-modal-copy-url" class="btn-secondary binding-copy-btn">Sao chép liên kết</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Giao diện chính hai cột sau khi đăng nhập -->
   <div id="workspace" class="app-shell" hidden>
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>

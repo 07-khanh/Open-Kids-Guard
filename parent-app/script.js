@@ -3,7 +3,7 @@ import {reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {deviceConnectionState, formatDeviceLabel, formatDeviceName, refreshDeviceStatus} from './device-status.js';
-import {BindingViewController} from './binding-wizard.js';
+import {BindingViewController, buildInitialPolicyPayload} from './binding-wizard.js';
 import {
     formatTimestamp,
     policySyncSummary,
@@ -65,6 +65,18 @@ const deleteChildNameEl = document.querySelector('#delete-child-name');
 const profileModalBackdrop = document.querySelector('#profile-modal-backdrop');
 const profileModalClose = document.querySelector('#profile-modal-close');
 const profileListEl = document.querySelector('#profile-list');
+const pinModalBackdrop = document.querySelector('#pin-modal-backdrop');
+const pinModalClose = document.querySelector('#pin-modal-close');
+const pinModalCancel = document.querySelector('#pin-modal-cancel');
+const pinModalReauth = document.querySelector('#pin-modal-reauth');
+const pinModalForm = document.querySelector('#pin-modal-form');
+const pinModalDevice = document.querySelector('#pin-modal-device');
+const pinModalSummary = document.querySelector('#pin-modal-summary');
+const pinModalFeedback = document.querySelector('#pin-modal-feedback');
+const pinModalSubmit = document.querySelector('#pin-modal-submit');
+const pinModalChildCard = document.querySelector('#pin-modal-child-card');
+const pinModalChildUrl = document.querySelector('#pin-modal-child-url');
+const pinModalCopyUrl = document.querySelector('#pin-modal-copy-url');
 const toggleExceptionBtn = document.querySelector('#toggle-exception-btn');
 const exceptionDrawer = document.querySelector('#exception-drawer');
 const status = document.querySelector('#status');
@@ -350,8 +362,184 @@ const bindingView = new BindingViewController(bindingViewEl, {
         }
         activateTab('screen-time');
     },
+    onOpenPin: deviceId => {
+        closeBindingView();
+        openPinModal(deviceId);
+    },
+    onPolicyPublished: async deviceId => {
+        await syncDevices({loadOnSelectionChange: false});
+        if (deviceId && [...device.options].some(opt => opt.value === deviceId)) {
+            device.value = deviceId;
+            await Promise.all([loadPolicy(), commands()]);
+        }
+        renderAllOverviewAndReports();
+    },
     onMessage: message,
 });
+
+function setPinModalFeedback(text, state = 'info') {
+    if (!pinModalFeedback) return;
+    pinModalFeedback.textContent = text;
+    pinModalFeedback.setAttribute('data-state', state);
+}
+
+function updatePinModalSummary() {
+    if (!pinModalSummary || !pinModalDevice) return;
+    const devId = pinModalDevice.value || '';
+    const devRow = latestDevices.find(d => d.id === devId) || null;
+    if (!devRow) {
+        pinModalSummary.hidden = true;
+        pinModalSummary.replaceChildren();
+        return;
+    }
+    const devName = formatDeviceName(devRow, latestDevices, selectedChildName());
+    const conn = deviceConnectionState(devRow);
+    const pinState = devRow.has_pin ? 'Đã có mã PIN (sẽ đặt lại)' : 'Chưa đặt mã PIN';
+    pinModalSummary.hidden = false;
+    pinModalSummary.replaceChildren(
+        node('strong', `${selectedChildName()} · ${devName}`),
+        node('p', `Trạng thái thiết bị: ${conn.label} · ${pinState}`),
+    );
+}
+
+function closePinModal() {
+    if (!pinModalBackdrop) return;
+    pinModalBackdrop.hidden = true;
+    if (pinModalForm) {
+        pinModalForm.elements.pin.value = '';
+        pinModalForm.elements.pin_confirm.value = '';
+    }
+    if (pinModalReauth) pinModalReauth.elements.password.value = '';
+}
+
+function openPinModal(targetDeviceId = '') {
+    if (!pinModalBackdrop || !pinModalDevice) {
+        const target = targetDeviceId ? `v1-auth.html?device_id=${encodeURIComponent(targetDeviceId)}` : 'v1-auth.html';
+        location.href = target;
+        return;
+    }
+    setSidebarOpen(false);
+    pinModalDevice.replaceChildren();
+    if (!latestDevices.length) {
+        pinModalDevice.append(node('option', 'Chưa có thiết bị nào cho hồ sơ này', {value: ''}));
+        pinModalDevice.value = '';
+    } else {
+        for (const dev of latestDevices) {
+            const devName = formatDeviceName(dev, latestDevices, selectedChildName());
+            const conn = deviceConnectionState(dev);
+            pinModalDevice.append(node('option', `${devName} (${conn.label})`, {value: dev.id}));
+        }
+        const preferred = targetDeviceId && latestDevices.some(d => d.id === targetDeviceId)
+            ? targetDeviceId
+            : (device.value || latestDevices[0].id);
+        pinModalDevice.value = preferred;
+    }
+    updatePinModalSummary();
+    setPinModalFeedback('', 'info');
+    if (pinModalChildCard) pinModalChildCard.hidden = true;
+    const needsAuth = !api.csrf;
+    if (pinModalReauth) pinModalReauth.hidden = !needsAuth;
+    if (pinModalForm) pinModalForm.hidden = needsAuth;
+    pinModalBackdrop.hidden = false;
+    if (needsAuth) pinModalReauth?.elements?.password?.focus?.();
+    else pinModalForm?.elements?.pin?.focus?.();
+}
+
+pinModalDevice?.addEventListener('change', updatePinModalSummary);
+pinModalClose?.addEventListener('click', closePinModal);
+pinModalCancel?.addEventListener('click', closePinModal);
+pinModalBackdrop?.addEventListener('click', event => {
+    if (event.target === pinModalBackdrop) closePinModal();
+});
+pinModalCopyUrl?.addEventListener('click', () => {
+    const targetId = pinModalDevice?.value || '';
+    if (targetId) copyChildPortalUrl(targetId);
+});
+pinSettingsLink?.addEventListener('click', event => {
+    if (!pinModalBackdrop) return;
+    event.preventDefault();
+    openPinModal(device.value);
+});
+
+pinModalReauth?.addEventListener('submit', event => {
+    event.preventDefault();
+    run(async () => {
+        const values = Object.fromEntries(new FormData(event.target));
+        await api.login('auth/login', values);
+        event.target.elements.password.value = '';
+        pinModalReauth.hidden = true;
+        if (pinModalForm) pinModalForm.hidden = false;
+        setPinModalFeedback('Đã xác nhận lại tài khoản phụ huynh. Bạn có thể lưu mã PIN ngay.', 'success');
+        pinModalForm?.elements?.pin?.focus?.();
+    });
+});
+
+pinModalForm?.addEventListener('submit', event => {
+    event.preventDefault();
+    run(async () => {
+        const devId = (pinModalDevice?.value || '').trim();
+        if (!devId) {
+            setPinModalFeedback('Vui lòng chọn thiết bị cần đặt mã PIN.', 'error');
+            return;
+        }
+        const pinVal = (pinModalForm.elements.pin.value || '').trim();
+        const pinConfirm = (pinModalForm.elements.pin_confirm.value || '').trim();
+        if (!/^[0-9]{6,12}$/.test(pinVal)) {
+            setPinModalFeedback('Mã PIN phải gồm từ 6 đến 12 chữ số.', 'error');
+            return;
+        }
+        if (pinVal !== pinConfirm) {
+            setPinModalFeedback('Mã PIN xác nhận không khớp. Vui lòng nhập lại.', 'error');
+            return;
+        }
+        if (pinModalSubmit) pinModalSubmit.disabled = true;
+        setPinModalFeedback('Đang lưu mã PIN mới…', 'info');
+        try {
+            await api.call(`devices/${encodeURIComponent(devId)}/child-pin`, {pin: pinVal}, 'PUT');
+            pinModalForm.elements.pin.value = '';
+            pinModalForm.elements.pin_confirm.value = '';
+            await syncDevices({loadOnSelectionChange: false});
+            updatePinModalSummary();
+            renderAllOverviewAndReports();
+            setPinModalFeedback('Đã lưu mã PIN thành công. Các phiên Góc của con cũ đã được thu hồi; việc bảo vệ trên máy vẫn tiếp tục bình thường.', 'success');
+            if (pinModalChildCard && pinModalChildUrl) {
+                pinModalChildUrl.textContent = `${location.origin}/child/?device_id=${encodeURIComponent(devId)}`;
+                pinModalChildCard.hidden = false;
+            }
+            message('Đã cập nhật mã PIN cho Góc của con.', 'success');
+        } catch (err) {
+            if (isStaleSessionError(err) && pinModalReauth) {
+                pinModalReauth.hidden = false;
+                pinModalForm.hidden = true;
+                setPinModalFeedback('Phiên đăng nhập cần xác nhận lại trước khi lưu mã PIN.', 'error');
+                pinModalReauth.elements.password?.focus?.();
+                return;
+            }
+            setPinModalFeedback(err?.message || 'Không thể lưu mã PIN.', 'error');
+            throw err;
+        } finally {
+            if (pinModalSubmit) pinModalSubmit.disabled = false;
+        }
+    });
+});
+
+async function quickPublishInitialPolicy(targetDeviceId) {
+    const devId = targetDeviceId || device.value;
+    if (!devId) throw Error('Hãy chọn thiết bị trước.');
+    const res = await api.call(`devices/${encodeURIComponent(devId)}/policy`);
+    if (res?.published) {
+        message('Thiết bị này đã có quy tắc bảo vệ.', 'info');
+        await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy()]);
+        renderAllOverviewAndReports();
+        return;
+    }
+    const payload = buildInitialPolicyPayload(res.policy, 'primary_6_11');
+    await api.call(`devices/${encodeURIComponent(devId)}/policy`, payload, 'PUT');
+    if ([...device.options].some(opt => opt.value === devId)) device.value = devId;
+    await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy(), commands()]);
+    renderAllOverviewAndReports();
+    message('Đã áp dụng quy tắc bảo vệ mặc định (6–11 tuổi). Máy tính của con sẽ hoàn tất thiết lập trong giây lát.', 'success');
+}
 
 function closeBindingView({restoreWorkspace = true} = {}) {
     if (!bindingView.active && bindingViewEl.hidden) return;
@@ -488,6 +676,7 @@ function updateDeviceButtons({force = false} = {}) {
                 renderAllOverviewAndReports();
             }),
             onCopyChildLink: devId => run(() => copyChildPortalUrl(devId)),
+            onOpenPin: devId => openPinModal(devId),
             onRepairDevice: (dev, name) => run(() => handleRepairDevice(dev, name)),
             onRevokeDevice: (dev, name) => run(() => handleRevokeDevice(dev, name)),
         });
@@ -616,10 +805,12 @@ function renderAllOverviewAndReports() {
         onJumpTab: (tab, sub) => activateTab(tab, sub),
         onStartBinding: () => run(() => openBindingView({mode: 'new'})),
         onManageProfiles: openProfileModal,
-        onOpenPin: () => {
-            const target = device.value ? `v1-auth.html?device_id=${encodeURIComponent(device.value)}` : 'v1-auth.html';
-            location.href = target;
-        },
+        onOpenPin: devId => openPinModal(devId || device.value),
+        onQuickPublishPolicy: devId => run(() => quickPublishInitialPolicy(devId)),
+        onRepairDevice: dev => run(() => {
+            const devName = formatDeviceName(dev, latestDevices, selectedChildName());
+            return handleRepairDevice(dev, devName);
+        }),
     });
     editor.setDetectedApps(latestReport?.top_apps || []);
     renderReportsView();

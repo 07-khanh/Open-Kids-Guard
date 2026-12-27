@@ -1096,3 +1096,145 @@ test('F-P2-10: request review targets request.device_id, loadWipes uses collapsi
     }
 });
 
+test('Phase 1 onboarding: auto-polling binding, Safety Code + full SHA-256, 1-click initial policy confirmation, resumable checklist, and inline PIN modal', async () => {
+    dom();
+    const {
+        formatSafetyCode,
+        buildInitialPolicyPayload,
+        BindingViewController,
+    } = await moduleAt('parent-app/binding-wizard.js');
+    const {
+        computeOnboardingSteps,
+        renderOnboardingGuide,
+    } = await moduleAt('parent-app/onboarding-guide.js');
+
+    // 1. Grouped Safety Code complements (never replaces) the full SHA-256 fingerprint
+    assert.equal(formatSafetyCode('A1:B2:C3:D4:E5:F6:78:90:11:22:33:44'), 'A1B2 · C3D4 · E5F6 · 7890');
+    assert.equal(formatSafetyCode('short'), '');
+
+    // 2. Resumable state-derived checklist detects enrolled device awaiting initial policy v1
+    const awaitingPolicy = computeOnboardingSteps({
+        childrenCount: 1,
+        devices: [{id: 'dev-1', last_seen: null, latest_policy_version: null, has_pin: false}],
+        selectedDevice: {id: 'dev-1', last_seen: null, latest_policy_version: null, has_pin: false},
+        policyPublished: false,
+    });
+    assert.equal(awaitingPolicy.awaitingInitialPolicy, true);
+    assert.equal(awaitingPolicy.requiredComplete, false);
+    assert.equal(awaitingPolicy.nextIndex, 2);
+
+    let quickPublishedId = null;
+    let repairedDev = null;
+    const guideEl = new Element('section');
+    renderOnboardingGuide(guideEl, {
+        childrenCount: 1,
+        devices: [{id: 'dev-1', last_seen: null, latest_policy_version: null, has_pin: false}],
+        selectedDevice: {id: 'dev-1', last_seen: null, latest_policy_version: null, has_pin: false},
+        policyPublished: false,
+        onQuickPublishPolicy: id => { quickPublishedId = id; },
+        onRepairDevice: dev => { repairedDev = dev; },
+    });
+    const walk = el => [el, ...(el.childNodes || []).flatMap(n => n instanceof Element ? walk(n) : [])];
+    const quickBtn = walk(guideEl).find(el => el.attributes.id === 'onboarding-quick-publish');
+    const repairBtn = walk(guideEl).find(el => el.attributes.id === 'onboarding-recover-repair');
+    assert.ok(quickBtn, 'Expected 1-click initial policy recovery button');
+    assert.ok(repairBtn, 'Expected re-pair recovery button to avoid duplicate devices');
+    quickBtn.onclick();
+    repairBtn.onclick();
+    assert.equal(quickPublishedId, 'dev-1');
+    assert.equal(repairedDev.id, 'dev-1');
+
+    // 3. BindingViewController auto-polls, detects enrollment, shows preselected initial policy confirmation, and publishes v1
+    const container = new Element('section');
+    const apiCalls = [];
+    let pollCount = 0;
+    let publishedCallbackId = null;
+    let openedPinId = null;
+    const templatePolicy = {
+        policy_id: '00000000-0000-4000-8000-000000000001',
+        parent_id: 'parent-1',
+        child_id: 'child-1',
+        device_id: 'dev-new-1',
+        policy_version: 1,
+        key_id: 'sign-v1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+        weekly_schedule: '1'.repeat(336),
+        app_rules: [],
+        domain_rules: [],
+        category_rules: [],
+        nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+        safesearch: [],
+    };
+    const builtMiddle = buildInitialPolicyPayload(templatePolicy, 'middle_12_15');
+    assert.equal(builtMiddle.policy_version, 1);
+    assert.equal(builtMiddle.daily_quotas.weekday_seconds, 7200);
+    assert.equal(builtMiddle.daily_quotas.weekend_seconds, 10800);
+
+    const api = {
+        call: async (route, body, method) => {
+            apiCalls.push({route, body, method});
+            if (route === 'server/binding-info') {
+                return {
+                    kids_url: 'https://192.168.1.50:8008/kids/',
+                    server_api_url: 'https://192.168.1.50:8008/api/v1',
+                    trust_configured: true,
+                    certificate_fingerprint: 'A1:B2:C3:D4:E5:F6:78:90:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88',
+                    installer_available: false,
+                };
+            }
+            if (route === 'children/child-1/pairing') return {code: 'EFGH5678', expires_in: 600};
+            if (route === 'devices/dev-new-1/policy' && method !== 'PUT') {
+                return {published: false, policy: templatePolicy};
+            }
+            if (route === 'devices/dev-new-1/policy' && method === 'PUT') {
+                return {policy: body, signature: 'sig'};
+            }
+            throw new Error(`Unexpected route: ${route}`);
+        },
+    };
+
+    const controller = new BindingViewController(container, {
+        api,
+        pollIntervalMs: 15,
+        onClose: () => controller.close(),
+        onCheckStatus: async () => {
+            pollCount++;
+            return pollCount >= 2 ? [{id: 'dev-new-1', last_seen: null, latest_policy_version: null}] : [];
+        },
+        onOpenPolicy: () => {},
+        onOpenPin: id => { openedPinId = id; },
+        onPolicyPublished: id => { publishedCallbackId = id; },
+        onMessage: () => {},
+    });
+
+    await controller.open({childId: 'child-1', childName: 'Bé An', mode: 'new', baselineIds: []});
+    assert.match(container.textContent, /A1B2 · C3D4 · E5F6 · 7890/);
+    assert.match(container.textContent, /A1:B2:C3:D4:E5:F6:78:90/);
+
+    // Wait briefly for auto-poll to detect the newly enrolled device
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.ok(pollCount >= 2, 'Auto-poll should detect newly enrolled device without manual clicks');
+    const publishBtn = walk(container).find(el => el.attributes.id === 'binding-publish-initial');
+    assert.ok(publishBtn, 'Expected 1-click initial policy confirmation button after enrollment');
+
+    await controller.publishInitialPolicy();
+    const putCall = apiCalls.find(c => c.route === 'devices/dev-new-1/policy' && c.method === 'PUT');
+    assert.ok(putCall, 'Expected PUT devices/dev-new-1/policy call');
+    assert.equal(putCall.body.policy_version, 1);
+    assert.equal(publishedCallbackId, 'dev-new-1');
+
+    const pinBtn = walk(container).find(el => el.attributes.id === 'binding-open-pin');
+    assert.ok(pinBtn, 'Expected inline Set Child PIN button after policy publish');
+    pinBtn.onclick();
+    assert.equal(openedPinId, 'dev-new-1');
+    controller.close();
+
+    // 4. Inline Child PIN modal markup is present in parent-app/index.html with re-auth fallback & child login card
+    const parentHtml = await fs.readFile(path.join(root, 'parent-app/index.html'), 'utf8');
+    for (const id of ['pin-modal-backdrop', 'pin-modal-reauth', 'pin-modal-form', 'pin-modal-child-card']) {
+        assert.ok(parentHtml.includes(`id="${id}"`), `Missing #${id} in parent-app/index.html`);
+    }
+});
+
+

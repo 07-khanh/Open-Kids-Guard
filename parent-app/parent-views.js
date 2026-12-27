@@ -286,6 +286,8 @@ export function renderOverview({
     onStartBinding,
     onManageProfiles,
     onOpenPin,
+    onQuickPublishPolicy,
+    onRepairDevice,
 }) {
     const published = Boolean(policyEnvelope?.published);
     const hasConnectedDevice = Boolean(selectedDevice?.last_seen);
@@ -300,6 +302,8 @@ export function renderOverview({
             onStartBinding,
             onOpenRules: () => onJumpTab?.('screen-time'),
             onOpenPin,
+            onQuickPublishPolicy,
+            onRepairDevice,
         })
         : null;
 
@@ -1001,6 +1005,7 @@ export function renderDevicesList(container, {
     childName,
     onSelectDevice,
     onCopyChildLink,
+    onOpenPin,
     onRepairDevice,
     onRevokeDevice,
 }) {
@@ -1083,13 +1088,22 @@ export function renderDevicesList(container, {
             actions.append(selBtn);
         }
 
-        const pinLink = node('a', dev.has_pin ? 'Đổi mã PIN' : 'Đặt mã PIN', {
-            href: `v1-auth.html?device_id=${encodeURIComponent(dev.id)}`,
-            class: 'nav-link',
-        });
+        let pinControl;
+        if (typeof onOpenPin === 'function') {
+            pinControl = node('button', dev.has_pin ? 'Đổi mã PIN' : 'Đặt mã PIN', {
+                type: 'button',
+                class: 'btn-secondary',
+            });
+            pinControl.onclick = () => onOpenPin(dev.id);
+        } else {
+            pinControl = node('a', dev.has_pin ? 'Đổi mã PIN' : 'Đặt mã PIN', {
+                href: `v1-auth.html?device_id=${encodeURIComponent(dev.id)}`,
+                class: 'nav-link',
+            });
+        }
         const copyBtn = node('button', 'Sao chép liên kết con', {type: 'button', class: 'btn-secondary'});
         copyBtn.onclick = () => onCopyChildLink?.(dev.id);
-        actions.append(pinLink, copyBtn);
+        actions.append(pinControl, copyBtn);
 
         // Focused per-device menu for infrequent / disruptive actions
         if (typeof onRepairDevice === 'function' || typeof onRevokeDevice === 'function') {
