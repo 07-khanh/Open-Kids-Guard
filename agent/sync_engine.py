@@ -110,6 +110,7 @@ class SyncEngine:
         self.online = False
         self.ws_connected = False
         self.wiped = False
+        self._wiping = False
         self.io_guard = asyncio.Lock()
         self.quota_guard = asyncio.Lock()
         self.delivery_guard = asyncio.Lock()
@@ -175,14 +176,14 @@ class SyncEngine:
         return await self._request(method, path, payload=payload, with_headers=True)
 
     async def _request(self, method, path, payload=None, *, with_headers=False):
-        if self.wiped or self.cache.get('wiped'):
+        if self.wiped or self._wiping or self.cache.get('wiped'):
             raise ValueError('device wiped; parent enrollment required')
         tokens = self.cache.get('tokens')
         if not tokens:
             raise RuntimeError('provision device credentials first')
         try:
             response = await self._transport_call(method, path, token=tokens['access_token'], payload=payload, with_headers=with_headers)
-            if self.wiped or self.cache.get('wiped'):
+            if self.wiped or self._wiping or self.cache.get('wiped'):
                 raise ValueError('discard in-flight response after wipe')
             return response
         except httpx.HTTPStatusError as exc:
@@ -217,9 +218,32 @@ class SyncEngine:
             self.cache.put_many({'tokens': replacement, 'refresh_pending': False})
             return await self._transport_call(method, path, token=replacement['access_token'], payload=payload, with_headers=with_headers)
 
+    async def _deliver_wipe_ack(self, wipe_token: str, ack_payload: dict) -> None:
+        """Send wipe acknowledgement before setting self.wiped=True so sibling loops
+        (browser_loop/outbox_loop/websocket_loop) cannot trigger FIRST_COMPLETED teardown
+        and cancel POST commands/wipe-ack in flight."""
+        delays = (0.0, 0.3, 0.8)
+        last_exc = None
+        for delay in delays:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                await self.transport.request('POST', 'commands/wipe-ack', token=wipe_token, json=ack_payload)
+                tombstone = self.cache.get('wiped')
+                if isinstance(tombstone, dict) and 'wipe_token' in tombstone:
+                    tombstone.pop('wipe_token', None)
+                    self.cache.put('wiped', tombstone)
+                return
+            except (httpx.HTTPError, OSError) as exc:
+                last_exc = exc
+        if last_exc is not None:
+            if self._diagnostic_log is not None:
+                self._diagnostic_log('wipe_ack_deferred', error_type=type(last_exc).__name__)
+            raise last_exc
+
     async def deletion_check(self, tokens):
         async with self.deletion_guard:
-            if self.wiped or self.cache.get('wiped'):
+            if self.wiped or self._wiping or self.cache.get('wiped'):
                 return True
             try:
                 result = await self.transport.request('GET', 'agent/deletion/' + self.identity['device_id'],
@@ -237,14 +261,11 @@ class SyncEngine:
             ack = await self.commands.apply(result['command'], wipe_token=result['wipe_token'])
             if ack.status != 'applied':
                 raise ValueError('wipe failed; parent recovery required')
-            self.wiped = True
+            self._wiping = True
             try:
-                await self.transport.request('POST', 'commands/wipe-ack', token=result['wipe_token'],
-                                             json=ack.model_dump(mode='json'))
-                tombstone = self.cache.get('wiped')
-                tombstone.pop('wipe_token', None)
-                self.cache.put('wiped', tombstone)
+                await self._deliver_wipe_ack(result['wipe_token'], ack.model_dump(mode='json'))
             finally:
+                self.wiped = True
                 self.on_wipe_complete()
             return True
 
@@ -283,6 +304,9 @@ class SyncEngine:
 
     async def browser_loop(self):
         while not self.wiped:
+            if self._wiping:
+                await asyncio.sleep(0.1)
+                continue
             await self._refresh_browser()
             await asyncio.sleep(1)
 
@@ -479,14 +503,11 @@ class SyncEngine:
         ack = await self.commands.apply(value, wipe_token=ticket['wipe_token'] if ticket else None)
         wipe = value['action'] == 'wipe_local_data' and ack.status == 'applied'
         if wipe:
-            self.wiped = True
-            tombstone = self.cache.get('wiped')
+            self._wiping = True
             try:
-                await self.transport.request('POST', 'commands/wipe-ack', token=ticket['wipe_token'],
-                                             json=ack.model_dump(mode='json'))
-                tombstone.pop('wipe_token', None)
-                self.cache.put('wiped', tombstone)
+                await self._deliver_wipe_ack(ticket['wipe_token'], ack.model_dump(mode='json'))
             finally:
+                self.wiped = True
                 self.on_wipe_complete()
             return ack
         self.cache.enqueue('ack', ack.model_dump(mode='json'), ack.command_id)
@@ -536,6 +557,9 @@ class SyncEngine:
 
     async def outbox_loop(self):
         while not self.wiped:
+            if self._wiping:
+                await asyncio.sleep(0.1)
+                continue
             try:
                 await self.sync_outbox_and_views(force_views=False)
             except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError):
@@ -558,6 +582,9 @@ class SyncEngine:
         had_disconnect = False
         backoff = 1.0
         while not self.wiped:
+            if self._wiping:
+                await asyncio.sleep(0.1)
+                continue
             try:
                 tokens = self.cache.get('tokens')
                 if not tokens:

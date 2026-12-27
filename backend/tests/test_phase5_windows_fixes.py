@@ -379,3 +379,129 @@ def test_m4_dirty_reboot_restore_resolves_shifted_adapter_index_by_guid(monkeypa
     driver.restore(snapshot)
     assert netsh_targets == ['name=12', 'name=13']
 
+
+# ---------------------------------------------------------------------------
+# 4. M5 Online Profile Deletion: Wipe-Ack Race Condition
+# ---------------------------------------------------------------------------
+
+
+def test_m5_deletion_wipe_ack_completes_without_sibling_loop_cancellation():
+    """Regression for M5 finding: previously SyncEngine.deletion_check set self.wiped=True
+    BEFORE awaiting POST commands/wipe-ack, letting browser_loop/outbox_loop exit early and
+    trigger AgentService.run() FIRST_COMPLETED cancellation mid-flight (forcing a manual restart).
+    """
+    import asyncio
+    from types import SimpleNamespace
+    import httpx
+    from agent.sync_engine import SyncEngine
+    from shared.contracts.commands import WipeLocalData
+
+    device_id = str(uuid4())
+    child_id = str(uuid4())
+    deletion_id = str(uuid4())
+    now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+    wipe_cmd = WipeLocalData(
+        command_id=uuid4(),
+        device_id=device_id,
+        child_id=child_id,
+        sequence=1,
+        issued_at=now,
+        expires_at=now + timedelta(days=365),
+        action='wipe_local_data',
+        deletion_id=deletion_id,
+    )
+
+    class _MemCache:
+        def __init__(self):
+            self.data = {
+                'tokens': {'access_token': 'a' * 40, 'refresh_token': 'r' * 40},
+                'command_state': {'sequence': 0},
+            }
+
+        def get(self, key, default=None):
+            return self.data.get(key, default)
+
+        def put(self, key, value):
+            self.data[key] = value
+
+        def wipe(self, tombstone):
+            self.data = {'wiped': dict(tombstone)}
+
+    class _Clock:
+        uncertain = False
+
+        def now(self):
+            return now
+
+        def reconcile(self, instant):
+            pass
+
+    ack_events = []
+
+    class _SlowAckTransport:
+        def __init__(self):
+            self.ack_attempts = 0
+
+        async def request(self, method, path, token=None, json=None):
+            if method == 'GET' and path == f'agent/deletion/{device_id}':
+                return {
+                    'command': wipe_cmd.model_dump(mode='json'),
+                    'server_time': now.isoformat(),
+                    'wipe_token': 'w' * 40,
+                }
+            if method == 'POST' and path == 'commands/wipe-ack':
+                self.ack_attempts += 1
+                # Simulate LAN round-trip long enough for fast sibling loops to poll repeatedly.
+                await asyncio.sleep(0.08)
+                if self.ack_attempts == 1:
+                    raise httpx.ConnectError('transient blip')
+                ack_events.append((token, json))
+                return None
+            raise AssertionError(f'Unexpected request {method} {path}')
+
+    cache = _MemCache()
+    transport = _SlowAckTransport()
+    bridge = SimpleNamespace(foreground_app=None, visible=lambda: True)
+    counter = SimpleNamespace(locked=lambda: SimpleNamespace(__enter__=lambda s: None, __exit__=lambda s, *a: None))
+    wipe_completed = []
+
+    engine = SyncEngine(
+        cache=cache,
+        clock=_Clock(),
+        transport=transport,
+        identity={'device_id': device_id, 'child_id': child_id},
+        keys={},
+        counter=counter,
+        bridge=bridge,
+        on_policy=lambda _p: None,
+        on_command=lambda _c, _s: asyncio.sleep(0),
+        on_wipe_complete=lambda: wipe_completed.append(True),
+    )
+
+    async def exercise():
+        # Run a fast-polling sibling loop (simulating browser_loop waking every 10ms)
+        # under FIRST_COMPLETED just like AgentService.run().
+        async def fast_sibling():
+            while not engine.wiped:
+                if engine._wiping:
+                    await asyncio.sleep(0.01)
+                    continue
+                await asyncio.sleep(0.01)
+
+        t_del = asyncio.create_task(engine.deletion_check(cache.get('tokens')))
+        t_sib = asyncio.create_task(fast_sibling())
+        done, pending = await asyncio.wait({t_del, t_sib}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            await task
+
+    asyncio.run(exercise())
+    assert len(ack_events) == 1, 'POST commands/wipe-ack must finish before FIRST_COMPLETED teardown'
+    assert ack_events[0][0] == 'w' * 40
+    assert 'wipe_token' not in cache.get('wiped'), 'wipe_token must be stripped once server acknowledges'
+    assert wipe_completed == [True]
+    assert engine.wiped is True
+
+
