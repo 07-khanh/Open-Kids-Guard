@@ -344,6 +344,17 @@ async def _complete_from_tokens(
         'interface_indexes': list(interface_indexes),
         'provision_file': str(bootstrap_path),
     }
+    if os.name == 'nt':
+        try:
+            from agent.dns_settings import inspect_windows_adapters
+            adapters_meta = [
+                {'index': item['index'], 'guid': item['guid'], 'name': item['name']}
+                for item in inspect_windows_adapters(interface_indexes)
+            ]
+            if adapters_meta:
+                service_payload['interface_adapters'] = adapters_meta
+        except Exception:
+            pass
     if python_executable is not None:
         service_payload['python_executable'] = str(python_executable.resolve())
 

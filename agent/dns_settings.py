@@ -60,13 +60,106 @@ class SettingsTransaction:
             self.journal.clear()
 
 
+def _normalize_guid(value) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if not text.startswith("{"):
+        text = "{" + text
+    if not text.endswith("}"):
+        text = text + "}"
+    return text
+
+
+def _normalize_adapter_records(adapters) -> list[dict]:
+    normalized: list[dict] = []
+    for item in (adapters or ()):
+        if not isinstance(item, dict):
+            continue
+        raw_idx = item.get("index")
+        idx = int(raw_idx) if isinstance(raw_idx, int) and raw_idx > 0 else None
+        guid = _normalize_guid(item.get("guid"))
+        name = str(item.get("name") or "").strip()
+        if idx is not None or guid or name:
+            normalized.append({"index": idx, "guid": guid, "name": name})
+    return normalized
+
+
+def _parse_json_rows(raw: str) -> list[dict]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"invalid adapter snapshot JSON: {exc}") from None
+    if data is None:
+        return []
+    rows = data if isinstance(data, list) else [data]
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def inspect_windows_adapters(interface_indexes=None, *, run=subprocess.run) -> list[dict]:
+    """Return live Windows network adapters with stable InterfaceGuid and Name."""
+    if os.name != "nt":
+        return []
+    script = (
+        "$ErrorActionPreference='Stop'; "
+        "@(Get-NetAdapter | ForEach-Object { "
+        "[pscustomobject]@{index=[int]$_.ifIndex; "
+        "guid=([guid]$_.InterfaceGuid).ToString('B'); "
+        "name=[string]$_.Name; status=[string]$_.Status; virtual=[bool]$_.Virtual} "
+        "}) | ConvertTo-Json -Depth 3 -Compress"
+    )
+    kwargs = {'check': True, 'capture_output': True, 'text': True, 'timeout': 15}
+    no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    if run is subprocess.run and no_window:
+        kwargs['creationflags'] = no_window
+    try:
+        raw = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], **kwargs).stdout
+    except subprocess.CalledProcessError as exc:
+        raise SubprocessCommandError(
+            exc.returncode, exc.cmd, output=exc.output, stderr=exc.stderr
+        ) from None
+    rows = _parse_json_rows(raw)
+    wanted = {int(i) for i in interface_indexes} if interface_indexes else None
+    result: list[dict] = []
+    for row in rows:
+        try:
+            idx = int(row.get("index", 0))
+        except (TypeError, ValueError):
+            continue
+        if idx <= 0:
+            continue
+        if wanted is not None and idx not in wanted:
+            continue
+        result.append({
+            "index": idx,
+            "guid": _normalize_guid(row.get("guid")),
+            "name": str(row.get("name") or "").strip(),
+            "status": str(row.get("status") or "").strip(),
+            "virtual": bool(row.get("virtual", False)),
+        })
+    return result
+
+
 class WindowsDNSDriver:
-    def __init__(self, interface_indexes, *, run=subprocess.run):
+    def __init__(self, interface_indexes, *, adapters=None, on_adapters_resolved=None, run=subprocess.run):
         if os.name != "nt":
             raise OSError("Windows DNS adapter required")
         if not interface_indexes or any(type(i) is not int or i <= 0 for i in interface_indexes):
             raise ValueError("explicit positive Windows interface indexes required")
         self.indexes, self.run = tuple(interface_indexes), run
+        self.adapters = _normalize_adapter_records(adapters)
+        self._on_adapters_resolved = on_adapters_resolved
+
+    def configure_adapter_identity(self, *, adapters=None, on_resolved=None):
+        """Attach saved adapter identity ({index, guid, name}) and update callback."""
+        if adapters is not None:
+            self.adapters = _normalize_adapter_records(adapters)
+        if on_resolved is not None:
+            self._on_adapters_resolved = on_resolved
+        return self
 
     def command(self, args):
         kwargs = {'check': True, 'capture_output': True, 'text': True, 'timeout': 15}
@@ -80,10 +173,11 @@ class WindowsDNSDriver:
                 exc.returncode, exc.cmd, output=exc.output, stderr=exc.stderr
             ) from None
 
-    def snapshot_script(self):
-        indexes = ",".join(str(i) for i in self.indexes)
+    def snapshot_script(self, indexes=None):
+        target_indexes = self.indexes if indexes is None else tuple(indexes)
+        indexes_expr = ",".join(str(i) for i in target_indexes)
         return (
-            f"$ErrorActionPreference='Stop'; Get-NetAdapter | Where-Object {{$_.ifIndex -in @({indexes})}} | ForEach-Object {{ "
+            f"$ErrorActionPreference='Stop'; Get-NetAdapter | Where-Object {{$_.ifIndex -in @({indexes_expr})}} | ForEach-Object {{ "
             "$adapter=$_; "
             "$escapedName=[Management.Automation.WildcardPattern]::Escape($adapter.Name); "
             "$bindings=@(Get-NetAdapterBinding -Name $escapedName -IncludeHidden); "
@@ -101,18 +195,115 @@ class WindowsDNSDriver:
             "$effective=@($dns | ForEach-Object {$_.ServerAddresses} | Where-Object {$_}); "
             "$binding=$bindings | Where-Object {$_.ComponentID -eq $comp} | Select-Object -First 1; "
             "$enabled=if($null -eq $binding){$false}else{[bool]$binding.Enabled}; "
-            "[pscustomobject]@{index=[int]$adapter.ifIndex; family=$family; "
+            "[pscustomobject]@{index=[int]$adapter.ifIndex; "
+            "guid=([guid]$adapter.InterfaceGuid).ToString('B'); "
+            "name=[string]$adapter.Name; family=$family; "
             "servers=@(($servers -split '[,; ]+') | Where-Object {$_}); "
             "effective_servers=$effective; enabled=$enabled} } } | ConvertTo-Json -Depth 5 -Compress"
         )
 
+    def _list_live_adapters(self) -> list[dict]:
+        return inspect_windows_adapters(run=self.run)
+
+    def _resolve_rebound_indexes(self, present_indexes: set[int]) -> list[int] | None:
+        """Resolve stale Windows ifIndex values after reboot via InterfaceGuid, Name,
+        or safe non-virtual fallback when legacy config lacks saved adapter identity."""
+        live = self._list_live_adapters()
+        if not live:
+            return None
+        by_index = {a["index"]: a for a in live}
+        by_guid = {a["guid"]: a for a in live if a.get("guid")}
+        by_name = {a["name"].lower(): a for a in live if a.get("name")}
+        saved_by_index = {a["index"]: a for a in self.adapters if a.get("index") is not None}
+
+        resolved: list[int] = []
+        used_indexes: set[int] = set()
+        unresolved_without_meta = 0
+
+        for idx in self.indexes:
+            if idx in present_indexes and idx in by_index:
+                resolved.append(idx)
+                used_indexes.add(idx)
+                continue
+            meta = saved_by_index.get(idx)
+            if meta is None and len(self.indexes) == 1 and len(self.adapters) == 1:
+                meta = self.adapters[0]
+            matched = None
+            if meta:
+                if meta.get("guid"):
+                    matched = by_guid.get(_normalize_guid(meta["guid"]))
+                if matched is None and meta.get("name"):
+                    matched = by_name.get(meta["name"].lower())
+            if matched is not None and matched["index"] not in used_indexes:
+                resolved.append(matched["index"])
+                used_indexes.add(matched["index"])
+            elif meta is None and idx not in by_index:
+                unresolved_without_meta += 1
+
+        # Legacy upgrade fallback: service.json had only interface_indexes (no GUID/Name yet)
+        # and Windows reassigned the adapter index after reboot.
+        if unresolved_without_meta > 0:
+            physical = [a for a in live if not a.get("virtual", False) and a["index"] not in used_indexes]
+            candidates = physical or [a for a in live if a["index"] not in used_indexes]
+            # Prefer active ('Up') adapters first, while still supporting fully offline ('Disconnected') boots.
+            candidates.sort(key=lambda a: (0 if str(a.get("status", "")).lower() == "up" else 1, a["index"]))
+            for cand in candidates[:unresolved_without_meta]:
+                resolved.append(cand["index"])
+                used_indexes.add(cand["index"])
+
+        if not resolved or set(resolved) == set(self.indexes):
+            return None
+        return resolved
+
+    def _record_resolved_identity(self, rows: list[dict]) -> None:
+        discovered: dict[int, dict] = {}
+        for row in rows:
+            idx = row.get("index")
+            guid = _normalize_guid(row.get("guid"))
+            name = str(row.get("name") or "").strip()
+            if isinstance(idx, int) and idx > 0 and (guid or name):
+                discovered[idx] = {"index": idx, "guid": guid, "name": name}
+        if not discovered:
+            return
+        self.adapters = [discovered[i] for i in sorted(discovered)]
+        if self._on_adapters_resolved is not None:
+            self._on_adapters_resolved(list(self.adapters))
+
     def snapshot(self):
         import winreg
-        script = self.snapshot_script()
-        data = json.loads(self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]))
-        rows = data if isinstance(data, list) else [data]
-        if {(r["index"], r["family"]) for r in rows} != {(i, f) for i in self.indexes for f in ("ipv4", "ipv6")}:
+        rows = _parse_json_rows(
+            self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", self.snapshot_script()])
+        )
+        expected = {(i, f) for i in self.indexes for f in ("ipv4", "ipv6")}
+        actual = {(r.get("index"), r.get("family")) for r in rows}
+        if actual != expected:
+            present_complete = {
+                i for i in self.indexes
+                if (i, "ipv4") in actual and (i, "ipv6") in actual
+            }
+            # Only attempt adapter re-resolution when at least one configured index
+            # is completely absent from the snapshot (not merely missing one family).
+            present_any = {r.get("index") for r in rows}
+            missing_indexes = [i for i in self.indexes if i not in present_any]
+            if missing_indexes:
+                rebound = self._resolve_rebound_indexes(present_complete)
+                if rebound:
+                    rebound_rows = _parse_json_rows(
+                        self.command([
+                            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                            self.snapshot_script(rebound),
+                        ])
+                    )
+                    rebound_expected = {(i, f) for i in rebound for f in ("ipv4", "ipv6")}
+                    rebound_actual = {(r.get("index"), r.get("family")) for r in rebound_rows}
+                    if rebound_actual == rebound_expected:
+                        rows = rebound_rows
+                        self.indexes = tuple(rebound)
+                        actual = rebound_actual
+                        expected = rebound_expected
+        if actual != expected:
             raise RuntimeError("incomplete adapter snapshot")
+        self._record_resolved_identity(rows)
         policies = []
         for path in BROWSERS:
             try:
@@ -174,8 +365,24 @@ class WindowsDNSDriver:
         self.policies([{"present": True, "value": "off", "kind": winreg.REG_SZ}] * 2)
         self.command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Clear-DnsClientCache -ErrorAction Stop"])
 
+    def _resolve_live_index_for_row(self, row: dict, live_cache: list[dict] | None) -> tuple[int | None, list[dict]]:
+        if live_cache is None:
+            live_cache = self._list_live_adapters()
+        guid = _normalize_guid(row.get("guid"))
+        name = str(row.get("name") or "").strip().lower()
+        if guid:
+            for item in live_cache:
+                if item.get("guid") == guid:
+                    return item["index"], live_cache
+        if name:
+            for item in live_cache:
+                if str(item.get("name") or "").strip().lower() == name:
+                    return item["index"], live_cache
+        return None, live_cache
+
     def restore(self, snapshot):
         failures = []
+        live_cache = None
         for row in snapshot["adapters"]:
             if (not row.get("enabled", True)
                     and not row["servers"] and not row.get("effective_servers")):
@@ -183,6 +390,17 @@ class WindowsDNSDriver:
             try:
                 self.dns(row, row["servers"])
             except Exception as exc:
+                # If a reboot shifted the adapter ifIndex while a journal was pending,
+                # retry restoration against the adapter's current live ifIndex via GUID/Name.
+                if row.get("guid") or row.get("name"):
+                    try:
+                        live_idx, live_cache = self._resolve_live_index_for_row(row, live_cache)
+                        if live_idx is not None and live_idx != int(row["index"]):
+                            self.dns({**row, "index": live_idx}, row["servers"])
+                            continue
+                    except Exception as retry_exc:
+                        failures.append(retry_exc)
+                        continue
                 failures.append(exc)
         try:
             self.policies(snapshot["policies"])

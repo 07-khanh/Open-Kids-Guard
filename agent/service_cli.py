@@ -131,8 +131,12 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
         mark('check_wipe_tombstone')
         if cache.get('wiped'):
             if os.name == 'nt' and cache.get('dns_settings') is not None:
-                await asyncio.to_thread(SettingsTransaction(WindowsDNSDriver(config['interface_indexes']),
-                                        SQLiteJournal(cache)).restore)
+                wipe_driver = WindowsDNSDriver(config['interface_indexes'])
+                if hasattr(wipe_driver, 'configure_adapter_identity'):
+                    wipe_driver.configure_adapter_identity(
+                        adapters=cache.get('adapter_identity') or config.get('interface_adapters')
+                    )
+                await asyncio.to_thread(SettingsTransaction(wipe_driver, SQLiteJournal(cache)).restore)
             tombstone = cache.get('wiped')
             if tombstone.get('wipe_token'):
                 wipe_transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
@@ -188,7 +192,17 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
                         except RuntimeError:
                             return False
                     processes = WindowsProcesses(session_id)
-                    settings = SettingsTransaction(WindowsDNSDriver(config['interface_indexes']), SQLiteJournal(cache))
+                    dns_driver = WindowsDNSDriver(config['interface_indexes'])
+                    if hasattr(dns_driver, 'configure_adapter_identity'):
+                        saved_adapters = cache.get('adapter_identity') or config.get('interface_adapters')
+                        def _persist_adapters(rows, _cache=cache):
+                            if not _cache.get('wiped'):
+                                _cache.put('adapter_identity', rows)
+                        dns_driver.configure_adapter_identity(
+                            adapters=saved_adapters,
+                            on_resolved=_persist_adapters,
+                        )
+                    settings = SettingsTransaction(dns_driver, SQLiteJournal(cache))
                 mark('init_companion_bridge')
                 bridge = CompanionBridge(session)
                 if handoff:

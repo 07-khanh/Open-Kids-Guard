@@ -220,3 +220,162 @@ def test_m10_clock_rollback_and_forward_restore_advances_monotonically_without_r
     assert res_restore.clock_fault is None
     assert counter.state.used_seconds == 665.0
     assert counter.remaining() == 3600.0 - 665.0
+
+
+# ---------------------------------------------------------------------------
+# 3. M4 Offline Reboot: Stale Windows Interface Index (e.g. 12 -> 13)
+# ---------------------------------------------------------------------------
+
+
+def _install_fake_winreg(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    class _Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    registry = SimpleNamespace(
+        HKEY_LOCAL_MACHINE=1,
+        KEY_READ=2,
+        KEY_SET_VALUE=4,
+        KEY_WOW64_64KEY=8,
+        REG_SZ=1,
+        OpenKey=lambda hive, path, **kw: _Key(),
+        CreateKeyEx=lambda hive, path, **kw: _Key(),
+        QueryValueEx=lambda key, name: (_ for _ in ()).throw(FileNotFoundError()),
+        SetValueEx=lambda key, name, reserved, kind, value: None,
+        DeleteValue=lambda key, name: None,
+    )
+    monkeypatch.setitem(sys.modules, 'winreg', registry)
+
+
+def test_m4_offline_reboot_rebinds_stale_index_by_guid_even_when_disconnected(monkeypatch):
+    """Exact M4 reproduction: service.json holds index 12, Windows reboots offline and
+    assigns index 13 to the same adapter (Status=Disconnected, same InterfaceGuid).
+    WindowsDNSDriver must NOT crash on empty PowerShell output and must rebind 12 -> 13."""
+    import json
+    from types import SimpleNamespace
+    from agent import dns_settings
+
+    _install_fake_winreg(monkeypatch)
+    monkeypatch.setattr(dns_settings, 'os', SimpleNamespace(name='nt'))
+
+    adapter_guid = '{5ede9ac7-0a60-4abf-96e6-c08144996eaf}'
+    persisted = []
+
+    def fake_run(args, **kwargs):
+        cmd = args[-1] if args[0] == 'powershell.exe' else ' '.join(args)
+        if '$_.ifIndex -in @(12)' in cmd:
+            # Exact M4 symptom: stale index 12 returns empty stdout from PowerShell!
+            return SimpleNamespace(stdout='')
+        if 'status=[string]$_.Status' in cmd:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 13, 'guid': adapter_guid.upper(), 'name': 'Ethernet', 'status': 'Disconnected', 'virtual': False},
+                {'index': 21, 'guid': '{aaaaaaaa-0000-0000-0000-000000000001}', 'name': 'vEthernet', 'status': 'Up', 'virtual': True},
+            ]))
+        if '$_.ifIndex -in @(13)' in cmd:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 13, 'guid': adapter_guid.upper(), 'name': 'Ethernet', 'family': 'ipv4', 'servers': [], 'effective_servers': [], 'enabled': True},
+                {'index': 13, 'guid': adapter_guid.upper(), 'name': 'Ethernet', 'family': 'ipv6', 'servers': [], 'effective_servers': [], 'enabled': False},
+            ]))
+        raise AssertionError(f'Unexpected command: {args}')
+
+    driver = dns_settings.WindowsDNSDriver([12], run=fake_run)
+    driver.configure_adapter_identity(
+        adapters=[{'index': 12, 'guid': adapter_guid, 'name': 'Ethernet'}],
+        on_resolved=persisted.append,
+    )
+    snap = driver.snapshot()
+    assert driver.indexes == (13,)
+    assert {(r['index'], r['family']) for r in snap['adapters']} == {(13, 'ipv4'), (13, 'ipv6')}
+    assert persisted[-1] == [{'index': 13, 'guid': adapter_guid, 'name': 'Ethernet'}]
+
+
+def test_m4_legacy_config_without_saved_guid_recovers_stale_index_and_fails_closed_if_none(monkeypatch):
+    """Installations upgraded from 17b5cd2 have only interface_indexes=[12] without GUID/Name;
+    driver must recover to the live non-virtual adapter instead of raising JSONDecodeError,
+    and must fail closed with RuntimeError if zero live adapters exist."""
+    import json
+    from types import SimpleNamespace
+    import pytest
+    from agent import dns_settings
+
+    _install_fake_winreg(monkeypatch)
+    monkeypatch.setattr(dns_settings, 'os', SimpleNamespace(name='nt'))
+
+    guid_phys = '{11111111-2222-3333-4444-555555555555}'
+
+    def fake_run_legacy(args, **kwargs):
+        cmd = args[-1]
+        if '$_.ifIndex -in @(12)' in cmd:
+            return SimpleNamespace(stdout='   \n')
+        if 'status=[string]$_.Status' in cmd:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 25, 'guid': '{99999999-0000-0000-0000-000000000000}', 'name': 'Virtual Switch', 'status': 'Up', 'virtual': True},
+                {'index': 13, 'guid': guid_phys, 'name': 'Ethernet', 'status': 'Disconnected', 'virtual': False},
+            ]))
+        if '$_.ifIndex -in @(13)' in cmd:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 13, 'guid': guid_phys, 'name': 'Ethernet', 'family': 'ipv4', 'servers': [], 'effective_servers': [], 'enabled': True},
+                {'index': 13, 'guid': guid_phys, 'name': 'Ethernet', 'family': 'ipv6', 'servers': [], 'effective_servers': [], 'enabled': False},
+            ]))
+        raise AssertionError(f'Unexpected command: {args}')
+
+    driver = dns_settings.WindowsDNSDriver([12], run=fake_run_legacy)
+    snap = driver.snapshot()
+    assert driver.indexes == (13,)
+    assert snap['adapters'][0]['guid'] == guid_phys
+
+    # Zero live adapters -> fails closed cleanly with RuntimeError (never raw JSONDecodeError)
+    def fake_run_empty(args, **kwargs):
+        return SimpleNamespace(stdout='')
+
+    empty_driver = dns_settings.WindowsDNSDriver([12], run=fake_run_empty)
+    with pytest.raises(RuntimeError, match='incomplete adapter snapshot'):
+        empty_driver.snapshot()
+
+
+def test_m4_dirty_reboot_restore_resolves_shifted_adapter_index_by_guid(monkeypatch):
+    """If Windows crashes/reboots while a pending DNS journal recorded index 12 and
+    reassigns the adapter to index 13, restore() must resolve 12 -> 13 via GUID and clear DNS."""
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from agent import dns_settings
+
+    _install_fake_winreg(monkeypatch)
+    monkeypatch.setattr(dns_settings, 'os', SimpleNamespace(name='nt'))
+
+    guid = '{5ede9ac7-0a60-4abf-96e6-c08144996eaf}'
+    netsh_targets = []
+
+    def fake_run(args, **kwargs):
+        if args[0] == 'netsh.exe':
+            target = next(a for a in args if a.startswith('name='))
+            netsh_targets.append(target)
+            if target == 'name=12':
+                raise subprocess.CalledProcessError(1, args, stderr='The filename, directory name, or volume label syntax is incorrect.')
+            return SimpleNamespace(stdout='Ok.')
+        if args[0] == 'powershell.exe' and 'status=[string]$_.Status' in args[-1]:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 13, 'guid': guid, 'name': 'Ethernet', 'status': 'Disconnected', 'virtual': False},
+            ]))
+        if args[0] == 'powershell.exe' and 'Clear-DnsClientCache' in args[-1]:
+            return SimpleNamespace(stdout='')
+        raise AssertionError(f'Unexpected command: {args}')
+
+    driver = dns_settings.WindowsDNSDriver([12], run=fake_run)
+    snapshot = {
+        'adapters': [
+            {'index': 12, 'guid': guid, 'name': 'Ethernet', 'family': 'ipv4', 'servers': [], 'effective_servers': ['192.168.1.1'], 'enabled': True},
+            {'index': 12, 'guid': guid, 'name': 'Ethernet', 'family': 'ipv6', 'servers': [], 'effective_servers': [], 'enabled': False},
+        ],
+        'policies': [{'present': False}, {'present': False}],
+    }
+    driver.restore(snapshot)
+    assert netsh_targets == ['name=12', 'name=13']
+

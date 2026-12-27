@@ -64,21 +64,26 @@ def restore_dns_settings_for_uninstall(
         return {'restored': False, 'reason': 'no_pending_journal'}
 
     snapshot = json.loads(journal_path.read_text(encoding='utf-8'))
+    raw_rows = snapshot.get('adapters') or snapshot.get('interfaces') or []
     interfaces = [
-        int(item['index']) for item in (snapshot.get('interfaces') or [])
+        int(item['index']) for item in raw_rows
         if isinstance(item, dict) and int(item.get('index', 0)) > 0
     ]
     unique_indexes = sorted(set(interfaces))
-    if not unique_indexes:
-        cfg_path = target / 'service.json'
-        if cfg_path.is_file():
-            cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+    saved_adapters = None
+    cfg_path = target / 'service.json'
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        saved_adapters = cfg.get('interface_adapters')
+        if not unique_indexes:
             unique_indexes = [int(i) for i in (cfg.get('interface_indexes') or []) if int(i) > 0]
 
     if not unique_indexes:
         return {'restored': False, 'reason': 'no_interfaces_in_journal'}
 
     driver = (driver_factory or WindowsDNSDriver)(unique_indexes)
+    if saved_adapters and hasattr(driver, 'configure_adapter_identity'):
+        driver.configure_adapter_identity(adapters=saved_adapters)
     SettingsTransaction(driver, _JsonFileJournal(journal_path)).restore()
     return {'restored': True, 'interfaces': unique_indexes}
 
