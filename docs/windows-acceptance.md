@@ -633,3 +633,13 @@ native harness outputs, build checksums and manual observations from this run.
 
 Both isolated guests were shut down after removal. Guest A was restored to
 `S0-clean`, and the original `TestMMT` VM was outside this run.
+
+> **Release-Candidate Retest Tracking (`feature/setup-onboarding`, `F-P0-05` still OPEN):**
+> Root-cause fixes for the Wave 4 Stage 2 findings (`CaiDat_MayCon.bat` CMD syntax,
+> M2 `TimeEnforcer.remaining()` quota crash, M4 stale Windows `InterfaceIndex` across
+> offline reboots, M5 online `wipe-ack` cancellation race, independent Edge/Chrome
+> browser tests, and measured-monotonic `ClockTamper` bounds) plus Inno Setup 6
+> graphical installers have been implemented and ARM64-VM smoke-tested on
+> `feature/setup-onboarding`. **None of the Wave 4 Stage 2 failures above are marked
+> resolved until re-verified on native Windows 10/11 AMD64** following the
+> reproducible handoff checklist in [docs/onboarding-overhaul.md](./onboarding-overhaul.md).

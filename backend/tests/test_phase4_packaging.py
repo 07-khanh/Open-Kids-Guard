@@ -232,30 +232,58 @@ def test_headless_uninstall_returns_exit_code_2_and_preserves_data_on_dns_restor
     journal = data_dir / 'dns-settings-journal.json'
     journal.write_text('{"entries": [{"interface_index": 12}]}', encoding='utf-8')
 
+    seen_services = []
+
     # Case 1: DNS restore fails -> must return exit code 2 and NEVER delete data_dir or journal!
     monkeypatch.setattr(
         maintenance_gui,
         'perform_clean_uninstall',
-        lambda data_dir, remove_data=False: {
-            'dns': {'restored': False, 'reason': 'restore_failed'},
-            'data_removed': False,
-        },
+        lambda data_dir, service_name='OGKAgentService', remove_data=False: (
+            seen_services.append(service_name)
+            or {'dns': {'restored': False, 'reason': 'restore_failed'}, 'data_removed': False}
+        ),
     )
-    rc_fail = maintenance_gui.main(['--data-dir', str(data_dir), '--headless-uninstall', '--remove-data'])
+    rc_fail = maintenance_gui.main([
+        '--data-dir', str(data_dir), '--service-name', 'OGKCustomSvc',
+        '--headless-uninstall', '--remove-data',
+    ])
     assert rc_fail == 2
     assert journal.is_file()
+    assert seen_services == ['OGKCustomSvc']
 
     # Case 2: DNS restore succeeds -> returns exit code 0
     monkeypatch.setattr(
         maintenance_gui,
         'perform_clean_uninstall',
-        lambda data_dir, remove_data=False: {
+        lambda data_dir, service_name='OGKAgentService', remove_data=False: {
             'dns': {'restored': True, 'reason': 'restored_from_journal'},
             'data_removed': False,
         },
     )
     rc_ok = maintenance_gui.main(['--data-dir', str(data_dir), '--headless-uninstall'])
     assert rc_ok == 0
+
+
+def test_perform_clean_uninstall_honors_custom_service_name_without_touching_default_service(tmp_path, monkeypatch):
+    """Real perform_clean_uninstall() must accept service_name and target ONLY that service."""
+    from types import SimpleNamespace
+
+    cmds = []
+    monkeypatch.setattr(maintenance_gui, 'os', SimpleNamespace(name='nt', environ={}))
+    data_dir = tmp_path / 'isolated-data'
+    data_dir.mkdir()
+    res = maintenance_gui.perform_clean_uninstall(
+        data_dir=data_dir,
+        install_root=tmp_path / 'nonexistent-root',
+        service_name='OGKCustomTestSvc',
+        remove_data=False,
+        run_cmd=lambda cmd, **kw: (cmds.append(cmd) or SimpleNamespace(returncode=0, stdout='', stderr='')),
+        shared_cert_paths=[],
+    )
+    assert ['sc.exe', 'stop', 'OGKCustomTestSvc'] in cmds
+    assert ['sc.exe', 'delete', 'OGKCustomTestSvc'] in cmds
+    assert not any('OGKAgentService' in str(c) for c in cmds)
+    assert res['dns']['reason'] == 'no_pending_journal'
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +300,9 @@ def test_inno_setup_installers_have_utf8_bom_vietnamese_ui_and_safe_lifecycle_ho
         assert raw.startswith(b'\xef\xbb\xbf'), f'{path.name} must carry UTF-8 BOM for Inno Setup 6'
         text = raw.decode('utf-8-sig')
         assert 'compiler:Default.isl' in text, f'{path.name} should use stock Default.isl + inline Vietnamese messages'
+        assert 'DisableWelcomePage=no' in text
+        assert 'WizardReady=' in text and 'ReadyLabel2b=' in text
+        assert 'UninstallAppFullTitle=' in text
         assert 'AppId={{' in text
         assert 'UninstallDisplayName=' in text
         assert '[Icons]' in text

@@ -280,7 +280,7 @@ if ($Mode -eq 'Uninstall') {
 
     $installedExe = Resolve-InstalledAgentExe -RootDir $rootFull -Name $ServiceName
     if (-not [string]::IsNullOrWhiteSpace($installedExe)) {
-        $uninstallArgs = @('maintenance', '--headless-uninstall')
+        $uninstallArgs = @('maintenance', '--headless-uninstall', '--service-name', $ServiceName)
         if ($RemoveData) {
             $uninstallArgs += '--remove-data'
         }

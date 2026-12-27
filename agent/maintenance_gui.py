@@ -177,6 +177,7 @@ def perform_clean_uninstall(
     *,
     data_dir: Path,
     install_root: Path | None = None,
+    service_name: str = 'OGKAgentService',
     remove_data: bool = False,
     run_cmd=subprocess.run,
     driver_factory=None,
@@ -189,10 +190,10 @@ def perform_clean_uninstall(
     actions: list[str] = []
 
     if os.name == 'nt':
-        if exe_path.is_file():
+        if service_name == 'OGKAgentService' and exe_path.is_file():
             run_cmd([str(exe_path), 'stop'], check=False, capture_output=True, text=True)
         else:
-            run_cmd(['sc.exe', 'stop', 'OGKAgentService'], check=False, capture_output=True, text=True)
+            run_cmd(['sc.exe', 'stop', service_name], check=False, capture_output=True, text=True)
         actions.append('service_stopped')
 
     try:
@@ -205,10 +206,10 @@ def perform_clean_uninstall(
         actions.append('dns_restore_failed')
 
     if os.name == 'nt':
-        if exe_path.is_file():
+        if service_name == 'OGKAgentService' and exe_path.is_file():
             run_cmd([str(exe_path), 'remove'], check=False, capture_output=True, text=True)
         else:
-            run_cmd(['sc.exe', 'delete', 'OGKAgentService'], check=False, capture_output=True, text=True)
+            run_cmd(['sc.exe', 'delete', service_name], check=False, capture_output=True, text=True)
         actions.append('service_removed')
 
     cert_result = remove_installed_local_cert(target_data, run_cmd=run_cmd, shared_cert_paths=shared_cert_paths)
@@ -407,6 +408,7 @@ def launch_maintenance_gui(*, data_dir: Path | None = None) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='OpenGuard Kids maintenance, repair, and clean uninstall tool.')
     parser.add_argument('--data-dir', type=Path, help='Protected agent data directory')
+    parser.add_argument('--service-name', default='OGKAgentService', help='Windows service name to manage')
     parser.add_argument('--headless-uninstall', action='store_true',
                         help='Stop/remove OGKAgentService, restore DNS/DoH, remove owned cert, and print JSON')
     parser.add_argument('--remove-data', action='store_true',
@@ -414,7 +416,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.headless_uninstall:
         target = Path(args.data_dir) if args.data_dir is not None else data_directory()
-        res = perform_clean_uninstall(data_dir=target, remove_data=bool(args.remove_data))
+        res = perform_clean_uninstall(
+            data_dir=target,
+            service_name=args.service_name,
+            remove_data=bool(args.remove_data),
+        )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get('dns', {}).get('reason') != 'restore_failed' else 2
     return launch_maintenance_gui(data_dir=args.data_dir)

@@ -22,6 +22,7 @@ AppPublisher=OpenGuard Kids
 AppSupportURL=https://localhost:8008/kids/
 DefaultDirName={autopf64}\OGK-Agent
 DefaultGroupName=OpenGuard Kids
+DisableWelcomePage=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=no
@@ -44,12 +45,23 @@ Name: "vietnamese"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 SetupWindowTitle=Cài đặt %1
+UninstallAppTitle=Gỡ cài đặt
+UninstallAppFullTitle=Gỡ cài đặt %1
 WelcomeLabel1=Chào mừng bạn đến với Trình cài đặt [name]
-WelcomeLabel2=Chương trình sẽ cài đặt [name/ver] vào máy tính của con tại thư mục được bảo vệ (Program Files) với quyền bảo mật Windows chuẩn.%n%nNếu máy đã cài phiên bản cũ, trình cài đặt sẽ tự động nâng cấp an toàn mà không làm mất dữ liệu ghép đôi hay chính sách gia đình.%n%nNhấn Tiếp tục để bắt đầu.
+WelcomeLabel2=Chương trình sẽ cài đặt [name/ver] vào máy tính của con tại thư mục được bảo vệ (Program Files) với quyền bảo mật Windows chuẩn.%n%nNếu máy đã cài phiên bản cũ, trình cài đặt sẽ tự động nâng cấp an toàn mà không làm mất dữ liệu ghép đôi hay chính sách gia đình.
+ClickNext=Nhấn Tiếp tục để cài đặt, hoặc Hủy để thoát.
+ClickFinish=Nhấn Hoàn tất để thoát trình cài đặt.
+WizardReady=Sẵn sàng cài đặt
 ReadyLabel1=Trình cài đặt đã sẵn sàng cài đặt [name] lên máy tính này.
 ReadyLabel2a=Nhấn Cài đặt để sao chép tập tin, thiết lập quyền bảo vệ thư mục và kiểm tra tính toàn vẹn gói cài đặt.
+ReadyLabel2b=Nhấn Cài đặt để bắt đầu cài đặt vào thư mục bảo vệ C:\Program Files\OGK-Agent.
+WizardInstalling=Đang cài đặt
 InstallingLabel=Đang cài đặt và kiểm tra an toàn [name], vui lòng chờ trong giây lát...
+StatusExtractingFiles=Đang giải nén các tệp chương trình...
+StatusCreateIcons=Đang tạo lối tắt trong Start Menu...
+StatusUninstalling=Đang gỡ cài đặt %1...
 FinishedHeadingLabel=Hoàn tất cài đặt [name]
+FinishedLabelNoIcons=Đã cài đặt [name] thành công vào thư mục bảo vệ.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập & Ghép đôi máy con với Máy chủ Gia đình.
 FinishedLabel=Đã cài đặt [name] thành công vào thư mục bảo vệ.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập & Ghép đôi máy con với Máy chủ Gia đình.
 ButtonNext=&Tiếp tục >
 ButtonBack=< &Quay lại
@@ -61,7 +73,7 @@ UninstalledAll=Đã gỡ cài đặt %1 thành công khỏi máy tính.
 
 [CustomMessages]
 InstallingHardened=Đang áp dụng quyền bảo mật NTFS, kiểm tra chữ ký gói và cập nhật dịch vụ an toàn...
-LaunchSetupWizard=Mở Trợ lý Thiết lập & Ghép đôi máy con ngay bây giờ
+LaunchSetupWizard=Mở Trợ lý Thiết lập && Ghép đôi máy con ngay bây giờ
 ShortcutSetup=Thiết lập & Ghép đôi máy con
 ShortcutMaintenance=Kiểm tra, Sửa chữa & Gỡ cài đặt
 ShortcutExtension=Hướng dẫn Cài đặt Tiện ích Trình duyệt

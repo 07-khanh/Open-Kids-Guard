@@ -21,11 +21,11 @@ AppVerName=OpenGuard Kids Server {#MyAppVersion}
 AppPublisher=OpenGuard Kids
 DefaultDirName={localappdata}\Programs\OGK-Server
 DefaultGroupName=OpenGuard Kids
+DisableWelcomePage=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed={#MyArchAllowed}
 ArchitecturesInstallIn64BitMode={#MyArchAllowed}
 Compression=lzma2/normal
@@ -44,12 +44,23 @@ Name: "vietnamese"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 SetupWindowTitle=Cài đặt %1
+UninstallAppTitle=Gỡ cài đặt
+UninstallAppFullTitle=Gỡ cài đặt %1
 WelcomeLabel1=Chào mừng bạn đến với Trình cài đặt [name]
-WelcomeLabel2=Chương trình sẽ cài đặt [name/ver] lên máy tính của phụ huynh.%n%nBạn KHÔNG cần cài đặt Python hay chạy dòng lệnh. Nếu máy đã có dữ liệu gia đình từ phiên bản trước, trình cài đặt sẽ tự động giữ nguyên tài khoản, chứng chỉ HTTPS và các thiết bị đã ghép đôi.%n%nNhấn Tiếp tục để bắt đầu.
+WelcomeLabel2=Chương trình sẽ cài đặt [name/ver] lên máy tính của phụ huynh.%n%nBạn KHÔNG cần cài đặt Python hay chạy dòng lệnh. Nếu máy đã có dữ liệu gia đình từ phiên bản trước, trình cài đặt sẽ tự động giữ nguyên tài khoản, chứng chỉ HTTPS và các thiết bị đã ghép đôi.
+ClickNext=Nhấn Tiếp tục để cài đặt, hoặc Hủy để thoát.
+ClickFinish=Nhấn Hoàn tất để thoát trình cài đặt.
+WizardReady=Sẵn sàng cài đặt
 ReadyLabel1=Trình cài đặt đã sẵn sàng cài đặt [name] lên máy tính này.
 ReadyLabel2a=Nhấn Cài đặt để sao chép chương trình và tạo lối tắt trong Start Menu.
+ReadyLabel2b=Nhấn Cài đặt để bắt đầu cài đặt OpenGuard Kids Server lên máy tính này.
+WizardInstalling=Đang cài đặt
 InstallingLabel=Đang cài đặt [name], vui lòng chờ trong giây lát...
+StatusExtractingFiles=Đang giải nén các tệp chương trình...
+StatusCreateIcons=Đang tạo lối tắt trong Start Menu...
+StatusUninstalling=Đang gỡ cài đặt %1...
 FinishedHeadingLabel=Hoàn tất cài đặt [name]
+FinishedLabelNoIcons=Đã cài đặt [name] thành công.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập Máy chủ Gia đình và Khay hệ thống (System Tray).
 FinishedLabel=Đã cài đặt [name] thành công.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập Máy chủ Gia đình và Khay hệ thống (System Tray).
 ButtonNext=&Tiếp tục >
 ButtonBack=< &Quay lại
@@ -60,7 +71,7 @@ ConfirmUninstall=Bạn có chắc chắn muốn gỡ cài đặt %1 khỏi máy 
 UninstalledAll=Đã gỡ cài đặt %1 thành công khỏi máy tính.
 
 [CustomMessages]
-LaunchServerApp=Mở Trợ lý Thiết lập & Khởi chạy OpenGuard Kids Server ngay bây giờ
+LaunchServerApp=Mở Trợ lý Thiết lập && Khởi chạy OpenGuard Kids Server ngay bây giờ
 ShortcutServer=OpenGuard Kids Server
 ShortcutWizard=Thiết lập lại Máy chủ Gia đình
 ShortcutUninstall=Gỡ cài đặt OpenGuard Kids Server
