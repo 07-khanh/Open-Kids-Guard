@@ -151,9 +151,9 @@ def _persist_ca_certificate(ca_source: Path, data_dir: Path) -> Path:
         raise
 
 
-def _write_protected_json(path: Path, payload: dict) -> None:
+def _write_protected_json(path: Path, payload: dict, *, overwrite: bool = False) -> None:
     _protect_directory(path.parent)
-    if path.exists():
+    if path.exists() and not overwrite:
         raise FileExistsError(f'Refusing to overwrite existing file: {path}')
     descriptor, temp_name = tempfile.mkstemp(dir=path.parent, prefix='.ogk-enroll-')
     try:
@@ -229,18 +229,48 @@ async def _complete_from_tokens(
         else SecureTransport(server_url, cafile=str(ca_resolved), pins=bundle['tls_pins'])
     )
     owns_transport = existing_transport is None
+    async def _try_refresh_access_token() -> bool:
+        """Distinguish ordinary access-token expiry from true revocation via POST /auth/refresh."""
+        nonlocal tokens, access_token
+        refresh_tok = tokens.get('refresh_token')
+        if not refresh_tok:
+            return False
+        try:
+            refreshed = await transport.request('POST', 'auth/refresh', json={'refresh_token': refresh_tok})
+        except httpx.HTTPStatusError as refresh_exc:
+            if refresh_exc.response.status_code in {401, 403}:
+                return False
+            raise
+        if not all(isinstance(refreshed.get(k), str) and len(refreshed[k]) >= 32 for k in ('access_token', 'refresh_token')):
+            return False
+        tokens = {**tokens, 'access_token': refreshed['access_token'], 'refresh_token': refreshed['refresh_token']}
+        access_token = tokens['access_token']
+        if pending_path.is_file():
+            try:
+                existing_doc = json.loads(pending_path.read_text(encoding='utf-8'))
+                existing_doc['tokens'] = tokens
+                _write_protected_json(pending_path, existing_doc, overwrite=True)
+            except Exception:
+                pass
+        return True
+
     try:
         deadline = time.monotonic() + max(0.0, wait_policy_seconds)
         announced_wait = False
+        refreshed_once = False
         while True:
             try:
                 raw_policy = await transport.request('GET', 'policy', token=access_token)
                 break
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 401:
+                    if not refreshed_once and await _try_refresh_access_token():
+                        refreshed_once = True
+                        emit('Đã làm mới phiên kết nối thiết bị; tiếp tục kiểm tra quy tắc ban đầu...')
+                        continue
                     pending_path.unlink(missing_ok=True)
                     raise EnrollmentRevokedError(
-                        f'Enrolled device {device_id} credentials were revoked or re-paired by parent.'
+                        f'Enrolled device {device_id} credentials were revoked, expired, or re-paired by parent.'
                     ) from exc
                 if exc.response.status_code != 404:
                     raise
@@ -259,7 +289,18 @@ async def _complete_from_tokens(
                     announced_wait = True
                 await asyncio.sleep(poll_interval)
 
-        status = await transport.request('GET', 'agent/status', token=access_token)
+        try:
+            status = await transport.request('GET', 'agent/status', token=access_token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401 and not refreshed_once and await _try_refresh_access_token():
+                status = await transport.request('GET', 'agent/status', token=access_token)
+            elif exc.response.status_code == 401:
+                pending_path.unlink(missing_ok=True)
+                raise EnrollmentRevokedError(
+                    f'Enrolled device {device_id} credentials were revoked or expired before status verification.'
+                ) from exc
+            else:
+                raise
         if str(UUID(status['device_id'])) != device_id or str(UUID(status['child_id'])) != child_id:
             raise ValueError('Authenticated status binding mismatch')
         trusted_time_str = status['server_time']

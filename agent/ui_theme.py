@@ -261,6 +261,13 @@ _BUTTON_VARIANTS = {
         'hover_fg': COLORS['primary'],
         'border': COLORS['border'],
     },
+    'danger': {
+        'bg': COLORS['danger_solid'],
+        'fg': COLORS['on_primary'],
+        'hover_bg': COLORS['danger_ink'],
+        'hover_fg': COLORS['on_primary'],
+        'border': COLORS['danger_solid'],
+    },
     'row': {
         'bg': COLORS['surface'],
         'fg': COLORS['text_primary'],
@@ -362,7 +369,9 @@ class StatusPill:
 
     TONES = {
         'online': (COLORS['success_soft'], COLORS['success_ink'], COLORS['success_border']),
+        'success': (COLORS['success_soft'], COLORS['success_ink'], COLORS['success_border']),
         'offline': (COLORS['amber_soft'], COLORS['amber_ink'], COLORS['amber_border']),
+        'warning': (COLORS['amber_soft'], COLORS['amber_ink'], COLORS['amber_border']),
         'danger': (COLORS['danger_soft'], COLORS['danger_ink'], COLORS['danger_border']),
         'neutral': (COLORS['neutral_bg'], COLORS['neutral_ink'], COLORS['border']),
         'info': (COLORS['primary_soft'], COLORS['primary'], COLORS['primary_outline']),
@@ -378,6 +387,12 @@ class StatusPill:
             highlightthickness=1,
         )
         self.set(text, tone)
+
+    def pack(self, *args, **kwargs):
+        return self.label.pack(*args, **kwargs)
+
+    def grid(self, *args, **kwargs):
+        return self.label.grid(*args, **kwargs)
 
     def set(self, text: str, tone: str = 'neutral') -> None:
         bg, fg, border = self.TONES.get(tone, self.TONES['neutral'])

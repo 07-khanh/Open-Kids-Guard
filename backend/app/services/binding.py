@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -198,27 +199,42 @@ def _sha256_file(path: Path) -> str:
     return result
 
 
+def _candidate_installer_paths() -> list[Path]:
+    configured = (os.environ.get('MMT_AGENT_PACKAGE_PATH') or '').strip()
+    if configured:
+        return [Path(configured)]
+    candidates: list[Path] = []
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / 'packages' / INSTALLER_DOWNLOAD_NAME)
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            candidates.append(Path(meipass) / 'packages' / INSTALLER_DOWNLOAD_NAME)
+    candidates.append(DEFAULT_INSTALLER_ZIP)
+    return candidates
+
+
 def load_installer_package() -> dict[str, Any]:
     """Locate the optional staged Windows installer ZIP and compute its SHA-256."""
-    configured = (os.environ.get('MMT_AGENT_PACKAGE_PATH') or '').strip()
-    candidate = Path(configured) if configured else DEFAULT_INSTALLER_ZIP
-    try:
-        resolved = candidate.resolve()
-        if not resolved.is_file() or resolved.suffix.lower() != '.zip':
-            return {'available': False}
-        size = resolved.stat().st_size
-        if size <= 0:
-            return {'available': False}
-        sha256 = _sha256_file(resolved)
-    except OSError:
-        return {'available': False}
-    return {
-        'available': True,
-        'path': resolved,
-        'filename': INSTALLER_DOWNLOAD_NAME,
-        'size_bytes': size,
-        'sha256': sha256,
-    }
+    for candidate in _candidate_installer_paths():
+        try:
+            resolved = candidate.resolve()
+            if not resolved.is_file() or resolved.suffix.lower() != '.zip':
+                continue
+            size = resolved.stat().st_size
+            if size <= 0:
+                continue
+            sha256 = _sha256_file(resolved)
+        except OSError:
+            continue
+        return {
+            'available': True,
+            'path': resolved,
+            'filename': INSTALLER_DOWNLOAD_NAME,
+            'size_bytes': size,
+            'sha256': sha256,
+        }
+    return {'available': False}
 
 
 def _origin_for(scheme: str, host: str, port: int | None) -> str:

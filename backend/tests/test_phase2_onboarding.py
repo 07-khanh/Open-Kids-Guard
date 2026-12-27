@@ -96,6 +96,10 @@ def test_resumable_enrollment_recovers_from_policy_timeout_network_drop_and_revo
                     resp = httpx.Response(401, request=req, json={'detail': 'Revoked'})
                     raise httpx.HTTPStatusError('401', request=req, response=resp)
                 return envelope
+            if (method, path) == ('POST', 'auth/refresh'):
+                req = httpx.Request('POST', 'https://192.168.42.10:8008/api/v1/auth/refresh')
+                resp = httpx.Response(401, request=req, json={'detail': 'Revoked'})
+                raise httpx.HTTPStatusError('401', request=req, response=resp)
             if (method, path) == ('GET', 'agent/status'):
                 return {'device_id': str(device_id), 'child_id': str(child_id), 'server_time': now.isoformat()}
             raise AssertionError(f'Unexpected {method} {path}')
@@ -342,41 +346,36 @@ def test_address_only_lan_discovery_live_loopback_multi_server():
 
 
 def test_setup_wizard_4_steps_and_maintenance_gui_render_cleanly_in_tk(tmp_path):
-    """Smoke-render all 4 wizard steps + maintenance GUI in Tkinter to verify valid design tokens and layout."""
-    import tkinter as tk
-
-    try:
-        probe = tk.Tk()
-        probe.withdraw()
-        probe.destroy()
-    except tk.TclError as exc:
-        pytest.skip(f'Tk display unavailable on this host: {exc}')
+    """Smoke-render all 4 wizard steps + maintenance GUI in an isolated subprocess so
+    Tk/Tcl objects are never garbage-collected from background pytest/anyio threads."""
+    import subprocess
+    import sys
 
     _state, _info, ca_path, _trust = _make_server_trust(tmp_path)
     agent_dir = tmp_path / 'tk-agent-data'
     agent_dir.mkdir()
-
-    orig_mainloop = tk.Tk.mainloop
-    rendered_titles = []
-
-    def smoke_mainloop(self, n=0):
-        self.update_idletasks()
-        self.update()
-        rendered_titles.append(self.title())
-        self.destroy()
-
-    tk.Tk.mainloop = smoke_mainloop
-    try:
-        for step in (1, 2, 3, 4):
-            setup_wizard.launch_tk_wizard(
-                default_trust_dir=ca_path.parent,
-                data_dir=agent_dir,
-                initial_step=step,
-                preview_mode=True,
-            )
-        maintenance_gui.launch_maintenance_gui(data_dir=agent_dir)
-    finally:
-        tk.Tk.mainloop = orig_mainloop
-
-    assert len(rendered_titles) == 5
+    script = (
+        'import sys, tkinter as tk\n'
+        'from pathlib import Path\n'
+        'try:\n'
+        '    p = tk.Tk(); p.withdraw(); p.destroy()\n'
+        'except tk.TclError as exc:\n'
+        '    print("SKIP_TK:", exc); sys.exit(42)\n'
+        'from agent import setup_wizard, maintenance_gui\n'
+        'orig = tk.Tk.mainloop\n'
+        'titles = []\n'
+        'def smoke(self, n=0):\n'
+        '    self.update_idletasks(); self.update(); titles.append(self.title()); self.destroy()\n'
+        'tk.Tk.mainloop = smoke\n'
+        f'trust_dir = Path({str(ca_path.parent)!r})\n'
+        f'agent_dir = Path({str(agent_dir)!r})\n'
+        'for step in (1, 2, 3, 4):\n'
+        '    setup_wizard.launch_tk_wizard(default_trust_dir=trust_dir, data_dir=agent_dir, initial_step=step, preview_mode=True)\n'
+        'maintenance_gui.launch_maintenance_gui(data_dir=agent_dir)\n'
+        'assert len(titles) == 5, titles\n'
+    )
+    proc = subprocess.run([sys.executable, '-c', script], cwd=str(ROOT), capture_output=True, text=True, timeout=20)
+    if proc.returncode == 42:
+        pytest.skip(f'Tk display unavailable on this host: {proc.stdout.strip()}')
+    assert proc.returncode == 0, f'Tk smoke failed: {proc.stderr}\n{proc.stdout}'
 

@@ -291,11 +291,14 @@ def install_local_cert_explicit(
     data_dir: Path,
     fingerprint_confirmed: bool,
     run_cmd=subprocess.run,
-) -> str:
+    is_windows_override: bool | None = None,
+) -> dict:
     """Explicitly install the parent-verified local household cert into Windows Root store
-    and record its SHA-1 thumbprint for clean lifecycle removal during uninstall.
+    and record ownership metadata for safe lifecycle removal during uninstall.
 
     NEVER called silently: fails closed unless ``fingerprint_confirmed=True``.
+    Checks whether the certificate was already present in Root before installing so
+    uninstall never deletes a pre-existing certificate.
     """
     if not fingerprint_confirmed:
         raise PermissionError('Parent must confirm certificate SHA-256 fingerprint before trusting locally.')
@@ -305,14 +308,30 @@ def install_local_cert_explicit(
     cert = x509.load_pem_x509_certificate(ca_path.read_bytes())
     thumbprint_sha1 = cert.fingerprint(hashes.SHA1()).hex().lower()
 
-    if os.name != 'nt':
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    if not on_windows:
         raise OSError('Windows certificate store installation is only supported on Windows.')
 
-    run_cmd(['certutil.exe', '-addstore', '-f', 'Root', str(ca_path)], check=True, capture_output=True, text=True)
+    # Check if this exact certificate thumbprint is already present in LocalMachine\Root.
+    probe = run_cmd(
+        ['certutil.exe', '-verifystore', 'Root', thumbprint_sha1],
+        check=False, capture_output=True, text=True,
+    )
+    preexisting = (getattr(probe, 'returncode', 1) == 0)
+    if not preexisting:
+        run_cmd(['certutil.exe', '-addstore', '-f', 'Root', str(ca_path)], check=True, capture_output=True, text=True)
+
     target_dir = Path(data_dir).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
-    (target_dir / INSTALLED_CERT_THUMBPRINT_FILE).write_text(thumbprint_sha1 + '\n', encoding='utf-8')
-    return thumbprint_sha1
+    record = {
+        'thumbprint': thumbprint_sha1,
+        'installed_by': 'ogk-agent',
+        'preexisting': preexisting,
+    }
+    (target_dir / INSTALLED_CERT_THUMBPRINT_FILE).write_text(
+        json.dumps(record, indent=2) + '\n', encoding='utf-8'
+    )
+    return record
 
 
 def is_windows_admin() -> bool:

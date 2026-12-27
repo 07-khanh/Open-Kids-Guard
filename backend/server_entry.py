@@ -1,0 +1,149 @@
+"""Single frozen executable entry point for standalone OGK-Server.
+
+Dispatches:
+- (no args)      : Launches Server Tray Controller if already provisioned,
+                   otherwise launches the 5-step Graphical Server Setup Wizard.
+- --wizard/setup : Opens the 5-step Graphical Server Setup Wizard (preserves data).
+- --tray         : Opens the Server System Tray Controller.
+- --serve        : Runs mandatory HTTPS/TLS 1.2+ Uvicorn server (backend.serve).
+- --seed-db      : Seeds clean v1 SQLite database from env (frozen internal helper).
+- --create-schema: Additive schema creation preserving existing data (frozen helper).
+- --self-check   : Read-only offline bundle integrity check (JSON report).
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import sys
+from pathlib import Path
+
+REQUIRED_SERVER_MODULES = (
+    'fastapi',
+    'uvicorn',
+    'sqlalchemy',
+    'pydantic',
+    'passlib.handlers.argon2',
+    'argon2',
+    'cryptography',
+    'psutil',
+    'websockets',
+    'tzdata',
+    'publicsuffix2',
+    'backend.serve',
+    'backend.app.main',
+    'backend.app.core_app',
+    'backend.app.kids_app',
+    'backend.scripts.setup_server',
+    'backend.scripts.server_preflight',
+    'backend.scripts.server_gui',
+    'backend.scripts.server_tray',
+    'backend.scripts.database',
+    'backend.scripts.lab_tls',
+    'shared.lan_discovery_v1',
+    'agent.design_tokens',
+    'agent.ui_theme',
+)
+
+
+def run_server_self_check(*, check_tk: bool = True) -> dict:
+    """Read-only verification of bundled modules, offline frontend assets, and crypto."""
+    loaded = []
+    for mod in REQUIRED_SERVER_MODULES:
+        importlib.import_module(mod)
+        loaded.append(mod)
+
+    from backend.app import settings as app_settings
+    asset_dirs = {
+        'parent_app': Path(app_settings.PARENT_APP_DIR),
+        'child_app': Path(app_settings.CHILD_APP_DIR),
+        'assets': Path(app_settings.ASSETS_DIR),
+    }
+    missing_assets = [name for name, p in asset_dirs.items() if not p.is_dir()]
+    if missing_assets:
+        raise RuntimeError(f'Missing bundled web asset directories: {", ".join(missing_assets)}')
+
+    required_files = [
+        asset_dirs['parent_app'] / 'index.html',
+        asset_dirs['child_app'] / 'v1.html',
+        asset_dirs['assets'] / 'v1.css',
+        asset_dirs['assets'] / 'tokens.css',
+        asset_dirs['assets'] / 'ogk-terminology.js',
+        asset_dirs['assets'] / 'brand' / 'logo-shield.svg',
+    ]
+    missing_files = [str(p.name) for p in required_files if not p.is_file()]
+    if missing_files:
+        raise RuntimeError(f'Missing bundled frontend files: {", ".join(missing_files)}')
+
+    # Verify offline Argon2id + Ed25519 + PSL without network access
+    from passlib.hash import argon2 as argon2_hash
+    digest = argon2_hash.hash('OfflineSelfCheck#2026')
+    if not argon2_hash.verify('OfflineSelfCheck#2026', digest):
+        raise RuntimeError('Argon2id self-check failed')
+
+    import publicsuffix2
+    if publicsuffix2.get_sld('www.bbc.co.uk') != 'bbc.co.uk':
+        raise RuntimeError('Public Suffix List offline check failed')
+
+    tk_status = 'skipped'
+    if check_tk:
+        try:
+            import tkinter as tk
+            probe = tk.Tk()
+            probe.withdraw()
+            probe.destroy()
+            tk_status = 'ok'
+        except Exception as exc:
+            tk_status = f'unavailable: {exc}'
+
+    return {
+        'frozen': bool(getattr(sys, 'frozen', False)),
+        'python': sys.version.split()[0],
+        'modules_loaded': len(loaded),
+        'assets_verified': sorted(asset_dirs.keys()),
+        'argon2': 'ok',
+        'psl': 'ok',
+        'tk': tk_status,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in {'--self-check', 'self-check'}:
+        no_tk = '--no-tk' in args[1:]
+        report = run_server_self_check(check_tk=not no_tk)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args and args[0] in {'--serve', 'serve'}:
+        from backend.serve import main as serve_main
+        serve_main(args[1:])
+        return 0
+    if args and args[0] == '--seed-db':
+        sys.argv = [sys.argv[0], 'seed', *args[1:]]
+        from backend.scripts.database import main as db_main
+        db_main()
+        return 0
+    if args and args[0] == '--create-schema':
+        sys.argv = [sys.argv[0], 'create-schema', *args[1:]]
+        from backend.scripts.database import main as db_main
+        db_main()
+        return 0
+    if args and args[0] in {'--wizard', 'wizard', 'setup'}:
+        from backend.scripts.server_gui import main as wizard_main
+        return wizard_main(args[1:])
+    if args and args[0] in {'--tray', 'tray'}:
+        from backend.scripts.server_tray import main as tray_main
+        return tray_main(args[1:])
+
+    # Default GUI launch: jump straight to Tray if already provisioned, else 5-step Wizard.
+    from backend.scripts.setup_server import default_state_dir, inspect_server_state
+    st = inspect_server_state(default_state_dir())
+    if st['state'] == 'ready':
+        from backend.scripts.server_tray import launch_server_tray
+        return launch_server_tray(state_dir=default_state_dir(), auto_start=True)
+    from backend.scripts.server_gui import launch_server_wizard
+    return launch_server_wizard(state_dir=default_state_dir())
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

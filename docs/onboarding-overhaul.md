@@ -58,8 +58,8 @@ The Parent Dashboard checklist derives its state strictly from live server data 
 | Phase | Priority | Deliverables | Status | Commit(s) |
 | --- | --- | --- | --- | --- |
 | **Phase 1** | **P0** | Desktop-to-desktop Parent Web Onboarding (LAN URL + Copy + optional collapsed QR), 3s auto-poll, 1-click preselected initial policy confirmation, 3-level resumable checklist, inline Child PIN modal (with in-modal re-auth fallback & pre-filled `?device_id=` card), `/kids/` polish | **Completed & Verified** | `be536bc`, `12b3045` |
-| **Phase 2** | **P0/P1** | Child 4-Step Desktop Setup Wizard (`setup_wizard.py`), Address-Only LAN Discovery (P1), Resumable Enrollment recovery (`pending-enrollment.json` + staged-service resume), Genuine 5-Point Runtime Health Check (`health_check.py`), Vietnamese Error Translator (`error_messages.py`), Maintenance/Repair/Clean-Uninstall GUI (`maintenance_gui.py`) | **Completed & Verified (macOS/Automated)** | *(Phase 2 commit)* |
-| **Phase 3** | **P1** | Graphical Server Setup Wizard, System Tray Controller, Private-Network Firewall helper & Standalone Windows Server packaging (`OGK-Server.exe`) | Pending | — |
+| **Phase 2** | **P0/P1** | Child 4-Step Desktop Setup Wizard (`setup_wizard.py`), Address-Only LAN Discovery (P1), Resumable Enrollment recovery (`pending-enrollment.json` + access-token refresh vs. revocation), Genuine 5-Point Runtime Health Check (`health_check.py`), Vietnamese Error Translator (`error_messages.py`), Maintenance/Repair/Clean-Uninstall GUI (`maintenance_gui.py`) | **Implemented & ARM64 GUI Smoke-Captured** *(native AMD64 pending)* | `2d79b4f` (+ edge-case hardening in Phase 3) |
+| **Phase 3** | **P1** | Graphical 5-Step Server Setup Wizard (`server_gui.py`), Server System Tray Controller (`server_tray.py`), Safe Network/Port/Private-Firewall Pre-Flight (`server_preflight.py`), Standalone Windows Server packaging (`server_entry.py`, `windows-server.spec`, `build-server-windows.ps1`) | **Implemented & ARM64 GUI Smoke-Captured** *(native AMD64 build pending)* | *(Phase 3 commit)* |
 | **Phase 4** | **P1** | Windows Agent Inno Setup Installer (`OGK-Agent-Setup.exe`), bundled `browser-extension/`, automatic lock-safe versioned upgrades, *Apps & Features* registration | Pending | — |
 | **Phase 5** | **P2/P3** | Optional: macOS `.app` Server bundle, Chrome Web Store / Edge Add-ons publication, Authenticode code signing | Deferred | — |
 
@@ -107,3 +107,39 @@ The Parent Dashboard checklist derives its state strictly from live server data 
   - CLI `screencapture` on macOS was blocked by macOS Screen Recording TCC permission (`could not create image from rect`), so visual bitmap screenshots of the Tkinter wizard should be captured during interactive inspection on macOS or inside the Windows UTM ARM64 VM.
   - Actual Windows SCM, LocalSystem DPAPI, `certutil`, `127.0.0.1:53` DNS proxy, and clean uninstall runtime verification remain pending execution on the Windows ARM64 VM (smoke) and native Windows AMD64 machine (release acceptance).
 - **Next Step:** Phase 3 (Graphical Server Setup Wizard, System Tray Controller, Private-Network Firewall helper & Standalone Windows Server packaging).
+
+### Phase 3 Checkpoint (Phase 2 Edge-Case Hardening + Server Setup Wizard, Tray Controller & Standalone Packaging)
+- **Phase 2 Security & Recovery Edge Cases Hardened (`backend/tests/test_phase2_edge_cases.py`):**
+  - Ordinary `access_token` expiry (HTTP 401) during paused setup now calls `POST /api/v1/auth/refresh`, rotates and persists tokens in `pending-enrollment.json`, and resumes cleanly; true revocation (refresh also returns 401) cleans the checkpoint and raises `EnrollmentRevokedError`.
+  - Lost response / crash before checkpoint persistence recovers cleanly via parent re-pair (`POST /api/v1/devices/{id}/pairing`) reusing the exact same device ID (zero duplicates).
+  - Pre-existing certificates (`certutil -verifystore Root`) and certificates shared with a local `OGK-Server` are preserved during uninstall.
+  - Partial/failed DNS restoration keeps `dns-settings-journal.json` intact and prevents premature data directory deletion.
+  - Verified `WindowsProtectedFiles` ACL call on Windows checkpoint staging and health-check false-positive guards.
+- **Phase 3 Implemented Components:**
+  - `backend/app/settings.py` & `backend/app/services/binding.py`: Frozen PyInstaller-safe asset (`sys._MEIPASS`) and staged installer lookup (zero hardcoded developer paths; macOS/Linux source workflows preserved).
+  - `backend/scripts/server_preflight.py`: Safe `127.0.0.1` port conflict probe (never kills unrelated processes or triggers premature Windows Firewall prompts), multi-adapter & loopback-only detection, UDP `8890` discovery probe, TLS SAN mismatch alerts, least-privileged Private-only Windows Firewall helper (`profile=private`, explicit consent), per-user HKCU autostart, and read-only SQLite stats.
+  - `backend/scripts/server_gui.py`: 5-step Graphical Server Setup Wizard (Preflight & existing-install preservation → Parent account → LAN & Private firewall → HTTPS & Safety Code + full SHA-256 + explicit `CurrentUser\Root` browser trust → Real TLS startup verification & Tray handoff).
+  - `backend/scripts/server_tray.py`: `ManagedServerProcess` (Start/Stop/Restart + real TLS readiness verification) + native Win32 Tray Icon & Desktop Control Window (closing window hides to tray without stopping the server; explicit confirmation required to stop & exit; redacted diagnostics export).
+  - `backend/server_entry.py`, `packaging/windows-server.spec`, `packaging/build-server-windows.ps1`: Standalone Windows `OGK-Server.exe` (`--onedir`, `upx=False`, offline `--self-check`, explicit `AMD64` vs `ARM64` `[WARN-NON-X64]` architecture labeling).
+- **Verification Matrix (Strictly Distinguished by Platform):**
+  - **Automated Regression Suites (macOS arm64):** `design-system/generate.py --check` (**13/13 PASS**); full Node suite (**36 passed, 0 failed, 1 skipped** — headless browser blocked by sandbox); full Python `pytest` suite across 479 collected tests (**478 passed, 0 failed, 1 skipped** — 470 passed in sandbox + 8 real loopback socket tests passed outside sandbox; 1 skip: `test_agent_provisioning.py:878` no `pwsh` on macOS).
+  - **Live Managed HTTPS Lifecycle (macOS arm64):** Verified `ManagedServerProcess` start → TLS 1.2+ handshake → restart → stop on isolated temp state.
+  - **Windows 11 ARM64 VM Interactive Desktop Smoke Capture (`ogk-utm`, `ARM64`, Session 1):** Captured actual Windows 11 desktop screenshots of Child Wizard Steps 1–4, Maintenance GUI, Server Wizard Steps 1–5, and Server Tray Controller; visual inspection caught & fixed premature `0.0.0.0` pre-flight Windows Firewall prompt (switched probe to `127.0.0.1`) and missing `'danger'` button variant in `agent/ui_theme.py`.
+  - **Native Windows 10/11 AMD64 Verification:** **PENDING** (requires native x64 build & acceptance run; ARM64 VM smoke evidence is NOT claimed as native AMD64 acceptance).
+
+---
+
+## 7. Manual Interactive Windows Verification & Screenshot Checklist
+
+Run from an **interactive Windows desktop session (Session 1)** using isolated temporary state (`C:\Temp\ogk-verify\`) — never against production data:
+
+| # | Target Screen / State | Command (from repo root with `.venv`) | Expected Verification & Screenshot |
+| --- | --- | --- | --- |
+| 1 | **Child Wizard Step 1 (Discovery + Multiple Servers + Manual URL)** | `.venv\Scripts\python.exe -m agent.setup_wizard --data-dir C:\Temp\ogk-verify\agent --step 1` | Click *"Tìm máy chủ trong mạng LAN"*; verify candidate server list (or clean fallback message on AP-isolation) + editable HTTPS URL + `public-trust.zip` selector. |
+| 2 | **Child Wizard Step 2 (Out-of-Band Trust Verify)** | Select `public-trust.zip` → Next | Verify grouped Safety Code alongside full 64-char SHA-256 + SPKI pin + mandatory confirmation checkbox + optional Windows cert trust button. |
+| 3 | **Child Wizard Step 3 (Pairing Code + Resumable Pending State)** | Confirm Step 2 → Next; test both fresh 8-char code + collapsed Advanced Settings AND restart after 404 timeout | Verify `Interface Index` & `DNS` hidden by default; on restart after timeout, verify Step 1 banner *"Phát hiện phiên thiết lập đang dang dở"* resumes without re-pairing. |
+| 4 | **Child Wizard Step 4 (Genuine 5-Point Health Check)** | Complete Step 3 (or `--step 4`) | Wait 3–5s for live probes; verify honest `Đạt` / `Đang chờ` / `Lỗi` pills across all 5 items (Service, Pinned HTTPS, Signed Policy, DNS `127.0.0.1:53`, Tray Companion) + redacted diagnostic export. |
+| 5 | **Maintenance & Repair GUI** | `.venv\Scripts\python.exe -m agent.maintenance_gui --data-dir C:\Temp\ogk-verify\agent` | Verify live 5-point health panel, Repair button, and red *"Gỡ cài đặt hoàn toàn & Khôi phục DNS"* button. |
+| 6 | **Server Setup Wizard (Steps 1–5)** | `.venv\Scripts\python.exe -m backend.scripts.server_gui --state-dir C:\Temp\ogk-verify\server --port 8458` | Walk Steps 1–5; verify zero premature Windows Firewall prompt on Step 1, password >=10 chars on Step 2, LAN + explicit Private-only Firewall checkbox on Step 3, Safety Code + full SHA-256 on Step 4, live HTTPS startup on Step 5. |
+| 7 | **Server System Tray Controller** | Click *"Chuyển sang Khay hệ thống"* (or `--tray`) | Verify green `Đang chạy (HTTPS)` pill, LAN URLs, household device counts, Stop/Restart controls, red Exit button, and closing window (X) keeps server running in tray. |
+| 8 | **Standalone Windows Server Build (Native AMD64)** | `powershell -ExecutionPolicy Bypass -File packaging\build-server-windows.ps1 -IncludeAgentPackage` | Verify zero `[WARN-NON-X64]` warning on native AMD64, `OGK-Server.exe --self-check --no-tk` passes, and `OGK-Server.exe` boots offline with no Python installed. |

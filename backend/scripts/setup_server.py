@@ -212,6 +212,61 @@ def _read_cert_trust(cert_path: Path, trust_path: Path) -> dict:
     return computed
 
 
+def inspect_server_state(state_dir: Path) -> dict:
+    """Safely classify an existing or interrupted household server installation."""
+    root = Path(state_dir).resolve()
+    secrets_path = root / 'secrets.json'
+    db_path = root / 'ogk.db'
+    tls_dir = root / 'tls'
+    cert_path = tls_dir / 'cert.pem'
+    key_path = tls_dir / 'key.pem'
+
+    has_secrets = secrets_path.is_file()
+    has_db = db_path.is_file()
+    has_tls = cert_path.is_file() and key_path.is_file()
+
+    if has_db and not has_secrets:
+        return {
+            'state': 'corrupt_missing_secrets',
+            'state_dir': str(root),
+            'message': 'Phát hiện cơ sở dữ liệu ogk.db nhưng thiếu tệp khóa secrets.json; từ chối tạo khóa thay thế để tránh mất dữ liệu.',
+        }
+    if not has_secrets and not has_db and not has_tls:
+        return {'state': 'fresh', 'state_dir': str(root)}
+    if has_secrets and not has_db:
+        return {'state': 'incomplete_db', 'state_dir': str(root)}
+    if has_secrets and has_db and not has_tls:
+        return {'state': 'incomplete_tls', 'state_dir': str(root)}
+    return {'state': 'ready', 'state_dir': str(root)}
+
+
+def _db_command(subcommand: str) -> list[str]:
+    """Build database administration command for both source Python and frozen OGK-Server.exe."""
+    if getattr(sys, 'frozen', False):
+        flag = '--seed-db' if subcommand == 'seed' else '--create-schema'
+        return [sys.executable, flag]
+    return [sys.executable, '-m', 'backend.scripts.database', subcommand]
+
+
+def _serve_command(*, cert_path: str, key_path: str, port: int) -> list[str]:
+    """Build HTTPS server launch command for both source Python and frozen OGK-Server.exe."""
+    if getattr(sys, 'frozen', False):
+        return [
+            sys.executable, '--serve',
+            '--cert', cert_path,
+            '--key', key_path,
+            '--host', '0.0.0.0',
+            '--port', str(port),
+        ]
+    return [
+        sys.executable, '-m', 'backend.serve',
+        '--cert', cert_path,
+        '--key', key_path,
+        '--host', '0.0.0.0',
+        '--port', str(port),
+    ]
+
+
 def ensure_household_server(
     *,
     state_dir: Path,
@@ -275,14 +330,14 @@ def ensure_household_server(
             raise ValueError('Parent password must be at least 10 characters')
         seed_env = {**env, 'MMT_SEED_PASSWORD': pw}
         subprocess.run(
-            [sys.executable, '-m', 'backend.scripts.database', 'seed'],
+            _db_command('seed'),
             env=seed_env,
             check=True,
         )
         created_new = True
     else:
         subprocess.run(
-            [sys.executable, '-m', 'backend.scripts.database', 'create-schema'],
+            _db_command('create-schema'),
             env=env,
             check=True,
         )
@@ -293,9 +348,12 @@ def ensure_household_server(
     trust_path = tls_dir / 'trust.json'
     if not (cert_path.is_file() and key_path.is_file()):
         if tls_dir.exists():
-            raise FileExistsError(
-                f'Incomplete TLS directory at {tls_dir}; move or inspect it before regenerating.'
-            )
+            # Clean an empty leftover tls/ dir from an interrupted setup, but refuse if partial files exist.
+            if any(tls_dir.iterdir()):
+                raise FileExistsError(
+                    f'Incomplete TLS directory at {tls_dir}; move or inspect it before regenerating.'
+                )
+            tls_dir.rmdir()
         from backend.scripts.lab_tls import generate
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -402,14 +460,9 @@ def main(argv=None) -> int:
     else:
         _print_summary(info)
     if args.launch:
-        cmd = [
-            sys.executable, '-m', 'backend.serve',
-            '--cert', info['cert_path'],
-            '--key', info['key_path'],
-            '--host', '0.0.0.0',
-            '--port', str(args.port),
-        ]
-        result = subprocess.run(cmd, env=info['env'])
+        cmd = _serve_command(cert_path=info['cert_path'], key_path=info['key_path'], port=args.port)
+        launch_env = {**info['env'], 'MMT_HTTPS_PORT': str(args.port)}
+        result = subprocess.run(cmd, env=launch_env)
         return int(result.returncode)
     return 0
 

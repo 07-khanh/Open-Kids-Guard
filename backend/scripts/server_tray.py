@@ -1,0 +1,594 @@
+"""Managed HTTPS server lifecycle and System Tray Controller for OGK-Server.
+
+Provides a familiar desktop control center for parents across Windows/macOS/Linux
+(with native Win32 notification-area tray icon on Windows):
+- Start, Stop, and Restart the mandatory HTTPS OGK-Server process cleanly.
+- Open Parent Dashboard, view running status, current LAN URLs, and basic
+  non-secret household device counts (children, enrolled, online).
+- View redacted diagnostics and SAN-mismatch alerts.
+- Configure per-user Windows startup (HKCU Run, least-privileged).
+- Clearly separates closing the control window (keeps server running in background)
+  from stopping the server or exiting the application (requires confirmation).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime, timezone
+from pathlib import Path
+
+from agent.startup_diagnostics import sanitize_diagnostic_text
+from backend.scripts.server_preflight import (
+    check_port_available,
+    get_windows_autostart,
+    read_server_runtime_summary,
+    run_server_preflight,
+    set_windows_autostart,
+)
+from backend.scripts.setup_server import (
+    _serve_command,
+    default_state_dir,
+    ensure_household_server,
+    format_fingerprint,
+    inspect_server_state,
+)
+
+
+def format_safety_code(hex_digest: str) -> str:
+    cleaned = ''.join(ch for ch in str(hex_digest or '').upper() if ch in '0123456789ABCDEF')
+    if len(cleaned) < 16:
+        return ''
+    prefix = cleaned[:16]
+    return ' · '.join(prefix[i:i + 4] for i in range(0, 16, 4))
+
+
+def verify_server_tls_ready(port: int, cert_path: Path, *, timeout_seconds: float = 12.0) -> tuple[bool, str]:
+    """Wait until the managed HTTPS server accepts a real TLS 1.2+ connection verified by cert_path."""
+    deadline = time.monotonic() + max(0.5, float(timeout_seconds))
+    ssl_ctx = ssl.create_default_context(cafile=str(cert_path))
+    ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    last_err = 'timeout'
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(('127.0.0.1', int(port)), timeout=1.0) as raw:
+                with ssl_ctx.wrap_socket(raw, server_hostname='127.0.0.1'):
+                    return True, f'HTTPS TLS 1.2+ sẵn sàng trên cổng {port}'
+        except (OSError, ssl.SSLError) as exc:
+            last_err = sanitize_diagnostic_text(str(exc))
+            time.sleep(0.3)
+    return False, f'Máy chủ chưa phản hồi HTTPS trên cổng {port}: {last_err}'
+
+
+class ManagedServerProcess:
+    """Lifecycle controller for the child HTTPS OGK-Server process (never kills unrelated PIDs)."""
+
+    def __init__(self, *, state_dir: Path, port: int = 8008, hosts: list[str] | None = None):
+        self.state_dir = Path(state_dir).resolve()
+        self.port = int(port)
+        self.hosts = hosts
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.RLock()
+        self.info: dict | None = None
+        self.last_error: str = ''
+        self.started_at: str | None = None
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
+
+    def status_label(self) -> str:
+        if self.is_running():
+            return 'running'
+        if self.last_error:
+            return 'error'
+        return 'stopped'
+
+    def start(self, *, info: dict | None = None, wait_ready_seconds: float = 12.0) -> tuple[bool, str]:
+        with self._lock:
+            if self.is_running():
+                return True, f'Máy chủ đang chạy trên cổng {self.port}.'
+
+            port_res = check_port_available(self.port)
+            if not port_res.available:
+                self.last_error = port_res.detail
+                return False, port_res.detail
+
+            if info is None:
+                st = inspect_server_state(self.state_dir)
+                if st['state'] != 'ready':
+                    self.last_error = 'Máy chủ chưa hoàn tất thiết lập ban đầu.'
+                    return False, self.last_error
+                info = ensure_household_server(state_dir=self.state_dir, hosts=self.hosts, port=self.port)
+            self.info = info
+
+            cmd = _serve_command(cert_path=info['cert_path'], key_path=info['key_path'], port=self.port)
+            launch_env = {**info['env'], 'MMT_HTTPS_PORT': str(self.port)}
+            kwargs: dict = {
+                'env': launch_env,
+                'stdout': subprocess.DEVNULL,
+                'stderr': subprocess.PIPE,
+            }
+            if os.name == 'nt':
+                kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+            try:
+                self._proc = subprocess.Popen(cmd, **kwargs)
+            except OSError as exc:
+                self.last_error = sanitize_diagnostic_text(str(exc))
+                self._proc = None
+                return False, f'Không khởi động được tiến trình máy chủ: {self.last_error}'
+
+        ok, detail = verify_server_tls_ready(self.port, Path(info['cert_path']), timeout_seconds=wait_ready_seconds)
+        with self._lock:
+            if not ok:
+                stderr_msg = ''
+                if self._proc is not None and self._proc.poll() is not None and self._proc.stderr is not None:
+                    try:
+                        stderr_msg = sanitize_diagnostic_text(self._proc.stderr.read().decode('utf-8', errors='replace')[-400:])
+                    except Exception:
+                        pass
+                self.stop()
+                self.last_error = stderr_msg or detail
+                return False, f'{detail}{(" — " + stderr_msg) if stderr_msg else ""}'
+            self.last_error = ''
+            self.started_at = datetime.now(timezone.utc).isoformat()
+            return True, detail
+
+    def stop(self, *, timeout_seconds: float = 6.0) -> bool:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is None:
+            return True
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            except OSError:
+                pass
+        return True
+
+    def restart(self, *, wait_ready_seconds: float = 12.0) -> tuple[bool, str]:
+        self.stop()
+        return self.start(info=self.info, wait_ready_seconds=wait_ready_seconds)
+
+
+def build_server_diagnostics(state_dir: Path, port: int, manager: ManagedServerProcess | None = None) -> str:
+    """Produce a redacted diagnostic report safe for parent troubleshooting."""
+    target = Path(state_dir).resolve()
+    st = inspect_server_state(target)
+    pre = run_server_preflight(state_dir=target, port=port)
+    summary = read_server_runtime_summary(target)
+    lines = [
+        'OpenGuard Kids Server — Redacted Diagnostic Report',
+        '==================================================',
+        f'Timestamp       : {datetime.now(timezone.utc).isoformat()}',
+        f'Platform        : {sys.platform} ({os.name})',
+        f'Frozen Bundle   : {bool(getattr(sys, "frozen", False))}',
+        f'Install State   : {st["state"]}',
+        f'Server Status   : {manager.status_label() if manager else "not_managed"} (port {port})',
+        f'Household Stats : children={summary["children"]}, devices={summary["devices"]}, online={summary["online_devices"]}',
+        f'LAN Adapters    : {", ".join(f"{a.name}={a.ip}" for a in pre.adapters)}',
+        f'Loopback Only   : {pre.loopback_only}',
+        f'Firewall Status : {pre.firewall_status}',
+        f'UDP 8890 Ready  : {pre.discovery_port_available}',
+        f'SAN Mismatch    : {", ".join(pre.san_mismatch) if pre.san_mismatch else "none"}',
+    ]
+    if pre.warnings:
+        lines.append('')
+        lines.append('Warnings:')
+        for w in pre.warnings:
+            lines.append(f'  - {w}')
+    if manager and manager.last_error:
+        lines.append('')
+        lines.append(f'Last Error: {sanitize_diagnostic_text(manager.last_error)}')
+    return sanitize_diagnostic_text('\n'.join(lines) + '\n')
+
+
+def _start_windows_tray_icon(*, on_show, on_open_dashboard, on_restart, on_exit):
+    """Best-effort native Win32 notification-area tray icon on Windows; returns stop callable or None."""
+    if os.name != 'nt':
+        return None
+    try:
+        import win32api
+        import win32con
+        import win32gui
+    except ImportError:
+        return None
+
+    WM_TRAY = win32con.WM_USER + 21
+    ID_SHOW, ID_DASH, ID_RESTART, ID_EXIT = 1001, 1002, 1003, 1004
+    hwnd_ref = {'hwnd': None}
+
+    def wnd_proc(hwnd, msg, wparam, lparam):
+        if msg == WM_TRAY:
+            if lparam == win32con.WM_LBUTTONDBLCLK:
+                on_show()
+            elif lparam == win32con.WM_RBUTTONUP:
+                menu = win32gui.CreatePopupMenu()
+                win32gui.AppendMenu(menu, win32con.MF_STRING, ID_SHOW, 'Mở bảng trạng thái máy chủ')
+                win32gui.AppendMenu(menu, win32con.MF_STRING, ID_DASH, 'Mở Bảng điều khiển Phụ huynh')
+                win32gui.AppendMenu(menu, win32con.MF_STRING, ID_RESTART, 'Khởi động lại máy chủ')
+                win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, '')
+                win32gui.AppendMenu(menu, win32con.MF_STRING, ID_EXIT, 'Dừng máy chủ & Thoát')
+                pos = win32gui.GetCursorPos()
+                win32gui.SetForegroundWindow(hwnd)
+                win32gui.TrackPopupMenu(menu, win32con.TPM_LEFTALIGN, pos[0], pos[1], 0, hwnd, None)
+                win32gui.PostMessage(hwnd, win32con.WM_NULL, 0, 0)
+            return 0
+        if msg == win32con.WM_COMMAND:
+            cmd_id = win32api.LOWORD(wparam)
+            if cmd_id == ID_SHOW:
+                on_show()
+            elif cmd_id == ID_DASH:
+                on_open_dashboard()
+            elif cmd_id == ID_RESTART:
+                on_restart()
+            elif cmd_id == ID_EXIT:
+                on_exit()
+            return 0
+        if msg == win32con.WM_DESTROY:
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (hwnd, 0))
+            except Exception:
+                pass
+            win32gui.PostQuitMessage(0)
+            return 0
+        return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+
+    def _tray_thread():
+        try:
+            wc = win32gui.WNDCLASS()
+            wc.hInstance = win32api.GetModuleHandle(None)
+            wc.lpszClassName = f'OGKServerTray_{os.getpid()}'
+            wc.lpfnWndProc = wnd_proc
+            class_atom = win32gui.RegisterClass(wc)
+            hwnd = win32gui.CreateWindow(class_atom, 'OGK-Server', 0, 0, 0, 0, 0, 0, 0, wc.hInstance, None)
+            hwnd_ref['hwnd'] = hwnd
+            hicon = win32gui.LoadIcon(0, win32con.IDI_SHIELD)
+            nid = (hwnd, 0, win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP, WM_TRAY, hicon, 'OpenGuard Kids Server')
+            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, nid)
+            win32gui.PumpMessages()
+        except Exception:
+            pass
+
+    threading.Thread(target=_tray_thread, daemon=True, name='OGK-Server-Win32Tray').start()
+
+    def stop_icon():
+        hwnd = hwnd_ref.get('hwnd')
+        if hwnd:
+            try:
+                win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            except Exception:
+                pass
+
+    return stop_icon
+
+
+def launch_server_tray(
+    *,
+    state_dir: Path | None = None,
+    port: int = 8008,
+    manager: ManagedServerProcess | None = None,
+    auto_start: bool = True,
+    preview_mode: bool = False,
+) -> int:
+    """Launch the Server Control Window & System Tray Controller."""
+    from agent.ui_theme import (
+        COLORS,
+        FONTS,
+        StatusPill,
+        apply_brand_icon,
+        configure_ttk_styles,
+        draw_brand_shield,
+        enable_windows_dpi_awareness,
+        make_button,
+        make_card,
+        set_button_enabled,
+    )
+    enable_windows_dpi_awareness()
+    import tkinter as tk
+    from tkinter import filedialog, messagebox
+
+    target_dir = Path(state_dir).resolve() if state_dir is not None else default_state_dir()
+    srv = manager or ManagedServerProcess(state_dir=target_dir, port=port)
+
+    root = tk.Tk()
+    root.title('OpenGuard Kids Server — Trung tâm điều khiển')
+    root.geometry('700x600')
+    root.minsize(620, 520)
+    root.configure(bg=COLORS['canvas'])
+    apply_brand_icon(tk, root)
+    configure_ttk_styles(root)
+
+    autostart_var = tk.BooleanVar(value=get_windows_autostart())
+    status_detail_var = tk.StringVar(value='Đang kiểm tra trạng thái máy chủ…')
+    lan_url_var = tk.StringVar(value=f'https://127.0.0.1:{srv.port}/parent/')
+    kids_url_var = tk.StringVar(value=f'https://127.0.0.1:{srv.port}/kids/')
+    fp_var = tk.StringVar(value='—')
+    stats_var = tk.StringVar(value='Chưa có dữ liệu hộ gia đình.')
+    san_warn_var = tk.StringVar(value='')
+    busy_ref = {'busy': False}
+    tray_stop_ref = {'stop': None}
+
+    def safe_after(fn) -> None:
+        try:
+            root.after(0, fn)
+        except Exception:
+            pass
+
+    # Header
+    header = tk.Frame(root, bg=COLORS['surface'], padx=20, pady=12)
+    header.pack(fill='x')
+    tk.Frame(root, bg=COLORS['border'], height=1).pack(fill='x')
+    draw_brand_shield(tk, header, size=32, bg=COLORS['surface']).pack(side='left', padx=(0, 12))
+    head_text = tk.Frame(header, bg=COLORS['surface'])
+    head_text.pack(side='left')
+    tk.Label(head_text, text='OpenGuard Kids Server', font=FONTS['title'],
+             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
+    tk.Label(head_text, text='Máy chủ gia đình HTTPS (chạy ngầm an toàn trong mạng nội bộ)', font=FONTS['caption'],
+             fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w')
+
+    pill_holder = tk.Frame(header, bg=COLORS['surface'])
+    pill_holder.pack(side='right')
+    status_pill = StatusPill(tk, pill_holder, 'Đã dừng', tone='neutral')
+    status_pill.pack()
+
+    body = tk.Frame(root, bg=COLORS['canvas'], padx=20, pady=14)
+    body.pack(fill='both', expand=True)
+
+    # Card 1: Connection & Trust Overview
+    info_card = make_card(tk, body, padx=16, pady=14)
+    info_card.pack(fill='x', pady=(0, 12))
+    tk.Label(info_card, text='Trạng thái & Địa chỉ kết nối mạng gia đình', font=FONTS['section'],
+             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+    tk.Label(info_card, textvariable=status_detail_var, font=FONTS['body_bold'],
+             fg=COLORS['primary'], bg=COLORS['surface'], wraplength=620, justify='left').pack(anchor='w', pady=(0, 8))
+
+    for lbl_txt, var in (
+        ('Bảng điều khiển Phụ huynh:', lan_url_var),
+        ('Trang cài đặt máy con (/kids/):', kids_url_var),
+        ('Mã đối chiếu chứng chỉ:', fp_var),
+        ('Tổng quan hộ gia đình:', stats_var),
+    ):
+        row = tk.Frame(info_card, bg=COLORS['surface'])
+        row.pack(fill='x', pady=2)
+        tk.Label(row, text=lbl_txt, width=26, anchor='w', font=FONTS['caption'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left')
+        tk.Label(row, textvariable=var, font=FONTS['mono'], fg=COLORS['text_primary'],
+                 bg=COLORS['surface'], wraplength=390, justify='left').pack(side='left')
+
+    san_lbl = tk.Label(info_card, textvariable=san_warn_var, font=FONTS['caption'],
+                       fg=COLORS['amber_ink'], bg=COLORS['surface'], wraplength=620, justify='left')
+    san_lbl.pack(anchor='w', pady=(6, 0))
+
+    # Card 2: Primary Actions
+    ctrl_card = make_card(tk, body, padx=16, pady=14)
+    ctrl_card.pack(fill='x', pady=(0, 12))
+    tk.Label(ctrl_card, text='Điều khiển máy chủ', font=FONTS['section'],
+             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 10))
+
+    def open_dashboard() -> None:
+        webbrowser.open(f'https://localhost:{srv.port}/parent/')
+
+    def refresh_view() -> None:
+        running = srv.is_running()
+        if running:
+            status_pill.set('Đang chạy (HTTPS)', tone='success')
+            status_detail_var.set(f'Máy chủ đang hoạt động bình thường trên cổng HTTPS {srv.port}.')
+        elif srv.last_error:
+            status_pill.set('Gặp lỗi', tone='danger')
+            status_detail_var.set(f'Lỗi: {srv.last_error}')
+        else:
+            status_pill.set('Đã dừng', tone='neutral')
+            status_detail_var.set('Máy chủ hiện đang tắt. Nhấn "Khởi động máy chủ" để bật lại.')
+
+        info = srv.info
+        if info:
+            lan_ip = info.get('lan_ip') or '127.0.0.1'
+            lan_url_var.set(f'https://{lan_ip}:{srv.port}/parent/')
+            kids_url_var.set(f'https://{lan_ip}:{srv.port}/kids/')
+            sc = format_safety_code(info.get('certificate_sha256') or '')
+            fp_var.set(sc or info.get('certificate_fingerprint') or '—')
+            if info.get('san_mismatch'):
+                san_warn_var.set(
+                    f'Cảnh báo: IP LAN mới ({", ".join(info["san_mismatch"])}) chưa có trong chứng chỉ TLS. '
+                    'Hãy cố định IP trên router DHCP hoặc xoay vòng chứng chỉ.'
+                )
+            else:
+                san_warn_var.set('')
+
+        summary = read_server_runtime_summary(target_dir)
+        if summary['provisioned']:
+            stats_var.set(
+                f'{summary["children"]} hồ sơ trẻ · {summary["devices"]} thiết bị đã ghép đôi · '
+                f'{summary["online_devices"]} đang trực tuyến'
+            )
+        else:
+            stats_var.set('Chưa có hồ sơ trẻ nào (hãy mở Bảng điều khiển Phụ huynh để bắt đầu).')
+
+        set_button_enabled(start_btn, not running and not busy_ref['busy'])
+        set_button_enabled(stop_btn, running and not busy_ref['busy'])
+        set_button_enabled(restart_btn, not busy_ref['busy'])
+
+    def do_start() -> None:
+        if busy_ref['busy']:
+            return
+        busy_ref['busy'] = True
+        status_detail_var.set('Đang khởi động máy chủ HTTPS…')
+        refresh_view()
+
+        def worker():
+            ok, msg = srv.start()
+            def done():
+                busy_ref['busy'] = False
+                if not ok:
+                    messagebox.showerror('Không khởi động được máy chủ', msg)
+                refresh_view()
+            safe_after(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def do_stop() -> None:
+        if busy_ref['busy']:
+            return
+        if not messagebox.askyesno(
+            'Dừng máy chủ OpenGuard Kids?',
+            'Khi dừng máy chủ, thiết bị của con vẫn giữ bộ quy tắc đã lưu ngoại tuyến nhưng sẽ không đồng bộ được thay đổi mới.\n\nBạn có chắc chắn muốn dừng?',
+        ):
+            return
+        srv.stop()
+        refresh_view()
+
+    def do_restart() -> None:
+        if busy_ref['busy']:
+            return
+        busy_ref['busy'] = True
+        status_detail_var.set('Đang khởi động lại máy chủ HTTPS…')
+        refresh_view()
+
+        def worker():
+            ok, msg = srv.restart()
+            def done():
+                busy_ref['busy'] = False
+                if not ok:
+                    messagebox.showerror('Khởi động lại thất bại', msg)
+                refresh_view()
+            safe_after(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def open_diagnostics() -> None:
+        diag_text = build_server_diagnostics(target_dir, srv.port, srv)
+        out = filedialog.asksaveasfilename(
+            title='Lưu báo cáo chẩn đoán máy chủ (đã ẩn bí mật)',
+            defaultextension='.txt',
+            initialfile='ogk-server-diagnostics.txt',
+            filetypes=[('Text', '*.txt')],
+        )
+        if out:
+            Path(out).write_text(diag_text, encoding='utf-8')
+            messagebox.showinfo('Đã lưu chẩn đoán', f'Đã xuất báo cáo chẩn đoán an toàn tại:\n{out}')
+
+    row_top = tk.Frame(ctrl_card, bg=COLORS['surface'])
+    row_top.pack(fill='x', pady=(0, 8))
+    make_button(tk, row_top, 'Mở Bảng điều khiển Phụ huynh', open_dashboard, variant='primary', padx=14, pady=8).pack(side='left', padx=(0, 8))
+    make_button(tk, row_top, 'Xuất chẩn đoán', open_diagnostics, variant='outline', padx=14, pady=8).pack(side='left')
+
+    row_ops = tk.Frame(ctrl_card, bg=COLORS['surface'])
+    row_ops.pack(fill='x')
+    start_btn = make_button(tk, row_ops, 'Khởi động máy chủ', do_start, variant='soft', padx=12, pady=7)
+    start_btn.pack(side='left', padx=(0, 8))
+    stop_btn = make_button(tk, row_ops, 'Dừng máy chủ', do_stop, variant='outline', padx=12, pady=7)
+    stop_btn.pack(side='left', padx=(0, 8))
+    restart_btn = make_button(tk, row_ops, 'Khởi động lại', do_restart, variant='outline', padx=12, pady=7)
+    restart_btn.pack(side='left')
+
+    # Card 3: Startup & Background Behavior
+    opt_card = make_card(tk, body, padx=16, pady=12)
+    opt_card.pack(fill='x')
+
+    def toggle_autostart() -> None:
+        if os.name != 'nt':
+            autostart_var.set(False)
+            messagebox.showinfo('Khởi động cùng hệ thống', 'Tùy chọn tự khởi động HKCU áp dụng cho máy chủ Windows. Trên macOS/Linux hãy dùng ./KhoiDong_ChaMe.sh hoặc LaunchAgent.')
+            return
+        try:
+            set_windows_autostart(autostart_var.get())
+        except Exception as exc:
+            autostart_var.set(get_windows_autostart())
+            messagebox.showerror('Không thể cập nhật khởi động cùng Windows', str(exc))
+
+    tk.Checkbutton(
+        opt_card,
+        text='Tự động mở OpenGuard Kids Server khi đăng nhập Windows (chỉ cho tài khoản hiện tại)',
+        variable=autostart_var,
+        command=toggle_autostart,
+        font=FONTS['body'],
+        fg=COLORS['text_primary'],
+        bg=COLORS['surface'],
+        activebackground=COLORS['surface'],
+        selectcolor=COLORS['surface'],
+        wraplength=610,
+        justify='left',
+        anchor='w',
+    ).pack(fill='x', pady=(0, 8))
+
+    tk.Label(
+        opt_card,
+        text='Lưu ý: Đóng cửa sổ (nút X) sẽ chỉ ẩn bảng trạng thái xuống khay hệ thống — máy chủ gia đình vẫn tiếp tục chạy ngầm. Dùng nút "Thoát hoàn toàn" bên dưới để tắt hẳn máy chủ.',
+        font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=620, justify='left',
+    ).pack(anchor='w', pady=(0, 10))
+
+    def exit_completely() -> None:
+        if srv.is_running():
+            if not messagebox.askyesno(
+                'Thoát OpenGuard Kids Server?',
+                'Thoát hoàn toàn sẽ DỪNG máy chủ gia đình.\nMáy tính của con sẽ không nhận được thay đổi quy tắc mới cho tới khi bạn mở lại.\n\nBạn có chắc chắn muốn dừng máy chủ và thoát?',
+            ):
+                return
+            srv.stop()
+        if tray_stop_ref['stop']:
+            tray_stop_ref['stop']()
+        root.destroy()
+
+    def hide_window_keep_running() -> None:
+        if os.name == 'nt' and tray_stop_ref['stop'] is not None:
+            root.withdraw()
+        else:
+            if srv.is_running():
+                if messagebox.askyesno(
+                    'Đóng cửa sổ điều khiển?',
+                    'Nhấn Yes để thu nhỏ cửa sổ (máy chủ vẫn tiếp tục chạy).\nNhấn No để ở lại cửa sổ này.\n(Để dừng hẳn máy chủ, hãy dùng nút "Dừng máy chủ & Thoát".)',
+                ):
+                    root.iconify()
+            else:
+                exit_completely()
+
+    make_button(tk, opt_card, 'Dừng máy chủ & Thoát hoàn toàn', exit_completely, variant='danger', padx=14, pady=7).pack(anchor='w')
+
+    root.protocol('WM_DELETE_WINDOW', hide_window_keep_running)
+
+    if not preview_mode:
+        tray_stop_ref['stop'] = _start_windows_tray_icon(
+            on_show=lambda: safe_after(lambda: (root.deiconify(), root.lift())),
+            on_open_dashboard=lambda: safe_after(open_dashboard),
+            on_restart=lambda: safe_after(do_restart),
+            on_exit=lambda: safe_after(exit_completely),
+        )
+        if auto_start and not srv.is_running() and inspect_server_state(target_dir)['state'] == 'ready':
+            do_start()
+
+    refresh_view()
+    root.mainloop()
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description='OpenGuard Kids Server System Tray Controller.')
+    parser.add_argument('--state-dir', type=Path, help='Protected household server state directory')
+    parser.add_argument('--port', type=int, default=8008, help='HTTPS port (default: 8008)')
+    parser.add_argument('--no-autostart', action='store_true', help='Open control window without auto-starting server')
+    args = parser.parse_args(argv)
+    return launch_server_tray(
+        state_dir=args.state_dir,
+        port=args.port,
+        auto_start=not args.no_autostart,
+    )
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

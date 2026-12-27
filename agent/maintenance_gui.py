@@ -83,18 +83,79 @@ def restore_dns_settings_for_uninstall(
     return {'restored': True, 'interfaces': unique_indexes}
 
 
-def remove_installed_local_cert(data_dir: Path, *, run_cmd=subprocess.run) -> bool:
-    """Remove only the specific household certificate thumbprint recorded during setup."""
+def _cert_sha1_thumbprint(cert_path: Path) -> str | None:
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        return cert.fingerprint(hashes.SHA1()).hex().lower()
+    except Exception:
+        return None
+
+
+def _default_shared_ogk_cert_paths() -> list[Path]:
+    paths: list[Path] = []
+    if os.name == 'nt':
+        local = os.environ.get('LOCALAPPDATA')
+        if local:
+            paths.append(Path(local) / 'OGK-Server' / 'tls' / 'cert.pem')
+    else:
+        xdg = os.environ.get('XDG_DATA_HOME')
+        base = Path(xdg) if xdg else (Path.home() / '.local' / 'share')
+        paths.append(base / 'ogk-server' / 'tls' / 'cert.pem')
+    return paths
+
+
+def remove_installed_local_cert(
+    data_dir: Path,
+    *,
+    run_cmd=subprocess.run,
+    shared_cert_paths: list[Path] | None = None,
+    is_windows_override: bool | None = None,
+) -> dict:
+    """Safely remove ONLY a household certificate that OGK-Agent itself installed.
+
+    Never deletes a pre-existing certificate or a certificate still shared with
+    another local OGK component (such as OGK-Server on the same computer).
+    """
     thumb_file = Path(data_dir).resolve() / INSTALLED_CERT_THUMBPRINT_FILE
     if not thumb_file.is_file():
-        return False
-    thumbprint = thumb_file.read_text(encoding='utf-8').strip().lower()
+        return {'removed': False, 'reason': 'not_recorded'}
+    raw = thumb_file.read_text(encoding='utf-8').strip()
+    preexisting = False
+    thumbprint = ''
+    if raw.startswith('{'):
+        try:
+            doc = json.loads(raw)
+            thumbprint = str(doc.get('thumbprint') or '').strip().lower()
+            preexisting = bool(doc.get('preexisting', False))
+        except Exception:
+            return {'removed': False, 'reason': 'invalid_record'}
+    else:
+        thumbprint = raw.lower()
+
     if len(thumbprint) != 40 or any(c not in '0123456789abcdef' for c in thumbprint):
-        return False
-    if os.name == 'nt':
+        return {'removed': False, 'reason': 'invalid_thumbprint'}
+
+    if preexisting:
+        thumb_file.unlink(missing_ok=True)
+        return {'removed': False, 'reason': 'preexisting_certificate_preserved'}
+
+    check_paths = shared_cert_paths if shared_cert_paths is not None else _default_shared_ogk_cert_paths()
+    for other_cert in check_paths:
+        try:
+            other_p = Path(other_cert)
+            if other_p.is_file() and _cert_sha1_thumbprint(other_p) == thumbprint:
+                thumb_file.unlink(missing_ok=True)
+                return {'removed': False, 'reason': 'shared_with_ogk_component'}
+        except OSError:
+            continue
+
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    if on_windows:
         run_cmd(['certutil.exe', '-delstore', 'Root', thumbprint], check=False, capture_output=True, text=True)
     thumb_file.unlink(missing_ok=True)
-    return True
+    return {'removed': True, 'thumbprint': thumbprint}
 
 
 def _schedule_delete_on_reboot(path: Path) -> bool:
@@ -114,8 +175,9 @@ def perform_clean_uninstall(
     remove_data: bool = False,
     run_cmd=subprocess.run,
     driver_factory=None,
+    shared_cert_paths: list[Path] | None = None,
 ) -> dict:
-    """Stop & remove OGKAgentService, guarantee DNS restoration, remove recorded cert, and clean files."""
+    """Stop & remove OGKAgentService, guarantee DNS restoration, remove recorded cert safely, and clean files."""
     target_data = Path(data_dir).resolve()
     target_install = (install_root or default_protected_install_root()).resolve()
     exe_path = target_install / 'OGK-Agent.exe'
@@ -128,9 +190,14 @@ def perform_clean_uninstall(
             run_cmd(['sc.exe', 'stop', 'OGKAgentService'], check=False, capture_output=True, text=True)
         actions.append('service_stopped')
 
-    dns_result = restore_dns_settings_for_uninstall(target_data, driver_factory=driver_factory)
-    if dns_result.get('restored'):
-        actions.append('dns_restored')
+    try:
+        dns_result = restore_dns_settings_for_uninstall(target_data, driver_factory=driver_factory)
+        if dns_result.get('restored'):
+            actions.append('dns_restored')
+    except Exception as exc:
+        # Preserve dns-settings-journal.json on partial/failed restore so retrying succeeds.
+        dns_result = {'restored': False, 'reason': 'restore_failed', 'error': str(exc)}
+        actions.append('dns_restore_failed')
 
     if os.name == 'nt':
         if exe_path.is_file():
@@ -139,13 +206,16 @@ def perform_clean_uninstall(
             run_cmd(['sc.exe', 'delete', 'OGKAgentService'], check=False, capture_output=True, text=True)
         actions.append('service_removed')
 
-    if remove_installed_local_cert(target_data, run_cmd=run_cmd):
+    cert_result = remove_installed_local_cert(target_data, run_cmd=run_cmd, shared_cert_paths=shared_cert_paths)
+    if cert_result.get('removed'):
         actions.append('local_cert_removed')
+    elif cert_result.get('reason') in {'preexisting_certificate_preserved', 'shared_with_ogk_component'}:
+        actions.append(cert_result['reason'])
 
     cancel_pending_enrollment(target_data)
 
     reboot_required = False
-    if remove_data and target_data.exists():
+    if remove_data and target_data.exists() and dns_result.get('reason') != 'restore_failed':
         try:
             shutil.rmtree(target_data)
             actions.append('data_removed')
@@ -157,6 +227,7 @@ def perform_clean_uninstall(
     return {
         'actions': actions,
         'dns': dns_result,
+        'cert': cert_result,
         'reboot_required': reboot_required,
     }
 
