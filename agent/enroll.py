@@ -19,7 +19,7 @@ import ssl
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -33,12 +33,75 @@ from agent.service_platform import data_directory
 from agent.trust import validate_trust
 from shared.contracts.policy import SignedPolicyEnvelope, verify_policy
 
+PENDING_ENROLLMENT_FILE = 'pending-enrollment.json'
+
+
+class PendingPolicyError(RuntimeError):
+    """Raised when device enrollment succeeded but initial policy v1 is not yet published.
+
+    The protected pending-enrollment checkpoint is preserved on disk so the parent
+    can publish policy v1 and resume without re-pairing or creating a duplicate device.
+    """
+
+    def __init__(self, message: str, *, device_id: str, child_id: str, pending_file: Path):
+        super().__init__(message)
+        self.device_id = device_id
+        self.child_id = child_id
+        self.pending_file = pending_file
+
+
+class EnrollmentRevokedError(RuntimeError):
+    """Raised when a pending enrollment's token was revoked or re-paired by the parent."""
+
+
+def inspect_enrollment_state(data_dir: Path) -> dict:
+    """Inspect real on-disk enrollment progress to enable resumable setup."""
+    root = Path(data_dir).resolve()
+    pending_path = root / PENDING_ENROLLMENT_FILE
+    service_path = root / 'service.json'
+    bootstrap_path = root / 'bootstrap.json'
+    cache_key = root / 'cache.key'
+    cache_db = root / 'agent.sqlite3'
+
+    if service_path.is_file() and cache_key.is_file() and cache_db.is_file():
+        return {'state': 'enrolled', 'service_config': str(service_path)}
+    if service_path.is_file() and bootstrap_path.is_file():
+        return {
+            'state': 'pending_service',
+            'service_config': str(service_path),
+            'bootstrap_file': str(bootstrap_path),
+        }
+    if pending_path.is_file():
+        try:
+            doc = json.loads(pending_path.read_text(encoding='utf-8'))
+            return {
+                'state': 'pending_policy',
+                'pending_file': str(pending_path),
+                'device_id': doc.get('tokens', {}).get('device_id'),
+                'child_id': doc.get('tokens', {}).get('child_id'),
+                'server_url': doc.get('server_url'),
+                'created_at': doc.get('created_at'),
+            }
+        except Exception:
+            return {'state': 'pending_policy', 'pending_file': str(pending_path), 'corrupted': True}
+    return {'state': 'fresh'}
+
+
+def cancel_pending_enrollment(data_dir: Path) -> bool:
+    """Remove an abandoned pending-enrollment checkpoint cleanly."""
+    pending_path = Path(data_dir).resolve() / PENDING_ENROLLMENT_FILE
+    if pending_path.exists():
+        pending_path.unlink(missing_ok=True)
+        return True
+    return False
+
 
 def _ensure_fresh_target(data_dir: Path, config_path: Path, bootstrap_path: Path) -> None:
     existing = [
         path for path in (
             config_path,
             bootstrap_path,
+            data_dir / PENDING_ENROLLMENT_FILE,
             data_dir / 'agent.sqlite3',
             data_dir / 'agent.sqlite3-wal',
             data_dir / 'agent.sqlite3-shm',
@@ -134,17 +197,220 @@ def _validate_inputs(*, server_url: str, ca_file: Path, trust_bundle: Path, dns_
     return bundle, keys, normalized_code
 
 
+async def _complete_from_tokens(
+    *,
+    server_url: str,
+    ca_resolved: Path,
+    bundle: dict,
+    keys: dict,
+    tokens: dict,
+    dns_upstream: str,
+    interface_indexes: list[int],
+    data_resolved: Path,
+    config_path: Path,
+    bootstrap_path: Path,
+    pending_path: Path,
+    expected_parent: UUID | None,
+    python_executable: Path | None,
+    wait_policy_seconds: float,
+    poll_interval: float,
+    transport_factory=None,
+    status_output=None,
+    existing_transport=None,
+) -> dict:
+    emit = status_output or (lambda message: print(message, file=sys.stderr))
+    device_id = str(UUID(tokens['device_id']))
+    child_id = str(UUID(tokens['child_id']))
+    access_token = tokens['access_token']
+
+    transport = existing_transport or (
+        transport_factory(server_url, cafile=str(ca_resolved), pins=bundle['tls_pins'])
+        if transport_factory is not None
+        else SecureTransport(server_url, cafile=str(ca_resolved), pins=bundle['tls_pins'])
+    )
+    owns_transport = existing_transport is None
+    try:
+        deadline = time.monotonic() + max(0.0, wait_policy_seconds)
+        announced_wait = False
+        while True:
+            try:
+                raw_policy = await transport.request('GET', 'policy', token=access_token)
+                break
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 401:
+                    pending_path.unlink(missing_ok=True)
+                    raise EnrollmentRevokedError(
+                        f'Enrolled device {device_id} credentials were revoked or re-paired by parent.'
+                    ) from exc
+                if exc.response.status_code != 404:
+                    raise
+                if time.monotonic() >= deadline:
+                    raise PendingPolicyError(
+                        f'Policy not yet published for enrolled device {device_id}. '
+                        'Publish policy v1 in the parent dashboard, then resume setup without re-pairing.',
+                        device_id=device_id,
+                        child_id=child_id,
+                        pending_file=pending_path,
+                    ) from exc
+                if not announced_wait:
+                    emit(
+                        f'Thiết bị {device_id[:8]} đã ghép đôi — đang chờ phụ huynh xác nhận quy tắc ban đầu trên Bảng điều khiển...'
+                    )
+                    announced_wait = True
+                await asyncio.sleep(poll_interval)
+
+        status = await transport.request('GET', 'agent/status', token=access_token)
+        if str(UUID(status['device_id'])) != device_id or str(UUID(status['child_id'])) != child_id:
+            raise ValueError('Authenticated status binding mismatch')
+        trusted_time_str = status['server_time']
+        trusted_time = datetime.fromisoformat(trusted_time_str.replace('Z', '+00:00'))
+
+        envelope = SignedPolicyEnvelope.model_validate(raw_policy)
+        try:
+            verified = verify_policy(
+                envelope,
+                keys,
+                now=trusted_time,
+                expected_parent_id=expected_parent or envelope.policy.parent_id,
+                expected_child_id=UUID(child_id),
+                expected_device_id=UUID(device_id),
+                minimum_version=0,
+            )
+        except Exception:
+            # Never keep pending state if policy cryptographic or binding verification fails.
+            pending_path.unlink(missing_ok=True)
+            raise
+    finally:
+        if owns_transport:
+            await transport.close()
+
+    bootstrap_payload = {
+        'trusted_time': trusted_time_str,
+        'tokens': tokens,
+        'policy': envelope.model_dump(mode='json'),
+    }
+    service_payload = {
+        'server_url': server_url.rstrip('/'),
+        'ca_file': str(ca_resolved),
+        'tls_pins': list(bundle['tls_pins']),
+        'signing_keys': dict(bundle['signing_keys']),
+        'identity': {
+            'parent_id': str(verified.parent_id),
+            'child_id': child_id,
+            'device_id': device_id,
+        },
+        'dns_upstream': dns_upstream,
+        'interface_indexes': list(interface_indexes),
+        'provision_file': str(bootstrap_path),
+    }
+    if python_executable is not None:
+        service_payload['python_executable'] = str(python_executable.resolve())
+
+    # Ensure target config/bootstrap/cache files are still clean (pending_path is expected here).
+    conflict = [
+        p for p in (
+            config_path,
+            bootstrap_path,
+            data_resolved / 'agent.sqlite3',
+            data_resolved / 'cache.key',
+        )
+        if p.exists()
+    ]
+    if conflict:
+        raise FileExistsError(f'Refusing implicit replacement of existing enrollment/cache state: {conflict}')
+
+    _write_protected_json(bootstrap_path, bootstrap_payload)
+    try:
+        _write_protected_json(config_path, service_payload)
+    except BaseException:
+        bootstrap_path.unlink(missing_ok=True)
+        raise
+    # Finalized cleanly — remove pending recovery checkpoint.
+    pending_path.unlink(missing_ok=True)
+
+    return {
+        'service_config': str(config_path),
+        'bootstrap_file': str(bootstrap_path),
+        'parent_id': str(verified.parent_id),
+        'child_id': child_id,
+        'device_id': device_id,
+        'policy_version': verified.policy_version,
+        'key_id': verified.key_id,
+        'tls_pins': list(bundle['tls_pins']),
+        'dpapi_note': (
+            'Start OGKAgentService as LocalSystem so DPAPI wraps cache.key under SYSTEM, '
+            'then securely delete the bootstrap file.'
+        ),
+    }
+
+
+async def resume_pending_enrollment(
+    *,
+    data_dir: Path,
+    wait_policy_seconds: float = 300.0,
+    poll_interval: float = 2.0,
+    transport_factory=None,
+    status_output=None,
+) -> dict:
+    """Resume an interrupted enrollment from protected pending-enrollment.json without re-pairing."""
+    data_resolved = Path(data_dir).resolve()
+    pending_path = data_resolved / PENDING_ENROLLMENT_FILE
+    if not pending_path.is_file():
+        raise FileNotFoundError(f'No pending enrollment checkpoint found at {pending_path}')
+
+    doc = json.loads(pending_path.read_text(encoding='utf-8'))
+    ca_resolved = Path(doc['ca_file']).resolve()
+    if not ca_resolved.is_file():
+        raise FileNotFoundError(f'Persisted CA certificate not found: {ca_resolved}')
+    ssl.create_default_context(cafile=str(ca_resolved))
+    bundle = {
+        'tls_pins': list(doc['tls_pins']),
+        'signing_keys': dict(doc['signing_keys']),
+    }
+    keys = validate_trust(bundle)
+    expected_parent = UUID(doc['parent_id']) if doc.get('parent_id') else None
+    py_exe = Path(doc['python_executable']) if doc.get('python_executable') else None
+    config_path = data_resolved / 'service.json'
+    bootstrap_path = Path(doc.get('bootstrap_file') or (data_resolved / 'bootstrap.json')).resolve()
+
+    return await _complete_from_tokens(
+        server_url=doc['server_url'],
+        ca_resolved=ca_resolved,
+        bundle=bundle,
+        keys=keys,
+        tokens=doc['tokens'],
+        dns_upstream=doc['dns_upstream'],
+        interface_indexes=list(doc['interface_indexes']),
+        data_resolved=data_resolved,
+        config_path=config_path,
+        bootstrap_path=bootstrap_path,
+        pending_path=pending_path,
+        expected_parent=expected_parent,
+        python_executable=py_exe,
+        wait_policy_seconds=wait_policy_seconds,
+        poll_interval=poll_interval,
+        transport_factory=transport_factory,
+        status_output=status_output,
+    )
+
+
 async def enroll(*, server_url: str, ca_file: Path, trust_bundle: Path, code: str,
                  dns_upstream: str, interface_indexes: list[int], data_dir: Path,
                  bootstrap_file: Path | None = None, parent_id: str | None = None,
                  fingerprint: str | None = None, python_executable: Path | None = None,
                  wait_policy_seconds: float = 300.0, poll_interval: float = 2.0,
                  transport_factory=None, status_output=None) -> dict:
-    """Enroll one device over pinned TLS and stage service.json + bootstrap.json."""
+    """Enroll one device over pinned TLS and stage service.json + bootstrap.json.
+
+    Persists a protected pending-enrollment.json checkpoint right after POST /enroll
+    succeeds so network drops, timeouts, wizard restarts, or Windows reboots before
+    policy v1 publication can resume cleanly without creating duplicate devices.
+    """
     ca_resolved = ca_file.resolve()
     data_resolved = data_dir.resolve()
     config_path = data_resolved / 'service.json'
     bootstrap_path = (bootstrap_file or (data_resolved / 'bootstrap.json')).resolve()
+    pending_path = data_resolved / PENDING_ENROLLMENT_FILE
 
     _ensure_fresh_target(data_resolved, config_path, bootstrap_path)
     bundle, keys, normalized_code = _validate_inputs(
@@ -172,98 +438,50 @@ async def enroll(*, server_url: str, ca_file: Path, trust_bundle: Path, code: st
         )
         device_id = str(UUID(tokens['device_id']))
         child_id = str(UUID(tokens['child_id']))
-        access_token = tokens['access_token']
         if not all(isinstance(tokens.get(k), str) and len(tokens[k]) >= 32 for k in ('access_token', 'refresh_token')):
             raise ValueError('Server enrollment response missing valid device credentials')
         emit(f'Enrolled device {device_id} for child {child_id}.')
 
-        deadline = time.monotonic() + max(0.0, wait_policy_seconds)
-        announced_wait = False
-        while True:
-            try:
-                raw_policy = await transport.request('GET', 'policy', token=access_token)
-                break
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 404:
-                    raise
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(
-                        f'Policy not yet published for enrolled device {device_id}. '
-                        'Publish policy v1 in the parent dashboard, then issue a device re-pairing code.'
-                    ) from exc
-                if not announced_wait:
-                    emit(
-                        f'Policy not yet published for device {device_id}. '
-                        f'Publish policy v1 in the parent dashboard; waiting up to {int(wait_policy_seconds)}s...'
-                    )
-                    announced_wait = True
-                await asyncio.sleep(poll_interval)
+        # Persist CA and protected recovery checkpoint immediately so interruptions
+        # before policy v1 retrieval never orphan the device or require re-pairing.
+        persisted_ca = _persist_ca_certificate(ca_resolved, data_resolved)
+        pending_payload = {
+            'server_url': server_url.rstrip('/'),
+            'ca_file': str(persisted_ca),
+            'tls_pins': list(bundle['tls_pins']),
+            'signing_keys': dict(bundle['signing_keys']),
+            'dns_upstream': dns_upstream,
+            'interface_indexes': list(interface_indexes),
+            'bootstrap_file': str(bootstrap_path),
+            'parent_id': str(expected_parent) if expected_parent else None,
+            'python_executable': str(python_executable.resolve()) if python_executable else None,
+            'tokens': tokens,
+            'created_at': datetime.now(timezone.utc).isoformat(),
+        }
+        _write_protected_json(pending_path, pending_payload)
 
-        status = await transport.request('GET', 'agent/status', token=access_token)
-        if str(UUID(status['device_id'])) != device_id or str(UUID(status['child_id'])) != child_id:
-            raise ValueError('Authenticated status binding mismatch')
-        trusted_time_str = status['server_time']
-        trusted_time = datetime.fromisoformat(trusted_time_str.replace('Z', '+00:00'))
-
-        envelope = SignedPolicyEnvelope.model_validate(raw_policy)
-        verified = verify_policy(
-            envelope,
-            keys,
-            now=trusted_time,
-            expected_parent_id=expected_parent or envelope.policy.parent_id,
-            expected_child_id=UUID(child_id),
-            expected_device_id=UUID(device_id),
-            minimum_version=0,
+        return await _complete_from_tokens(
+            server_url=server_url,
+            ca_resolved=persisted_ca,
+            bundle=bundle,
+            keys=keys,
+            tokens=tokens,
+            dns_upstream=dns_upstream,
+            interface_indexes=interface_indexes,
+            data_resolved=data_resolved,
+            config_path=config_path,
+            bootstrap_path=bootstrap_path,
+            pending_path=pending_path,
+            expected_parent=expected_parent,
+            python_executable=python_executable,
+            wait_policy_seconds=wait_policy_seconds,
+            poll_interval=poll_interval,
+            transport_factory=transport_factory,
+            status_output=emit,
+            existing_transport=transport,
         )
     finally:
         await transport.close()
-
-    bootstrap_payload = {
-        'trusted_time': trusted_time_str,
-        'tokens': tokens,
-        'policy': envelope.model_dump(mode='json'),
-    }
-    service_payload = {
-        'server_url': server_url.rstrip('/'),
-        'ca_file': str(ca_resolved),
-        'tls_pins': list(bundle['tls_pins']),
-        'signing_keys': dict(bundle['signing_keys']),
-        'identity': {
-            'parent_id': str(verified.parent_id),
-            'child_id': child_id,
-            'device_id': device_id,
-        },
-        'dns_upstream': dns_upstream,
-        'interface_indexes': list(interface_indexes),
-        'provision_file': str(bootstrap_path),
-    }
-    if python_executable is not None:
-        service_payload['python_executable'] = str(python_executable.resolve())
-
-    _ensure_fresh_target(data_resolved, config_path, bootstrap_path)
-    persisted_ca = _persist_ca_certificate(ca_resolved, data_resolved)
-    service_payload['ca_file'] = str(persisted_ca)
-    _write_protected_json(bootstrap_path, bootstrap_payload)
-    try:
-        _write_protected_json(config_path, service_payload)
-    except BaseException:
-        bootstrap_path.unlink(missing_ok=True)
-        raise
-
-    return {
-        'service_config': str(config_path),
-        'bootstrap_file': str(bootstrap_path),
-        'parent_id': str(verified.parent_id),
-        'child_id': child_id,
-        'device_id': device_id,
-        'policy_version': verified.policy_version,
-        'key_id': verified.key_id,
-        'tls_pins': list(bundle['tls_pins']),
-        'dpapi_note': (
-            'Start OGKAgentService as LocalSystem so DPAPI wraps cache.key under SYSTEM, '
-            'then securely delete the bootstrap file.'
-        ),
-    }
 
 
 def _read_pairing_code(args) -> str:

@@ -6,7 +6,8 @@ root = Path(SPECPATH).parent
 datas = [(str(root / 'agent' / 'dns_data'), 'agent/dns_data')]
 binaries = []
 hiddenimports = ['agent.windows_service', 'agent.child_tray', 'agent.notice_manager',
-                 'agent.setup_wizard', 'agent.design_tokens', 'agent.ui_theme', 'agent.enroll', 'agent.trust', 'agent.local_recovery',
+                 'agent.setup_wizard', 'agent.health_check', 'agent.error_messages', 'agent.maintenance_gui',
+                 'shared.lan_discovery_v1', 'agent.design_tokens', 'agent.ui_theme', 'agent.enroll', 'agent.trust', 'agent.local_recovery',
                  'agent.bundle_check', 'agent.startup_diagnostics', 'agent.hwid', 'agent.monitor',
                  'anyio._backends._asyncio', 'httpcore._backends.anyio',
                  'win32timezone', 'pywintypes',

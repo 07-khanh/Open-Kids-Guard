@@ -10,6 +10,12 @@ def main():
     elif len(sys.argv) > 1 and sys.argv[1] in {'setup', '--setup'}:
         from agent.setup_wizard import main as setup_wizard
         raise SystemExit(setup_wizard(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'health-check', '--health-check'}:
+        from agent.health_check import main as health_check
+        raise SystemExit(health_check(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'maintenance', '--maintenance'}:
+        from agent.maintenance_gui import main as maintenance_gui
+        raise SystemExit(maintenance_gui(sys.argv[2:]))
     elif len(sys.argv) > 1 and sys.argv[1] in {'enroll', '--enroll'}:
         from agent.enroll import main as enroll
         raise SystemExit(enroll(sys.argv[2:]))

@@ -119,3 +119,12 @@ def initialize_backend():
             start_discovery_responder(http_port=8008)
         except Exception:
             pass
+    # Provisioned v1 servers advertise address-only HTTPS hints on UDP 8890
+    # (never installs trust or transmits credentials; disable via MMT_DISABLE_V1_DISCOVERY=1).
+    if provisioned and os.getenv("MMT_DISABLE_V1_DISCOVERY") != "1":
+        try:
+            from shared.lan_discovery_v1 import start_v1_discovery_responder
+            v1_port = int(os.getenv("MMT_HTTPS_PORT") or "8008")
+            start_v1_discovery_responder(https_port=v1_port)
+        except Exception:
+            pass

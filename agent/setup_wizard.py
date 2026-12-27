@@ -1,17 +1,24 @@
-"""Guided parent-controlled Windows setup and enrollment wizard for OGK-Agent.
+"""Guided 4-step parent-controlled Windows setup and enrollment wizard for OGK-Agent.
 
-Removes manual PowerShell/JSON/icacls steps for routine household setup while
-strictly preserving all security and transparency invariants:
+Follows conventional desktop installer patterns (Step 1: Connect to Family Server,
+Step 2: Verify Server Trust, Step 3: Pair & Configure Device, Step 4: Verify
+Runtime Health) while strictly preserving all security and transparency invariants:
 - Explicit Windows Administrator elevation & consent check (no silent install).
-- Parent-verified server trust: computes the real SHA-256 certificate
-  fingerprint and SPKI pin from cert.pem, verifies consistency with trust.json,
-  and requires explicit parent confirmation BEFORE sending pairing credentials.
-  No silent TOFU or discovery-installed trust.
+- Address-only LAN discovery (P1): supplies candidate HTTPS server hints only,
+  handles multiple servers/adapters/isolation gracefully, and NEVER installs
+  certificates or establishes trust.
+- Parent-verified server trust: computes the real SHA-256 certificate fingerprint
+  and SPKI pin from cert.pem, displays grouped Safety Code alongside the full
+  64-char SHA-256, verifies consistency with trust.json, and requires explicit
+  parent confirmation BEFORE sending pairing credentials.
+- Resumable enrollment: preserves protected pending-enrollment.json across
+  network drops, wizard restarts, policy timeouts, and Windows reboots without
+  creating duplicate or orphan devices.
 - Preserves LocalSystem DPAPI key binding: never touches LocalCache or DPAPI as
   the interactive administrator; installs/starts OGKAgentService as LocalSystem
   and deletes plaintext bootstrap.json only after LocalSystem creates cache.key
   and agent.sqlite3.
-- Mandatory visible operation (tray icon, startup notice, stop-on-no-visible-icon).
+- Genuine 5-point post-install runtime health verification.
 """
 from __future__ import annotations
 
@@ -28,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -36,9 +44,19 @@ from urllib.parse import urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 
-from agent.enroll import enroll as run_enrollment
+from agent.enroll import (
+    cancel_pending_enrollment,
+    enroll as run_enrollment,
+    inspect_enrollment_state,
+    resume_pending_enrollment,
+)
+from agent.error_messages import translate_error
+from agent.health_check import export_redacted_diagnostics, run_health_checks
 from agent.service_platform import data_directory
 from agent.trust import validate_trust
+from shared.lan_discovery_v1 import DiscoveredServer, discover_v1_servers
+
+INSTALLED_CERT_THUMBPRINT_FILE = 'installed-cert-thumbprint.txt'
 
 
 @dataclass(frozen=True)
@@ -59,6 +77,15 @@ def format_fingerprint(hex_digest: str) -> str:
         raise ValueError('Invalid SHA-256 hex fingerprint')
     upper = cleaned.upper()
     return ':'.join(upper[i:i + 2] for i in range(0, 64, 2))
+
+
+def format_safety_code(hex_digest: str) -> str:
+    """Format the leading 16 hex chars of SHA-256 as a grouped visual aid alongside the full fingerprint."""
+    cleaned = ''.join(ch for ch in str(hex_digest or '').upper() if ch in '0123456789ABCDEF')
+    if len(cleaned) < 16:
+        return ''
+    prefix = cleaned[:16]
+    return ' · '.join(prefix[i:i + 4] for i in range(0, 16, 4))
 
 
 def inspect_trust_material(ca_file: Path, trust_bundle: Path) -> TrustSummary:
@@ -130,7 +157,7 @@ def verify_parent_trust_confirmation(
             'before sending pairing credentials.'
         )
     if entered_prefix:
-        norm_entered = entered_prefix.strip().lower().replace(':', '').replace(' ', '')
+        norm_entered = entered_prefix.strip().lower().replace(':', '').replace(' ', '').replace('·', '')
         if len(norm_entered) < 8 or not summary.certificate_sha256.lower().startswith(norm_entered):
             raise ValueError('Entered fingerprint prefix does not match the selected server certificate.')
 
@@ -154,6 +181,33 @@ def resolve_trust_folder(folder: Path) -> tuple[Path, Path]:
             f'Selected folder must contain both cert.pem and trust.json: {base}'
         )
     return ca_path, trust_path
+
+
+def find_candidate_trust_archives(search_dirs: list[Path] | None = None) -> list[Path]:
+    """Scan common download/installer locations for untrusted candidate public-trust.zip files.
+
+    Candidates remain strictly untrusted until validated via inspect_trust_material()
+    and explicitly confirmed out of band by the parent in Step 2.
+    """
+    dirs = list(search_dirs) if search_dirs is not None else [
+        Path.home() / 'Downloads',
+        Path.cwd(),
+        Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1],
+    ]
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for folder in dirs:
+        try:
+            if not folder.is_dir():
+                continue
+            for name in ('public-trust.zip',):
+                candidate = (folder / name).resolve()
+                if candidate.is_file() and candidate not in seen:
+                    seen.add(candidate)
+                    found.append(candidate)
+        except OSError:
+            continue
+    return found
 
 
 _ALLOWED_TRUST_ARCHIVE_FILES = {'cert.pem', 'trust.json', 'VERIFICATION.txt'}
@@ -229,6 +283,36 @@ def extract_public_trust_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, Path
         for path in written:
             path.unlink(missing_ok=True)
         raise
+
+
+def install_local_cert_explicit(
+    ca_file: Path,
+    *,
+    data_dir: Path,
+    fingerprint_confirmed: bool,
+    run_cmd=subprocess.run,
+) -> str:
+    """Explicitly install the parent-verified local household cert into Windows Root store
+    and record its SHA-1 thumbprint for clean lifecycle removal during uninstall.
+
+    NEVER called silently: fails closed unless ``fingerprint_confirmed=True``.
+    """
+    if not fingerprint_confirmed:
+        raise PermissionError('Parent must confirm certificate SHA-256 fingerprint before trusting locally.')
+    ca_path = Path(ca_file).resolve()
+    if not ca_path.is_file():
+        raise FileNotFoundError(f'Certificate file not found: {ca_path}')
+    cert = x509.load_pem_x509_certificate(ca_path.read_bytes())
+    thumbprint_sha1 = cert.fingerprint(hashes.SHA1()).hex().lower()
+
+    if os.name != 'nt':
+        raise OSError('Windows certificate store installation is only supported on Windows.')
+
+    run_cmd(['certutil.exe', '-addstore', '-f', 'Root', str(ca_path)], check=True, capture_output=True, text=True)
+    target_dir = Path(data_dir).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / INSTALLED_CERT_THUMBPRINT_FILE).write_text(thumbprint_sha1 + '\n', encoding='utf-8')
+    return thumbprint_sha1
 
 
 def is_windows_admin() -> bool:
@@ -345,7 +429,6 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
             f'Refusing to install LocalSystem service from unprotected path ({resolved_exe}). '
             f'Install OGK-Agent into {root} (Program Files) via CaiDat_MayCon.bat or install-windows.ps1 first.'
         )
-    # Re-apply SYSTEM + Administrators Full Control and Users Read & Execute on install root.
     subprocess.run(
         [
             'icacls.exe', str(root), '/inheritance:r', '/grant:r',
@@ -355,8 +438,6 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
     )
     exe = str(resolved_exe)
     subprocess.run([exe, '--startup', 'auto', 'install'], check=True)
-    # Configure SCM recovery ONLY for unhandled crashes (failureflag 0), so
-    # clean exit on visibility-failure stop cannot be defeated by SCM restarts.
     subprocess.run(
         [
             'sc.exe', 'failure', 'OGKAgentService',
@@ -367,6 +448,32 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
     )
     subprocess.run(['sc.exe', 'failureflag', 'OGKAgentService', '0'], check=True)
     subprocess.run([exe, 'start'], check=True)
+
+
+def _finalize_service_activation(
+    *,
+    data_dir: Path,
+    bootstrap_file: Path,
+    install_service: bool,
+    service_exe: Path | None,
+    emit,
+) -> bool:
+    if not install_service:
+        return False
+    if os.name != 'nt':
+        raise OSError('Service installation is only supported on Windows')
+    target_exe = service_exe or (Path(sys.executable) if getattr(sys, 'frozen', False) else None)
+    if target_exe is None:
+        raise ValueError('Frozen OGK-Agent.exe path is required for service installation')
+    emit('Đang cài đặt và khởi động dịch vụ LocalSystem (OGKAgentService)...')
+    install_and_start_windows_service(target_exe)
+    emit('Đang chờ LocalSystem tạo khóa bảo vệ cục bộ (cache.key) và dọn tệp bootstrap...')
+    cleaned = verify_and_cleanup_bootstrap(data_dir, bootstrap_file, timeout_seconds=30.0)
+    if cleaned:
+        emit('Hoàn tất! Dịch vụ đang chạy dưới quyền LocalSystem và biểu tượng khay sẽ hiển thị cho trẻ.')
+    else:
+        emit('Cảnh báo: Dịch vụ đã khởi động nhưng chưa thấy cache.key; hãy chuyển sang Bước 4 để kiểm tra sức khỏe.')
+    return cleaned
 
 
 def run_guided_enrollment(
@@ -384,6 +491,8 @@ def run_guided_enrollment(
     python_executable: Path | None = None,
     install_service: bool = False,
     service_exe: Path | None = None,
+    wait_policy_seconds: float = 300.0,
+    poll_interval: float = 2.0,
     transport_factory=None,
     status_output=None,
 ) -> dict:
@@ -410,37 +519,90 @@ def run_guided_enrollment(
         interface_indexes=interface_indexes,
         data_dir=data_dir,
         python_executable=python_executable,
+        wait_policy_seconds=wait_policy_seconds,
+        poll_interval=poll_interval,
         transport_factory=transport_factory,
         status_output=emit,
     ))
     result['certificate_fingerprint'] = summary.certificate_fingerprint
-    result['bootstrap_cleaned'] = False
-
-    if install_service:
-        if os.name != 'nt':
-            raise OSError('Service installation is only supported on Windows')
-        target_exe = service_exe or (Path(sys.executable) if getattr(sys, 'frozen', False) else None)
-        if target_exe is None:
-            raise ValueError('Frozen OGK-Agent.exe path is required for service installation')
-        emit('Đang cài đặt và khởi động dịch vụ LocalSystem (OGKAgentService)...')
-        install_and_start_windows_service(target_exe)
-        emit('Đang chờ LocalSystem tạo khóa DPAPI (cache.key) và dọn tệp bootstrap...')
-        cleaned = verify_and_cleanup_bootstrap(
-            data_dir, Path(result['bootstrap_file']), timeout_seconds=30.0
-        )
-        result['bootstrap_cleaned'] = cleaned
-        if cleaned:
-            emit('Hoàn tất! Dịch vụ đang chạy dưới quyền LocalSystem và biểu tượng khay sẽ hiển thị cho trẻ.')
-        else:
-            emit('Cảnh báo: Dịch vụ đã khởi động nhưng chưa thấy cache.key; vui lòng giữ nguyên và kiểm tra startup-diagnostics.log.')
+    result['bootstrap_cleaned'] = _finalize_service_activation(
+        data_dir=data_dir,
+        bootstrap_file=Path(result['bootstrap_file']),
+        install_service=install_service,
+        service_exe=service_exe,
+        emit=emit,
+    )
     return result
 
 
-def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | None = None) -> int:
-    """Launch the interactive Tkinter setup wizard for parents/administrators."""
+def run_guided_resume(
+    *,
+    data_dir: Path,
+    consent_confirmed: bool,
+    install_service: bool = False,
+    service_exe: Path | None = None,
+    wait_policy_seconds: float = 300.0,
+    poll_interval: float = 2.0,
+    transport_factory=None,
+    status_output=None,
+) -> dict:
+    """Resume an interrupted pending-policy or pending-service setup without re-pairing."""
+    if not consent_confirmed:
+        raise PermissionError('Administrator consent is required before resuming setup.')
+    emit = status_output or (lambda msg: None)
+    state_info = inspect_enrollment_state(data_dir)
+    if state_info['state'] == 'pending_service':
+        boot = Path(state_info['bootstrap_file'])
+        cfg = json.loads(Path(state_info['service_config']).read_text(encoding='utf-8'))
+        cleaned = _finalize_service_activation(
+            data_dir=data_dir,
+            bootstrap_file=boot,
+            install_service=install_service,
+            service_exe=service_exe,
+            emit=emit,
+        )
+        return {
+            'device_id': cfg.get('identity', {}).get('device_id', ''),
+            'child_id': cfg.get('identity', {}).get('child_id', ''),
+            'service_config': state_info['service_config'],
+            'bootstrap_file': str(boot),
+            'bootstrap_cleaned': cleaned,
+            'resumed_stage': 'pending_service',
+        }
+    if state_info['state'] != 'pending_policy':
+        raise FileNotFoundError('Không tìm thấy phiên ghép đôi đang chờ hoàn tất.')
+
+    emit('Đang tiếp tục nhận quy tắc ban đầu cho thiết bị đã ghép đôi (không cần mã mới)...')
+    result = asyncio.run(resume_pending_enrollment(
+        data_dir=data_dir,
+        wait_policy_seconds=wait_policy_seconds,
+        poll_interval=poll_interval,
+        transport_factory=transport_factory,
+        status_output=emit,
+    ))
+    result['resumed_stage'] = 'pending_policy'
+    result['bootstrap_cleaned'] = _finalize_service_activation(
+        data_dir=data_dir,
+        bootstrap_file=Path(result['bootstrap_file']),
+        install_service=install_service,
+        service_exe=service_exe,
+        emit=emit,
+    )
+    return result
+
+
+def launch_tk_wizard(
+    *,
+    default_trust_dir: Path | None = None,
+    data_dir: Path | None = None,
+    initial_step: int = 1,
+    preview_mode: bool = False,
+) -> int:
+    """Launch the conventional 4-step desktop setup wizard for parents/administrators."""
     from agent.ui_theme import (
         COLORS,
         FONTS,
+        StatusPill,
         apply_brand_icon,
         configure_ttk_styles,
         draw_brand_shield,
@@ -453,7 +615,7 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    if os.name == 'nt' and not is_windows_admin():
+    if os.name == 'nt' and not preview_mode and not is_windows_admin():
         root = tk.Tk()
         root.withdraw()
         messagebox.showerror(
@@ -465,18 +627,32 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
         root.destroy()
         return 1
 
-    target_data_dir = data_dir or data_directory()
+    target_data_dir = Path(data_dir) if data_dir is not None else data_directory()
     adapters = detect_windows_network_defaults()
+    candidates = find_candidate_trust_archives()
 
     root = tk.Tk()
-    root.title('OpenGuard Kids — Cài đặt máy con')
-    root.geometry('720x700')
-    root.minsize(600, 560)
+    root.title('OpenGuard Kids — Trình thiết lập máy con')
+    root.geometry('780x650')
+    root.minsize(680, 560)
     root.configure(bg=COLORS['canvas'])
     apply_brand_icon(tk, root)
     configure_ttk_styles(root)
 
-    consent_var = tk.BooleanVar(value=False)
+    # Shared wizard state
+    state = {
+        'step': max(1, min(4, int(initial_step))),
+        'busy': False,
+        'summary': None,
+        'discovered': [],
+        'last_result': None,
+        'last_health': None,
+        'advanced_open': False,
+        'show_code': True,
+        'cert_trusted_locally': False,
+    }
+
+    consent_var = tk.BooleanVar(value=bool(preview_mode))
     fp_confirm_var = tk.BooleanVar(value=False)
     ca_var = tk.StringVar(value='')
     trust_var = tk.StringVar(value='')
@@ -484,80 +660,135 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
     code_var = tk.StringVar(value='')
     dns_var = tk.StringVar(value=(adapters[0]['dns'][0] if adapters and adapters[0]['dns'] else '192.168.1.1'))
     iface_var = tk.StringVar(
-        value=', '.join(str(a['interface_index']) for a in adapters[:1]) if adapters else ''
+        value=', '.join(str(a['interface_index']) for a in adapters[:1]) if adapters else '1'
     )
     prefix_var = tk.StringVar(value='')
     install_svc_var = tk.BooleanVar(value=(os.name == 'nt' and getattr(sys, 'frozen', False)))
-    fp_display_var = tk.StringVar(value='Chưa chọn gói tin cậy từ máy chủ gia đình.')
-    status_var = tk.StringVar(value='Sẵn sàng.')
+    discovery_status_var = tk.StringVar(value='Nhấn "Tìm máy chủ trong mạng LAN" hoặc nhập địa chỉ HTTPS thủ công.')
+    trust_source_var = tk.StringVar(value='Chưa chọn gói tin cậy public-trust.zip.')
+    step3_status_var = tk.StringVar(value='Sẵn sàng ghép đôi thiết bị.')
+    step3_error_var = tk.StringVar(value='')
+    step3_hint_var = tk.StringVar(value='')
 
-    # Top brand header
-    header = tk.Frame(root, bg=COLORS['surface'], padx=22, pady=14)
+    # --- Top Brand Header ---
+    header = tk.Frame(root, bg=COLORS['surface'], padx=22, pady=12)
     header.pack(fill='x')
-    tk.Frame(root, bg=COLORS['border'], height=1).pack(fill='x')
     draw_brand_shield(tk, header, size=32, bg=COLORS['surface']).pack(side='left', padx=(0, 12))
     head_text = tk.Frame(header, bg=COLORS['surface'])
     head_text.pack(side='left')
     tk.Label(head_text, text='OpenGuard Kids', font=FONTS['title'],
              fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
-    tk.Label(head_text, text='Thiết lập & ghép đôi máy con', font=FONTS['caption'],
+    tk.Label(head_text, text='Trình thiết lập máy tính Windows của con (4 bước)', font=FONTS['caption'],
              fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w')
 
-    # Scrollable body so high Windows DPI scaling (125% / 150% / 175%) never clips buttons
+    # --- Horizontal 4-Step Progress Bar ---
+    stepper_bar = tk.Frame(root, bg=COLORS['subtle'], padx=22, pady=10)
+    stepper_bar.pack(fill='x')
+    tk.Frame(root, bg=COLORS['border'], height=1).pack(fill='x')
+
+    STEP_TITLES = [
+        (1, '1. Kết nối máy chủ'),
+        (2, '2. Xác thực chứng chỉ'),
+        (3, '3. Ghép đôi thiết bị'),
+        (4, '4. Kiểm tra sức khỏe'),
+    ]
+    step_badge_widgets: dict[int, tuple] = {}
+    for idx, label_text in STEP_TITLES:
+        pill_frame = tk.Frame(stepper_bar, bg=COLORS['subtle'])
+        pill_frame.pack(side='left', expand=True, fill='x', padx=(0 if idx == 1 else 6, 0))
+        lbl = tk.Label(
+            pill_frame,
+            text=label_text,
+            font=FONTS['caption'],
+            padx=10,
+            pady=5,
+            bd=1,
+            relief='solid',
+        )
+        lbl.pack(fill='x')
+        step_badge_widgets[idx] = (pill_frame, lbl)
+
+    def update_stepper() -> None:
+        cur = state['step']
+        for idx, (_frame, lbl) in step_badge_widgets.items():
+            title = STEP_TITLES[idx - 1][1]
+            if idx < cur:
+                lbl.configure(
+                    text=f'✓ {title}',
+                    bg=COLORS['success_soft'],
+                    fg=COLORS['success_ink'],
+                    font=FONTS['caption'],
+                )
+            elif idx == cur:
+                lbl.configure(
+                    text=title,
+                    bg=COLORS['primary'],
+                    fg=COLORS['on_primary'],
+                    font=FONTS['body_bold'],
+                )
+            else:
+                lbl.configure(
+                    text=title,
+                    bg=COLORS['surface'],
+                    fg=COLORS['text_muted'],
+                    font=FONTS['caption'],
+                )
+
+    # --- Scrollable Center Body ---
     outer = tk.Frame(root, bg=COLORS['canvas'])
     outer.pack(fill='both', expand=True)
     canvas = tk.Canvas(outer, bg=COLORS['canvas'], highlightthickness=0, bd=0)
     scrollbar = ttk.Scrollbar(outer, orient='vertical', command=canvas.yview, style='OGK.Vertical.TScrollbar')
-    content = tk.Frame(canvas, bg=COLORS['canvas'], padx=20, pady=16)
-    content_window = canvas.create_window((0, 0), window=content, anchor='nw')
+    body = tk.Frame(canvas, bg=COLORS['canvas'], padx=22, pady=16)
+    body_window = canvas.create_window((0, 0), window=body, anchor='nw')
     canvas.configure(yscrollcommand=scrollbar.set)
     canvas.pack(side='left', fill='both', expand=True)
     scrollbar.pack(side='right', fill='y')
+    body.bind('<Configure>', lambda _e: canvas.configure(scrollregion=canvas.bbox('all')))
+    canvas.bind('<Configure>', lambda e: canvas.itemconfigure(body_window, width=e.width))
 
-    content.bind('<Configure>', lambda _e: canvas.configure(scrollregion=canvas.bbox('all')))
-    canvas.bind('<Configure>', lambda e: canvas.itemconfigure(content_window, width=e.width))
+    # --- Fixed Bottom Desktop Installer Footer ---
+    tk.Frame(root, bg=COLORS['border'], height=1).pack(fill='x')
+    footer = tk.Frame(root, bg=COLORS['surface'], padx=22, pady=12)
+    footer.pack(fill='x')
 
-    status_label_ref = {'widget': None}
+    def on_cancel() -> None:
+        if state['busy']:
+            if not messagebox.askyesno(
+                'Đang xử lý',
+                'Quá trình ghép đôi đang diễn ra. Nếu thoát ngay, thiết lập sẽ lưu trạng thái chờ để tiếp tục lần sau.\n\nBạn có chắc chắn muốn đóng?',
+            ):
+                return
+        root.destroy()
 
-    def set_status(text: str, tone: str = 'info') -> None:
-        status_var.set(text)
-        lbl = status_label_ref['widget']
-        if lbl is not None:
-            color = (
-                COLORS['danger_ink'] if tone == 'error'
-                else COLORS['success_ink'] if tone == 'success'
-                else COLORS['primary']
-            )
-            lbl.configure(fg=color)
+    cancel_btn = make_button(tk, footer, 'Hủy', on_cancel, variant='outline', padx=16, pady=7)
+    cancel_btn.pack(side='left')
 
-    def load_trust_from_paths() -> None:
-        if not ca_var.get() or not trust_var.get():
-            return
+    next_btn = make_button(tk, footer, 'Tiếp tục →', lambda: None, variant='primary', padx=18, pady=7)
+    next_btn.pack(side='right')
+    back_btn = make_button(tk, footer, '← Quay lại', lambda: None, variant='outline', padx=16, pady=7)
+    back_btn.pack(side='right', padx=(0, 8))
+
+    # --- Trust Loading Helpers ---
+    def load_trust_paths(ca_p: Path, trust_p: Path, source_label: str) -> bool:
         try:
-            summary = inspect_trust_material(Path(ca_var.get()), Path(trust_var.get()))
-            fp_display_var.set(
-                f'SHA-256: {summary.certificate_fingerprint}\n'
-                f'SPKI Pin: {", ".join(summary.tls_pins)}\n'
-                f'Khóa ký: {", ".join(summary.signing_key_ids)}'
-            )
-            url_var.set(suggested_server_url(summary))
-            set_status('Chứng chỉ hợp lệ. Đối chiếu SHA-256 với màn hình phụ huynh.', 'success')
-        except Exception as exc:
-            fp_display_var.set(f'Lỗi chứng chỉ/trust.json: {exc}')
-            fp_confirm_var.set(False)
-            set_status(f'Lỗi gói tin cậy: {exc}', 'error')
-
-    def browse_trust_dir() -> None:
-        chosen = filedialog.askdirectory(title='Chọn thư mục public-trust từ máy chủ gia đình')
-        if not chosen:
-            return
-        try:
-            ca_p, trust_p = resolve_trust_folder(Path(chosen))
+            summary = inspect_trust_material(ca_p, trust_p)
             ca_var.set(str(ca_p))
             trust_var.set(str(trust_p))
-            load_trust_from_paths()
+            state['summary'] = summary
+            fp_confirm_var.set(False)
+            state['cert_trusted_locally'] = False
+            suggested = suggested_server_url(summary)
+            if not url_var.get().strip() or url_var.get().strip() == 'https://192.168.1.10:8008/api/v1':
+                url_var.set(suggested)
+            trust_source_var.set(f'Đã nạp: {source_label} (cần đối chiếu SHA-256 ở Bước 2)')
+            return True
         except Exception as exc:
-            messagebox.showerror('Thư mục không hợp lệ', str(exc))
+            err = translate_error(exc)
+            state['summary'] = None
+            trust_source_var.set(f'Lỗi gói tin cậy: {err.title}')
+            messagebox.showerror(err.title, f'{err.message}\n\nHướng dẫn: {err.action_hint}')
+            return False
 
     def browse_trust_zip() -> None:
         chosen = filedialog.askopenfilename(
@@ -568,195 +799,669 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
             return
         try:
             ca_p, trust_p = extract_public_trust_zip(Path(chosen), target_data_dir / 'public-trust')
-            ca_var.set(str(ca_p))
-            trust_var.set(str(trust_p))
-            load_trust_from_paths()
+            load_trust_paths(ca_p, trust_p, Path(chosen).name)
+            render_step()
         except Exception as exc:
-            messagebox.showerror('Tệp public-trust.zip không hợp lệ', str(exc))
+            err = translate_error(exc)
+            messagebox.showerror(err.title, f'{err.message}\n\n{err.action_hint}')
 
-    # Consent card
-    consent_card = make_card(tk, content, padx=18, pady=14)
-    consent_card.pack(fill='x', pady=(0, 12))
-    tk.Checkbutton(
-        consent_card,
-        text='Tôi là phụ huynh/quản trị viên hợp pháp của máy tính này và đồng ý cài đặt minh bạch cho trẻ.',
-        variable=consent_var,
-        font=FONTS['body_bold'],
-        fg=COLORS['text_primary'],
-        bg=COLORS['surface'],
-        activebackground=COLORS['surface'],
-        selectcolor=COLORS['surface'],
-        wraplength=610,
-        justify='left',
-        anchor='w',
-    ).pack(fill='x')
+    def browse_trust_dir() -> None:
+        chosen = filedialog.askdirectory(title='Chọn thư mục public-trust từ máy chủ gia đình')
+        if not chosen:
+            return
+        try:
+            ca_p, trust_p = resolve_trust_folder(Path(chosen))
+            load_trust_paths(ca_p, trust_p, Path(chosen).name)
+            render_step()
+        except Exception as exc:
+            err = translate_error(exc)
+            messagebox.showerror(err.title, f'{err.message}\n\n{err.action_hint}')
 
-    # Step 1: Out-of-band TLS trust verification card
-    trust_card = make_card(tk, content, padx=18, pady=16)
-    trust_card.pack(fill='x', pady=(0, 12))
-    tk.Label(trust_card, text='Bước 1 · Xác thực chứng chỉ máy chủ gia đình', font=FONTS['section'],
-             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 10))
-    trust_btn_row = tk.Frame(trust_card, bg=COLORS['surface'])
-    trust_btn_row.pack(anchor='w', pady=(0, 10))
-    make_button(tk, trust_btn_row, 'Chọn public-trust.zip…', browse_trust_zip, variant='soft', padx=14, pady=7).pack(side='left', padx=(0, 8))
-    make_button(tk, trust_btn_row, 'Chọn thư mục public-trust…', browse_trust_dir, variant='outline', padx=14, pady=7).pack(side='left')
+    def use_candidate_zip(zip_path: Path) -> None:
+        try:
+            ca_p, trust_p = extract_public_trust_zip(zip_path, target_data_dir / 'public-trust')
+            load_trust_paths(ca_p, trust_p, str(zip_path))
+            render_step()
+        except Exception as exc:
+            err = translate_error(exc)
+            messagebox.showerror(err.title, f'{err.message}\n\n{err.action_hint}')
 
-    fp_box = tk.Frame(trust_card, bg=COLORS['subtle'], padx=12, pady=10,
-                      highlightthickness=1, highlightbackground=COLORS['border_subtle'])
-    fp_box.pack(fill='x', pady=(0, 10))
-    tk.Label(fp_box, textvariable=fp_display_var, justify='left', font=FONTS['mono'],
-             fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=600).pack(anchor='w')
+    def open_kids_page() -> None:
+        raw = url_var.get().strip()
+        parsed = urlsplit(raw)
+        if parsed.scheme == 'https' and parsed.netloc:
+            webbrowser.open(f'https://{parsed.netloc}/kids/')
+        else:
+            messagebox.showinfo('Địa chỉ máy chủ', 'Hãy nhập địa chỉ HTTPS hợp lệ (ví dụ: https://192.168.1.10:8008/api/v1) hoặc nhấn Tìm máy chủ LAN.')
 
-    tk.Checkbutton(
-        trust_card,
-        text='Tôi đã đối chiếu dấu vân tay SHA-256 ở trên trùng khớp với màn hình phụ huynh.',
-        variable=fp_confirm_var,
-        font=FONTS['body'],
-        fg=COLORS['text_primary'],
-        bg=COLORS['surface'],
-        activebackground=COLORS['surface'],
-        selectcolor=COLORS['surface'],
-        wraplength=610,
-        justify='left',
-        anchor='w',
-    ).pack(fill='x')
+    def apply_discovery_results(servers: list[DiscoveredServer]) -> None:
+        state['discovered'] = servers
+        if not servers:
+            discovery_status_var.set(
+                'Không tìm thấy máy chủ tự động (có thể do Wi-Fi cách ly hoặc tường lửa). '
+                'Hãy nhập địa chỉ HTTPS từ màn hình phụ huynh vào ô bên dưới.'
+            )
+        elif len(servers) == 1:
+            srv = servers[0]
+            url_var.set(srv.api_url)
+            discovery_status_var.set(
+                f'Đã tìm thấy 1 máy chủ: {srv.display_label}. '
+                'Lưu ý: dò tìm chỉ cung cấp địa chỉ — vẫn bắt buộc xác thực SHA-256 ở Bước 2.'
+            )
+        else:
+            discovery_status_var.set(
+                f'Tìm thấy {len(servers)} máy chủ trong mạng LAN. Chọn đúng máy chủ gia đình bên dưới rồi đối chiếu SHA-256 ở Bước 2.'
+            )
+        render_step()
 
-    # Step 2: Connection & pairing code card
-    net_card = make_card(tk, content, padx=18, pady=16)
-    net_card.pack(fill='x', pady=(0, 12))
-    tk.Label(net_card, text='Bước 2 · Kết nối máy chủ & nhập mã ghép đôi 8 ký tự', font=FONTS['section'],
-             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 10))
+    def safe_after(fn) -> None:
+        try:
+            root.after(0, fn)
+        except Exception:
+            pass
 
-    def add_row(parent, label, var, show=None):
-        row = tk.Frame(parent, bg=COLORS['surface'])
-        row.pack(fill='x', pady=5)
-        tk.Label(row, text=label, width=26, anchor='w', font=FONTS['body_bold'],
-                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left')
-        entry = tk.Entry(
-            row, textvariable=var, show=show or '', font=FONTS['body'],
-            bg=COLORS['subtle'], fg=COLORS['text_primary'], relief='flat', bd=0,
-            highlightthickness=1, highlightbackground=COLORS['border_strong'],
-            highlightcolor=COLORS['primary'],
-        )
-        entry.pack(side='left', fill='x', expand=True, ipady=6)
+    def trigger_lan_discovery() -> None:
+        discovery_status_var.set('Đang dò tìm máy chủ OpenGuard Kids trong mạng LAN (chỉ tìm địa chỉ)...')
+        render_step()
 
-    add_row(net_card, 'URL máy chủ (HTTPS):', url_var)
-    add_row(net_card, 'Mã ghép đôi 8 ký tự:', code_var, show='*')
-    add_row(net_card, 'DNS mạng LAN:', dns_var)
-    add_row(net_card, 'Interface Index:', iface_var)
-    if adapters:
-        detected_text = 'Card mạng: ' + '; '.join(
-            f"{a['interface_index']}={a['alias']} (DNS: {', '.join(a['dns']) or 'DHCP'})"
-            for a in adapters
-        )
-        tk.Label(net_card, text=detected_text, justify='left', wraplength=610,
-                 font=FONTS['caption'], fg=COLORS['primary'], bg=COLORS['surface']).pack(anchor='w', pady=(6, 0))
+        def worker():
+            servers = discover_v1_servers(timeout=2.0)
+            safe_after(lambda s=servers: apply_discovery_results(s))
 
-    if os.name == 'nt' and getattr(sys, 'frozen', False):
-        svc_card = make_card(tk, content, padx=18, pady=12)
-        svc_card.pack(fill='x', pady=(0, 12))
+        threading.Thread(target=worker, daemon=True).start()
+
+    # --- Step Renderers ---
+    def render_step_1() -> None:
+        enroll_state = inspect_enrollment_state(target_data_dir)
+        if enroll_state['state'] in {'pending_policy', 'pending_service'}:
+            rec_card = make_card(tk, body, padx=16, pady=12)
+            rec_card.pack(fill='x', pady=(0, 12))
+            tk.Label(
+                rec_card,
+                text='Phát hiện phiên thiết lập đang dang dở',
+                font=FONTS['section'],
+                fg=COLORS['amber_ink'],
+                bg=COLORS['surface'],
+            ).pack(anchor='w')
+            msg = (
+                f"Thiết bị ({str(enroll_state.get('device_id') or '')[:8]}…) đã ghép đôi trước đó và đang chờ nhận quy tắc ban đầu. "
+                'Bạn có thể tiếp tục ngay mà không cần tạo mã ghép đôi mới.'
+                if enroll_state['state'] == 'pending_policy'
+                else 'Cấu hình đã sẵn sàng và đang chờ khởi động dịch vụ LocalSystem. Nhấn để tiếp tục hoàn tất.'
+            )
+            tk.Label(rec_card, text=msg, font=FONTS['body'], fg=COLORS['text_secondary'],
+                     bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w', pady=(4, 8))
+
+            def jump_resume() -> None:
+                consent_var.set(True)
+                state['step'] = 3
+                render_step()
+
+            make_button(tk, rec_card, 'Tiếp tục thiết lập đang dang dở →', jump_resume, variant='primary', padx=14, pady=6).pack(anchor='w')
+
+        # Admin consent card
+        consent_card = make_card(tk, body, padx=16, pady=12)
+        consent_card.pack(fill='x', pady=(0, 12))
         tk.Checkbutton(
-            svc_card,
-            text='Tự động cài đặt & khởi động dịch vụ OGKAgentService sau khi ghép đôi',
-            variable=install_svc_var,
-            font=FONTS['body'],
+            consent_card,
+            text='Tôi là phụ huynh/quản trị viên hợp pháp của máy tính này và đồng ý cài đặt minh bạch cho trẻ.',
+            variable=consent_var,
+            font=FONTS['body_bold'],
             fg=COLORS['text_primary'],
             bg=COLORS['surface'],
             activebackground=COLORS['surface'],
             selectcolor=COLORS['surface'],
-            wraplength=610,
+            wraplength=650,
             justify='left',
             anchor='w',
         ).pack(fill='x')
 
-    status_lbl = tk.Label(content, textvariable=status_var, justify='left', wraplength=640,
-                          font=FONTS['body_bold'], fg=COLORS['primary'], bg=COLORS['canvas'])
-    status_lbl.pack(anchor='w', pady=(4, 10))
-    status_label_ref['widget'] = status_lbl
+        # Server address & Address-only LAN discovery card
+        srv_card = make_card(tk, body, padx=16, pady=14)
+        srv_card.pack(fill='x', pady=(0, 12))
+        tk.Label(srv_card, text='1. Tìm hoặc nhập địa chỉ máy chủ gia đình (HTTPS)', font=FONTS['section'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 8))
 
-    run_btn = make_button(tk, content, 'Bắt đầu ghép đôi và thiết lập', lambda: None,
-                          variant='primary', padx=20, pady=11)
-    run_btn.pack(fill='x', pady=(0, 8))
+        btn_row = tk.Frame(srv_card, bg=COLORS['surface'])
+        btn_row.pack(anchor='w', pady=(0, 8))
+        make_button(tk, btn_row, 'Tìm máy chủ trong mạng LAN', trigger_lan_discovery, variant='soft', padx=12, pady=6).pack(side='left', padx=(0, 8))
+        make_button(tk, btn_row, 'Mở trang tải gói tin cậy (/kids/)', open_kids_page, variant='outline', padx=12, pady=6).pack(side='left')
 
-    def on_submit() -> None:
-        try:
-            indexes = [int(tok.strip()) for tok in iface_var.get().split(',') if tok.strip()]
-            if not indexes:
-                raise ValueError('Vui lòng nhập ít nhất một Interface Index hợp lệ.')
-            if not ca_var.get() or not trust_var.get():
-                raise ValueError('Vui lòng chọn gói tin cậy public-trust trước.')
-        except Exception as exc:
-            set_status(str(exc), 'error')
-            messagebox.showerror('Thiếu thông tin', str(exc))
+        tk.Label(srv_card, textvariable=discovery_status_var, font=FONTS['caption'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w', pady=(0, 6))
+
+        if state['discovered']:
+            disc_frame = tk.Frame(srv_card, bg=COLORS['subtle'], padx=10, pady=8,
+                                  highlightthickness=1, highlightbackground=COLORS['border_subtle'])
+            disc_frame.pack(fill='x', pady=(0, 8))
+            for srv in state['discovered']:
+                row = tk.Frame(disc_frame, bg=COLORS['subtle'])
+                row.pack(fill='x', pady=2)
+                tk.Label(row, text=f'• {srv.display_label}', font=FONTS['body'],
+                         fg=COLORS['text_primary'], bg=COLORS['subtle']).pack(side='left')
+                make_button(
+                    tk, row, 'Chọn máy chủ này',
+                    lambda s=srv: (url_var.set(s.api_url), discovery_status_var.set(f'Đã chọn địa chỉ {s.api_url} (chưa tin cậy cho đến Bước 2).')),
+                    variant='outline', padx=10, pady=3,
+                ).pack(side='right')
+
+        url_row = tk.Frame(srv_card, bg=COLORS['surface'])
+        url_row.pack(fill='x', pady=(4, 0))
+        tk.Label(url_row, text='Địa chỉ máy chủ:', width=18, anchor='w', font=FONTS['body_bold'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left')
+        tk.Entry(
+            url_row, textvariable=url_var, font=FONTS['body'],
+            bg=COLORS['subtle'], fg=COLORS['text_primary'], relief='flat', bd=0,
+            highlightthickness=1, highlightbackground=COLORS['border_strong'],
+            highlightcolor=COLORS['primary'],
+        ).pack(side='left', fill='x', expand=True, ipady=6)
+
+        # Trust bundle selection card
+        trust_card = make_card(tk, body, padx=16, pady=14)
+        trust_card.pack(fill='x')
+        tk.Label(trust_card, text='2. Chọn gói tin cậy gia đình (public-trust.zip)', font=FONTS['section'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+        tk.Label(
+            trust_card,
+            text='Tải tệp public-trust.zip từ trang /kids/ trên máy chủ gia đình (chỉ chứa chứng chỉ công khai, không chứa khóa bí mật).',
+            font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left',
+        ).pack(anchor='w', pady=(0, 8))
+
+        t_btns = tk.Frame(trust_card, bg=COLORS['surface'])
+        t_btns.pack(anchor='w', pady=(0, 8))
+        make_button(tk, t_btns, 'Chọn public-trust.zip…', browse_trust_zip, variant='soft', padx=12, pady=6).pack(side='left', padx=(0, 8))
+        make_button(tk, t_btns, 'Chọn thư mục public-trust…', browse_trust_dir, variant='outline', padx=12, pady=6).pack(side='left')
+
+        if candidates and state['summary'] is None:
+            cand = candidates[0]
+            cand_row = tk.Frame(trust_card, bg=COLORS['primary_soft'], padx=10, pady=8)
+            cand_row.pack(fill='x', pady=(0, 8))
+            tk.Label(cand_row, text=f'Tìm thấy tệp vừa tải: {cand}', font=FONTS['caption'],
+                     fg=COLORS['primary'], bg=COLORS['primary_soft'], wraplength=480, justify='left').pack(side='left')
+            make_button(tk, cand_row, 'Dùng tệp này', lambda p=cand: use_candidate_zip(p), variant='primary', padx=10, pady=4).pack(side='right')
+
+        tk.Label(
+            trust_card,
+            textvariable=trust_source_var,
+            font=FONTS['body_bold'],
+            fg=COLORS['success_ink'] if state['summary'] else COLORS['text_muted'],
+            bg=COLORS['surface'],
+            wraplength=660,
+            justify='left',
+        ).pack(anchor='w')
+
+        back_btn.pack_forget()
+        next_btn.configure(text='Tiếp tục →', command=go_step_2)
+        set_button_enabled(next_btn, True)
+
+    def go_step_2() -> None:
+        if not consent_var.get():
+            messagebox.showwarning('Cần xác nhận phụ huynh', 'Vui lòng tích chọn xác nhận quyền phụ huynh/quản trị viên trước khi tiếp tục.')
             return
+        if state['summary'] is None:
+            messagebox.showwarning('Chưa chọn gói tin cậy', 'Vui lòng chọn tệp public-trust.zip (hoặc thư mục public-trust) trước khi sang Bước 2.')
+            return
+        state['step'] = 2
+        render_step()
 
-        # Snapshot all Tk variables on the main GUI thread before spawning worker thread.
-        submitted = {
-            'server_url': url_var.get(),
-            'ca_file': Path(ca_var.get()),
-            'trust_bundle': Path(trust_var.get()),
-            'code': code_var.get(),
-            'dns_upstream': dns_var.get(),
-            'consent_confirmed': consent_var.get(),
-            'fingerprint_confirmed': fp_confirm_var.get(),
-            'entered_prefix': prefix_var.get(),
-            'install_service': install_svc_var.get(),
-        }
+    def render_step_2() -> None:
+        summary: TrustSummary | None = state['summary']
+        card = make_card(tk, body, padx=18, pady=16)
+        card.pack(fill='x', pady=(0, 12))
+        tk.Label(card, text='Đối chiếu chứng chỉ máy chủ gia đình (ngoài băng)', font=FONTS['section'],
+                 fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+        tk.Label(
+            card,
+            text='So sánh mã bên dưới với màn hình Bảng điều khiển Phụ huynh. Hệ thống không tự động tin cậy chứng chỉ qua mạng.',
+            font=FONTS['body'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left',
+        ).pack(anchor='w', pady=(0, 12))
 
-        def clear_pairing_code() -> None:
-            code_var.set('')
+        if summary is not None:
+            safety = format_safety_code(summary.certificate_sha256)
+            sc_box = tk.Frame(card, bg=COLORS['primary_soft'], padx=14, pady=10,
+                              highlightthickness=1, highlightbackground=COLORS['primary_outline'])
+            sc_box.pack(fill='x', pady=(0, 10))
+            tk.Label(sc_box, text='MÃ ĐỐI CHIẾU NHANH (16 KÝ TỰ ĐẦU — DÙNG KÈM VÂN TAY ĐẦY ĐỦ BÊN DƯỚI)',
+                     font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['primary_soft']).pack(anchor='w')
+            tk.Label(sc_box, text=safety, font=('Courier', 15, 'bold'),
+                     fg=COLORS['primary'], bg=COLORS['primary_soft']).pack(anchor='w', pady=(2, 0))
 
-        set_button_enabled(run_btn, False)
-        set_status('Đang ghép đôi qua HTTPS…', 'info')
+            fp_box = tk.Frame(card, bg=COLORS['subtle'], padx=12, pady=10,
+                              highlightthickness=1, highlightbackground=COLORS['border_subtle'])
+            fp_box.pack(fill='x', pady=(0, 12))
+            tk.Label(fp_box, text='Vân tay chứng chỉ TLS đầy đủ (SHA-256):', font=FONTS['caption'],
+                     fg=COLORS['text_secondary'], bg=COLORS['subtle']).pack(anchor='w')
+            tk.Label(fp_box, text=summary.certificate_fingerprint, font=FONTS['mono'],
+                     fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=640, justify='left').pack(anchor='w', pady=(2, 6))
+            tk.Label(
+                fp_box,
+                text=f'SPKI Pin: {", ".join(summary.tls_pins)}   ·   Khóa ký: {", ".join(summary.signing_key_ids)}',
+                font=FONTS['caption'], fg=COLORS['text_muted'], bg=COLORS['subtle'], wraplength=640, justify='left',
+            ).pack(anchor='w')
 
-        def worker():
-            def report(msg: str) -> None:
-                root.after(0, lambda m=msg: set_status(m, 'info'))
+        tk.Checkbutton(
+            card,
+            text='Tôi đã đối chiếu Mã đối chiếu nhanh và dấu vân tay SHA-256 đầy đủ trùng khớp với màn hình phụ huynh.',
+            variable=fp_confirm_var,
+            font=FONTS['body_bold'],
+            fg=COLORS['text_primary'],
+            bg=COLORS['surface'],
+            activebackground=COLORS['surface'],
+            selectcolor=COLORS['surface'],
+            wraplength=650,
+            justify='left',
+            anchor='w',
+        ).pack(fill='x', pady=(0, 10))
+
+        pref_row = tk.Frame(card, bg=COLORS['surface'])
+        pref_row.pack(fill='x', pady=(0, 10))
+        tk.Label(pref_row, text='Xác nhận thêm 8 ký tự đầu (tùy chọn):', font=FONTS['caption'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left', padx=(0, 8))
+        tk.Entry(
+            pref_row, textvariable=prefix_var, width=22, font=FONTS['mono'],
+            bg=COLORS['subtle'], fg=COLORS['text_primary'], relief='flat', bd=0,
+            highlightthickness=1, highlightbackground=COLORS['border_strong'],
+        ).pack(side='left', ipady=4)
+
+        # Optional explicit Windows browser certificate trust (NEVER silent)
+        if os.name == 'nt' and summary is not None:
+            cert_card = make_card(tk, body, padx=16, pady=12)
+            cert_card.pack(fill='x')
+            tk.Label(cert_card, text='Tùy chọn: Tin cậy chứng chỉ gia đình trên trình duyệt máy này', font=FONTS['body_bold'],
+                     fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
+            tk.Label(
+                cert_card,
+                text='Giúp Chrome/Edge mở Góc của con không báo cảnh báo chứng chỉ tự ký. Chỉ cài khi bạn đã xác nhận SHA-256 ở trên; trình gỡ cài đặt sẽ tự xóa chứng chỉ này.',
+                font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=650, justify='left',
+            ).pack(anchor='w', pady=(2, 8))
+
+            def do_install_cert() -> None:
+                if not fp_confirm_var.get():
+                    messagebox.showwarning('Chưa xác nhận SHA-256', 'Hãy tích xác nhận đối chiếu SHA-256 trước khi tin cậy chứng chỉ.')
+                    return
+                if not messagebox.askyesno(
+                    'Xác nhận cài đặt chứng chỉ gia đình',
+                    f'Cài đặt chứng chỉ máy chủ gia đình (SHA-256: {summary.certificate_fingerprint[:23]}…) vào kho chứng chỉ Windows?',
+                ):
+                    return
+                try:
+                    install_local_cert_explicit(summary.ca_file, data_dir=target_data_dir, fingerprint_confirmed=True)
+                    state['cert_trusted_locally'] = True
+                    messagebox.showinfo('Đã cài đặt chứng chỉ', 'Trình duyệt Chrome/Edge trên máy này sẽ tin cậy trang Góc của con của gia đình.')
+                    render_step()
+                except Exception as exc:
+                    err = translate_error(exc)
+                    messagebox.showerror(err.title, f'{err.message}\n\n{err.action_hint}')
+
+            btn_text = '✓ Đã tin cậy chứng chỉ trên Windows' if state['cert_trusted_locally'] else 'Tin cậy chứng chỉ gia đình trên Windows'
+            make_button(tk, cert_card, btn_text, do_install_cert, variant='outline', padx=12, pady=6).pack(anchor='w')
+
+        back_btn.pack(side='right', padx=(0, 8))
+        back_btn.configure(command=lambda: (state.__setitem__('step', 1), render_step()))
+        next_btn.configure(text='Tiếp tục →', command=go_step_3)
+        set_button_enabled(next_btn, True)
+
+    def go_step_3() -> None:
+        summary = state['summary']
+        if summary is None:
+            state['step'] = 1
+            render_step()
+            return
+        try:
+            verify_parent_trust_confirmation(
+                summary,
+                consent_confirmed=consent_var.get(),
+                fingerprint_confirmed=fp_confirm_var.get(),
+                entered_prefix=prefix_var.get(),
+            )
+        except Exception as exc:
+            err = translate_error(exc)
+            messagebox.showerror(err.title, f'{err.message}\n\n{err.action_hint}')
+            return
+        state['step'] = 3
+        render_step()
+
+    def render_step_3() -> None:
+        enroll_state = inspect_enrollment_state(target_data_dir)
+        is_pending = enroll_state['state'] in {'pending_policy', 'pending_service'}
+
+        card = make_card(tk, body, padx=18, pady=16)
+        card.pack(fill='x', pady=(0, 12))
+
+        if is_pending:
+            tk.Label(card, text='Tiếp tục hoàn tất ghép đôi đang dang dở', font=FONTS['section'],
+                     fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+            info_text = (
+                f"Thiết bị ({str(enroll_state.get('device_id') or '')[:8]}…) đã được ghi nhận trên máy chủ gia đình.\n"
+                'Trên Bảng điều khiển Phụ huynh, hãy nhấn "Xác nhận & áp dụng quy tắc bảo vệ", sau đó nhấn nút bên dưới — KHÔNG cần tạo mã ghép đôi mới.'
+                if enroll_state['state'] == 'pending_policy'
+                else 'Quy tắc ban đầu đã sẵn sàng. Nhấn nút bên dưới để khởi động dịch vụ LocalSystem và hoàn tất.'
+            )
+            tk.Label(card, text=info_text, font=FONTS['body'], fg=COLORS['text_secondary'],
+                     bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w', pady=(0, 12))
+
+            def discard_pending() -> None:
+                if messagebox.askyesno('Hủy phiên chờ?', 'Xóa trạng thái chờ cục bộ để nhập mã ghép đôi mới?'):
+                    cancel_pending_enrollment(target_data_dir)
+                    step3_error_var.set('')
+                    step3_hint_var.set('')
+                    render_step()
+
+            make_button(tk, card, 'Hủy phiên chờ & nhập mã ghép đôi mới', discard_pending, variant='outline', padx=12, pady=5).pack(anchor='w')
+        else:
+            tk.Label(card, text='Nhập mã ghép đôi 8 ký tự từ Bảng điều khiển Phụ huynh', font=FONTS['section'],
+                     fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+            tk.Label(
+                card,
+                text='Mã gồm 8 ký tự (có thể gõ kèm dấu cách, ví dụ: AB3K 9M2Q), dùng một lần và có hiệu lực 10 phút.',
+                font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left',
+            ).pack(anchor='w', pady=(0, 12))
+
+            code_row = tk.Frame(card, bg=COLORS['surface'])
+            code_row.pack(fill='x', pady=(0, 10))
+            code_entry = tk.Entry(
+                code_row,
+                textvariable=code_var,
+                show='' if state['show_code'] else '*',
+                font=('Courier', 16, 'bold'),
+                bg=COLORS['subtle'],
+                fg=COLORS['text_primary'],
+                relief='flat',
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=COLORS['border_strong'],
+                highlightcolor=COLORS['primary'],
+            )
+            code_entry.pack(side='left', fill='x', expand=True, ipady=8, padx=(0, 8))
+
+            def toggle_code_vis() -> None:
+                state['show_code'] = not state['show_code']
+                render_step()
+
+            make_button(
+                tk, code_row,
+                'Ẩn mã' if state['show_code'] else 'Hiện mã',
+                toggle_code_vis, variant='outline', padx=12, pady=6,
+            ).pack(side='right')
+
+            # Hidden-by-default Advanced Network Settings (DNS & Interface Index)
+            adv_toggle_text = '▼ Ẩn cài đặt mạng nâng cao (Card mạng & DNS LAN)' if state['advanced_open'] else '▶ Cài đặt mạng nâng cao (tự động phát hiện — chỉ mở khi cần)'
+            adv_toggle = tk.Button(
+                card, text=adv_toggle_text,
+                command=lambda: (state.__setitem__('advanced_open', not state['advanced_open']), render_step()),
+                font=FONTS['caption'], fg=COLORS['primary'], bg=COLORS['surface'],
+                bd=0, relief='flat', cursor='hand2', anchor='w',
+            )
+            adv_toggle.pack(anchor='w', pady=(4, 4))
+
+            if state['advanced_open']:
+                adv_box = tk.Frame(card, bg=COLORS['subtle'], padx=12, pady=10,
+                                   highlightthickness=1, highlightbackground=COLORS['border_subtle'])
+                adv_box.pack(fill='x', pady=(4, 8))
+                for lbl_text, var in (('URL máy chủ (HTTPS):', url_var), ('DNS mạng LAN:', dns_var), ('Interface Index:', iface_var)):
+                    r = tk.Frame(adv_box, bg=COLORS['subtle'])
+                    r.pack(fill='x', pady=3)
+                    tk.Label(r, text=lbl_text, width=20, anchor='w', font=FONTS['caption'],
+                             fg=COLORS['text_secondary'], bg=COLORS['subtle']).pack(side='left')
+                    tk.Entry(r, textvariable=var, font=FONTS['mono'], bg=COLORS['surface'],
+                             fg=COLORS['text_primary'], relief='flat', highlightthickness=1,
+                             highlightbackground=COLORS['border_strong']).pack(side='left', fill='x', expand=True, ipady=4)
+                if adapters:
+                    det = 'Tự động phát hiện: ' + '; '.join(
+                        f"{a['interface_index']}={a['alias']} (DNS: {', '.join(a['dns']) or 'DHCP'})"
+                        for a in adapters
+                    )
+                    tk.Label(adv_box, text=det, font=FONTS['caption'], fg=COLORS['primary'],
+                             bg=COLORS['subtle'], wraplength=620, justify='left').pack(anchor='w', pady=(4, 0))
+
+        if os.name == 'nt' and getattr(sys, 'frozen', False):
+            svc_card = make_card(tk, body, padx=16, pady=10)
+            svc_card.pack(fill='x', pady=(0, 12))
+            tk.Checkbutton(
+                svc_card,
+                text='Tự động cài đặt & khởi động dịch vụ hệ thống OGKAgentService (LocalSystem) sau khi ghép đôi',
+                variable=install_svc_var,
+                font=FONTS['body'], fg=COLORS['text_primary'], bg=COLORS['surface'],
+                activebackground=COLORS['surface'], selectcolor=COLORS['surface'],
+                wraplength=650, justify='left', anchor='w',
+            ).pack(fill='x')
+
+        # Progress & actionable error panel
+        prog_card = make_card(tk, body, padx=16, pady=12)
+        prog_card.pack(fill='x')
+        tk.Label(prog_card, textvariable=step3_status_var, font=FONTS['body_bold'],
+                 fg=COLORS['primary'], bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w')
+        if step3_error_var.get():
+            tk.Label(prog_card, textvariable=step3_error_var, font=FONTS['body'],
+                     fg=COLORS['danger_ink'], bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w', pady=(6, 2))
+            tk.Label(prog_card, textvariable=step3_hint_var, font=FONTS['caption'],
+                     fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w')
+
+        def on_step3_progress(msg: str) -> None:
+            step3_status_var.set(msg)
+
+        def on_step3_success(res: dict, *, clear_code: bool = False) -> None:
+            if clear_code:
+                code_var.set('')
+            state['busy'] = False
+            state['last_result'] = res
+            state['step'] = 4
+            render_step()
+            trigger_health_check()
+
+        def on_step3_error(exc: BaseException) -> None:
+            err = translate_error(exc)
+            state['busy'] = False
+            step3_status_var.set(err.title)
+            step3_error_var.set(err.message)
+            step3_hint_var.set(f'Khắc phục: {err.action_hint}')
+            render_step()
+
+        def submit_step_3() -> None:
+            if state['busy']:
+                return
+            state['busy'] = True
+            step3_error_var.set('')
+            step3_hint_var.set('')
+            set_button_enabled(next_btn, False)
+            set_button_enabled(back_btn, False)
+            step3_status_var.set('Đang kết nối an toàn tới máy chủ gia đình…')
+
+            current_enroll_state = inspect_enrollment_state(target_data_dir)['state']
+            if current_enroll_state in {'pending_policy', 'pending_service'}:
+                consent_snapshot = consent_var.get()
+                install_svc_snapshot = install_svc_var.get()
+
+                def resume_worker():
+                    def report(msg: str) -> None:
+                        safe_after(lambda m=msg: on_step3_progress(m))
+
+                    try:
+                        res = run_guided_resume(
+                            data_dir=target_data_dir,
+                            consent_confirmed=consent_snapshot,
+                            install_service=install_svc_snapshot,
+                            status_output=report,
+                        )
+                        safe_after(lambda r=res: on_step3_success(r, clear_code=False))
+                    except Exception as exc:
+                        safe_after(lambda e=exc: on_step3_error(e))
+
+                threading.Thread(target=resume_worker, daemon=True).start()
+                return
 
             try:
-                res = run_guided_enrollment(
-                    server_url=submitted['server_url'],
-                    ca_file=submitted['ca_file'],
-                    trust_bundle=submitted['trust_bundle'],
-                    code=submitted['code'],
-                    dns_upstream=submitted['dns_upstream'],
-                    interface_indexes=indexes,
-                    data_dir=target_data_dir,
-                    consent_confirmed=submitted['consent_confirmed'],
-                    fingerprint_confirmed=submitted['fingerprint_confirmed'],
-                    entered_prefix=submitted['entered_prefix'],
-                    python_executable=None if getattr(sys, 'frozen', False) else Path(sys.executable),
-                    install_service=submitted['install_service'],
-                    status_output=report,
-                )
-                root.after(0, clear_pairing_code)
-                root.after(0, lambda: set_status('Ghép đôi và thiết lập thành công.', 'success'))
-                root.after(
-                    0,
-                    lambda r=res: messagebox.showinfo(
-                        'Thiết lập thành công',
-                        f"Mã thiết bị: {r['device_id']}\n"
-                        f"Chính sách v{r['policy_version']} đã xác thực.\n"
-                        f"Dọn bootstrap: {'Có' if r['bootstrap_cleaned'] else 'Chưa (khởi động dịch vụ LocalSystem)'}",
-                    ),
-                )
+                indexes = [int(tok.strip()) for tok in iface_var.get().split(',') if tok.strip()]
+                if not indexes:
+                    indexes = [1]
+                submitted = {
+                    'server_url': url_var.get(),
+                    'ca_file': Path(ca_var.get()),
+                    'trust_bundle': Path(trust_var.get()),
+                    'code': code_var.get(),
+                    'dns_upstream': dns_var.get(),
+                    'indexes': indexes,
+                    'consent_confirmed': consent_var.get(),
+                    'fingerprint_confirmed': fp_confirm_var.get(),
+                    'entered_prefix': prefix_var.get(),
+                    'install_service': install_svc_var.get(),
+                }
             except Exception as exc:
-                root.after(0, lambda e=exc: (set_status(f'Lỗi: {e}', 'error'), messagebox.showerror('Thiết lập thất bại', str(e))))
-            finally:
-                root.after(0, lambda: set_button_enabled(run_btn, True))
+                on_step3_error(exc)
+                return
+
+            def fresh_worker():
+                def report(msg: str) -> None:
+                    safe_after(lambda m=msg: on_step3_progress(m))
+
+                try:
+                    res = run_guided_enrollment(
+                        server_url=submitted['server_url'],
+                        ca_file=submitted['ca_file'],
+                        trust_bundle=submitted['trust_bundle'],
+                        code=submitted['code'],
+                        dns_upstream=submitted['dns_upstream'],
+                        interface_indexes=submitted['indexes'],
+                        data_dir=target_data_dir,
+                        consent_confirmed=submitted['consent_confirmed'],
+                        fingerprint_confirmed=submitted['fingerprint_confirmed'],
+                        entered_prefix=submitted['entered_prefix'],
+                        python_executable=None if getattr(sys, 'frozen', False) else Path(sys.executable),
+                        install_service=submitted['install_service'],
+                        status_output=report,
+                    )
+                    safe_after(lambda r=res: on_step3_success(r, clear_code=True))
+                except Exception as exc:
+                    safe_after(lambda e=exc: on_step3_error(e))
+
+            threading.Thread(target=fresh_worker, daemon=True).start()
+
+        back_btn.pack(side='right', padx=(0, 8))
+        back_btn.configure(command=lambda: (state.__setitem__('step', 2 if state['summary'] else 1), render_step()))
+        set_button_enabled(back_btn, not state['busy'])
+        next_btn.configure(
+            text=('Thử nhận quy tắc & hoàn tất' if is_pending else 'Bắt đầu ghép đôi'),
+            command=submit_step_3,
+        )
+        set_button_enabled(next_btn, not state['busy'])
+
+    def trigger_health_check() -> None:
+        def worker():
+            report = run_health_checks(data_dir=target_data_dir)
+            def done():
+                state['last_health'] = report
+                if state['step'] == 4:
+                    render_step()
+            safe_after(done)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    run_btn.configure(command=on_submit)
+    def render_step_4() -> None:
+        report = state['last_health']
+        banner = make_card(tk, body, padx=16, pady=14)
+        banner.pack(fill='x', pady=(0, 12))
+
+        if report is None:
+            tk.Label(banner, text='Đang kiểm tra trạng thái hoạt động thực tế…', font=FONTS['section'],
+                     fg=COLORS['primary'], bg=COLORS['surface']).pack(anchor='w')
+            trigger_health_check()
+        else:
+            tone_map = {
+                'healthy': ('success', 'Bảo vệ hoạt động đầy đủ'),
+                'incomplete': ('warning', 'Chưa hoàn tất toàn bộ'),
+                'degraded': ('danger', 'Cần khắc phục'),
+                'unknown': ('neutral', 'Chưa xác minh đầy đủ'),
+            }
+            tone, badge_lbl = tone_map.get(report.overall_status, ('neutral', 'Chưa xác minh'))
+            top_row = tk.Frame(banner, bg=COLORS['surface'])
+            top_row.pack(fill='x')
+            tk.Label(top_row, text='Kết quả kiểm tra sức khỏe thực tế (5 hạng mục)', font=FONTS['section'],
+                     fg=COLORS['text_primary'], bg=COLORS['surface']).pack(side='left')
+            StatusPill(tk, top_row, badge_lbl, tone=tone).pack(side='right')
+            tk.Label(banner, text=report.overall_summary, font=FONTS['body'],
+                     fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left').pack(anchor='w', pady=(6, 0))
+
+            checks_card = make_card(tk, body, padx=16, pady=12)
+            checks_card.pack(fill='x', pady=(0, 12))
+            status_map = {
+                'ok': ('success', 'Đạt'),
+                'waiting': ('warning', 'Đang chờ'),
+                'unknown': ('neutral', 'Chưa xác minh'),
+                'failed': ('danger', 'Lỗi'),
+            }
+            for item in report.checks:
+                row = tk.Frame(checks_card, bg=COLORS['surface'], pady=5)
+                row.pack(fill='x')
+                head = tk.Frame(row, bg=COLORS['surface'])
+                head.pack(fill='x')
+                tk.Label(head, text=item.label, font=FONTS['body_bold'],
+                         fg=COLORS['text_primary'], bg=COLORS['surface']).pack(side='left')
+                st_tone, st_text = status_map.get(item.status, ('neutral', item.status))
+                StatusPill(tk, head, st_text, tone=st_tone).pack(side='right')
+                tk.Label(row, text=item.detail, font=FONTS['caption'],
+                         fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=650, justify='left').pack(anchor='w', pady=(2, 0))
+                if item.action_hint:
+                    tk.Label(row, text=f'→ {item.action_hint}', font=FONTS['caption'],
+                             fg=COLORS['primary'], bg=COLORS['surface'], wraplength=650, justify='left').pack(anchor='w')
+
+            tools_row = tk.Frame(body, bg=COLORS['canvas'])
+            tools_row.pack(fill='x', pady=(0, 8))
+            make_button(tk, tools_row, 'Kiểm tra lại', trigger_health_check, variant='soft', padx=14, pady=6).pack(side='left', padx=(0, 8))
+
+            def save_diag() -> None:
+                out = filedialog.asksaveasfilename(
+                    title='Lưu nhật ký chẩn đoán (đã ẩn bí mật)',
+                    defaultextension='.txt',
+                    initialfile='ogk-diagnostics-redacted.txt',
+                    filetypes=[('Text', '*.txt')],
+                )
+                if not out:
+                    return
+                Path(out).write_text(export_redacted_diagnostics(target_data_dir, report), encoding='utf-8')
+                messagebox.showinfo('Đã xuất nhật ký', f'Đã lưu nhật ký chẩn đoán (đã ẩn toàn bộ khóa & mã bí mật) tại:\n{out}')
+
+            make_button(tk, tools_row, 'Xuất nhật ký chẩn đoán', save_diag, variant='outline', padx=14, pady=6).pack(side='left', padx=(0, 8))
+
+            res = state.get('last_result') or {}
+            dev_id = res.get('device_id')
+            parsed = urlsplit(url_var.get().strip())
+            if dev_id and parsed.scheme == 'https' and parsed.netloc:
+                child_url = f'https://{parsed.netloc}/child/?device_id={dev_id}'
+                make_button(
+                    tk, tools_row, 'Mở Góc của con',
+                    lambda u=child_url: webbrowser.open(u),
+                    variant='outline', padx=14, pady=6,
+                ).pack(side='left')
+
+        back_btn.pack(side='right', padx=(0, 8))
+        back_btn.configure(command=lambda: (state.__setitem__('step', 3), render_step()))
+        set_button_enabled(back_btn, True)
+        next_btn.configure(text='Hoàn tất & Đóng', command=root.destroy)
+        set_button_enabled(next_btn, True)
+
+    def render_step() -> None:
+        update_stepper()
+        for child in body.winfo_children():
+            child.destroy()
+        cur = state['step']
+        if cur == 1:
+            render_step_1()
+        elif cur == 2:
+            render_step_2()
+        elif cur == 3:
+            render_step_3()
+        else:
+            render_step_4()
+        canvas.yview_moveto(0.0)
+
     if default_trust_dir:
         try:
             ca_p, trust_p = resolve_trust_folder(default_trust_dir)
-            ca_var.set(str(ca_p))
-            trust_var.set(str(trust_p))
-            load_trust_from_paths()
+            load_trust_paths(ca_p, trust_p, str(default_trust_dir))
         except Exception:
             pass
 
+    render_step()
     root.mainloop()
     return 0
 
@@ -764,10 +1469,11 @@ def launch_tk_wizard(*, default_trust_dir: Path | None = None, data_dir: Path | 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='OGK-Agent setup' if getattr(sys, 'frozen', False) else 'python -m agent.setup_wizard',
-        description='Guided parent-controlled OGK-Agent setup and enrollment wizard.',
+        description='Guided 4-step parent-controlled OGK-Agent setup and enrollment wizard.',
     )
     parser.add_argument('--trust-dir', type=Path, help='Optional pre-selected public-trust directory containing cert.pem and trust.json')
     parser.add_argument('--data-dir', type=Path, help='Protected agent data directory (default: %%ProgramData%%\\OGK-Agent)')
+    parser.add_argument('--step', type=int, default=1, choices=(1, 2, 3, 4), help='Initial wizard step (1-4)')
     parser.add_argument('--inspect-only', action='store_true', help='Verify and print public trust fingerprint JSON without opening GUI')
     return parser
 
@@ -782,13 +1488,18 @@ def main(argv=None) -> int:
         print(json.dumps({
             'certificate_sha256': summary.certificate_sha256,
             'certificate_fingerprint': summary.certificate_fingerprint,
+            'safety_code': format_safety_code(summary.certificate_sha256),
             'computed_spki_pin': summary.computed_spki_pin,
             'tls_pins': list(summary.tls_pins),
             'signing_key_ids': list(summary.signing_key_ids),
             'suggested_server_url': suggested_server_url(summary),
         }, indent=2))
         return 0
-    return launch_tk_wizard(default_trust_dir=args.trust_dir, data_dir=args.data_dir)
+    return launch_tk_wizard(
+        default_trust_dir=args.trust_dir,
+        data_dir=args.data_dir,
+        initial_step=args.step,
+    )
 
 
 if __name__ == '__main__':
