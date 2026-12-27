@@ -1228,6 +1228,11 @@ test('Phase 1 onboarding: auto-polling binding, Safety Code + full SHA-256, 1-cl
     assert.ok(pinBtn, 'Expected inline Set Child PIN button after policy publish');
     pinBtn.onclick();
     assert.equal(openedPinId, 'dev-new-1');
+
+    // 5. Desktop-to-desktop pairing keeps QR strictly optional & collapsed inside <details>
+    const qrDetails = walk(container).find(el => el.attributes.id === 'binding-qr-optional');
+    assert.ok(qrDetails && qrDetails.tag === 'details', 'QR must live inside optional <details id="binding-qr-optional">');
+    assert.equal(Object.prototype.hasOwnProperty.call(qrDetails.attributes, 'open'), false, 'QR <details> must be collapsed by default');
     controller.close();
 
     // 4. Inline Child PIN modal markup is present in parent-app/index.html with re-auth fallback & child login card
@@ -1235,6 +1240,40 @@ test('Phase 1 onboarding: auto-polling binding, Safety Code + full SHA-256, 1-cl
     for (const id of ['pin-modal-backdrop', 'pin-modal-reauth', 'pin-modal-form', 'pin-modal-child-card']) {
         assert.ok(parentHtml.includes(`id="${id}"`), `Missing #${id} in parent-app/index.html`);
     }
+
+    // 6. Completion levels & multi-child / multi-device isolation
+    const childADevices = [{id: 'a1', last_seen: 1700001000, latest_policy_version: 2, has_pin: true}];
+    const childBDevices = [
+        {id: 'b1', last_seen: null, latest_policy_version: null, has_pin: false},
+        {id: 'b2', last_seen: 1700001000, latest_policy_version: 1, has_pin: false},
+    ];
+    const stateA = computeOnboardingSteps({
+        childrenCount: 2, devices: childADevices, selectedDevice: childADevices[0], policyPublished: true,
+    });
+    assert.equal(stateA.levels.coreProtection.complete, true);
+    assert.equal(stateA.levels.childPortal.complete, true);
+    assert.equal(stateA.levels.browserExtension.complete, false);
+    assert.equal(stateA.fullProductComplete, false);
+
+    // Switching to Child B's first device (enrolled, awaiting initial policy) must not inherit Child A's state
+    const stateB1 = computeOnboardingSteps({
+        childrenCount: 2, devices: childBDevices, selectedDevice: childBDevices[0], policyPublished: false,
+    });
+    assert.equal(stateB1.deviceId, 'b1');
+    assert.equal(stateB1.awaitingInitialPolicy, true);
+    assert.equal(stateB1.levels.coreProtection.complete, false);
+    assert.equal(stateB1.levels.childPortal.complete, false);
+    assert.equal(stateB1.levels.browserExtension.status, 'needs_pin');
+
+    // Switching to Child B's second device (core protection complete, PIN still missing)
+    const stateB2 = computeOnboardingSteps({
+        childrenCount: 2, devices: childBDevices, selectedDevice: childBDevices[1], policyPublished: true,
+    });
+    assert.equal(stateB2.deviceId, 'b2');
+    assert.equal(stateB2.requiredComplete, true);
+    assert.equal(stateB2.levels.coreProtection.complete, true);
+    assert.equal(stateB2.levels.childPortal.complete, false);
+    assert.equal(stateB2.complete, false);
 });
 
 

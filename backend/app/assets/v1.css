@@ -2895,6 +2895,38 @@ html, body {
 .onboarding-recovery-callout {
   margin: 0 0 14px;
 }
+.onboarding-levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.onboarding-level-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.onboarding-level-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+.binding-step-desc {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+.binding-qr-optional {
+  margin-top: 10px;
+}
+.binding-qr-optional .binding-qr-frame {
+  margin-top: 10px;
+}
 .binding-safety-code {
   display: inline-block;
   font-family: var(--font-mono);

@@ -504,31 +504,25 @@ export class BindingViewController {
             card.append(successBox);
         }
 
-        // STEP 1: Download OGK-Agent & verify initial TLS trust
-        const step1 = node('section', undefined, {class: 'binding-step', 'aria-label': 'Bước 1: Tải OGK-Agent và đối chiếu tin cậy'});
+        // STEP 1: Desktop-to-desktop LAN download & out-of-band TLS trust verification
+        const step1 = node('section', undefined, {class: 'binding-step', 'aria-label': 'Bước 1: Mở trang tải OGK-Agent trên máy tính của con và đối chiếu chứng chỉ'});
         const step1Head = node('div', undefined, {class: 'binding-step-head'});
         step1Head.append(
             node('span', '1', {class: 'step-badge', 'aria-hidden': 'true'}),
-            node('p', 'Quét mã QR hoặc mở liên kết LAN trên máy con để tải OGK-Agent', {class: 'binding-step-title'}),
+            node('p', 'Mở liên kết LAN dưới đây trên máy tính Windows của con để tải OGK-Agent', {class: 'binding-step-title'}),
         );
         step1.append(step1Head);
 
         const kidsUrl = info?.kids_url || '/kids/';
-        const qrFrame = node('div', undefined, {class: 'binding-qr-frame'});
-        if (!info) {
-            qrFrame.append(node('div', undefined, {class: 'skeleton', style: 'width:150px;height:150px;border-radius:10px;'}));
-        } else {
-            try {
-                qrFrame.append(renderQrSvg(kidsUrl, {label: `Mã QR mở trang cài đặt ${kidsUrl}`}));
-            } catch {
-                qrFrame.append(node('p', 'Mở liên kết LAN bên dưới trên trình duyệt máy con.', {class: 'muted'}));
-            }
-        }
-        step1.append(qrFrame);
+        step1.append(node(
+            'p',
+            'Không cần điện thoại hay quét mã: sao chép hoặc gõ địa chỉ bên dưới vào trình duyệt trên máy tính của con, tải bộ cài và gói tin cậy rồi đối chiếu mã chứng chỉ.',
+            {class: 'binding-step-desc'},
+        ));
 
         const urlRow = node('div', undefined, {class: 'binding-url-pill'});
         const urlLink = node('a', kidsUrl, {href: kidsUrl, target: '_blank', rel: 'noopener', class: 'binding-url-text'});
-        const copyUrlBtn = node('button', 'Sao chép liên kết', {type: 'button', class: 'btn-secondary binding-copy-btn'});
+        const copyUrlBtn = node('button', 'Sao chép liên kết', {type: 'button', class: 'binding-copy-btn'});
         copyUrlBtn.onclick = () => copyText(kidsUrl, ok => {
             this.onMessage(ok ? `Đã sao chép liên kết cài đặt LAN: ${kidsUrl}` : `Mở liên kết trên máy con: ${kidsUrl}`, ok ? 'success' : 'info');
         });
@@ -543,7 +537,7 @@ export class BindingViewController {
                 const safetyRow = node('div', undefined, {class: 'binding-verify-row'});
                 const safetyText = node('div', undefined, {class: 'binding-verify-value'});
                 safetyText.append(
-                    node('span', 'Mã đối chiếu nhanh (16 ký tự đầu chứng chỉ)', {class: 'binding-verify-label'}),
+                    node('span', 'Mã đối chiếu nhanh (16 ký tự đầu — dùng kèm vân tay đầy đủ bên dưới)', {class: 'binding-verify-label'}),
                     node('code', safetyCode, {class: 'binding-safety-code', id: 'binding-safety-code'}),
                 );
                 safetyRow.append(safetyText);
@@ -584,6 +578,22 @@ export class BindingViewController {
             verifyBox.append(instRow);
         }
         step1.append(verifyBox);
+
+        // Optional collapsed secondary QR convenience (never primary for desktop-to-desktop flow)
+        const qrDetails = node('details', undefined, {class: 'tech-details binding-qr-optional', id: 'binding-qr-optional'});
+        qrDetails.append(node('summary', 'Tùy chọn: Hiện mã QR để mở nhanh liên kết'));
+        const qrFrame = node('div', undefined, {class: 'binding-qr-frame'});
+        if (!info) {
+            qrFrame.append(node('div', undefined, {class: 'skeleton', style: 'width:140px;height:140px;border-radius:10px;'}));
+        } else {
+            try {
+                qrFrame.append(renderQrSvg(kidsUrl, {label: `Mã QR mở trang cài đặt ${kidsUrl}`}));
+            } catch {
+                qrFrame.append(node('p', 'Mở liên kết LAN ở trên trên trình duyệt máy con.', {class: 'muted'}));
+            }
+        }
+        qrDetails.append(qrFrame);
+        step1.append(qrDetails);
         card.append(step1);
 
         // STEP 2: One-time 10-minute binding code
