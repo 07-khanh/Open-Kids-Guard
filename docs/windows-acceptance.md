@@ -596,3 +596,40 @@ second x64 Windows PC/VM for the Two-Device Demo) using synthetic test data only
    relevant Windows 10/11/browser row above, the actual Windows-built directory
    bundle and this two-device demonstration; automated macOS tests alone cannot
    close those gates.
+
+### Wave 4 Stage 2 — AMD64 lab execution (2026-12-26 to 2026-12-27)
+
+**Release gate `F-P0-05` remains OPEN.** Tested checkout
+`17b5cd2131e81fa5eb8c1a4b71edbc7588f0abaa` on VirtualBox with native AMD-V on
+an AMD Ryzen 7 5800H host. The child VM ran Windows 10 Home x64 build 19045
+with Python 3.13.14 (64-bit, Tk 8.6), Node 26.15.1 (x64), Git 2.56.1,
+Chrome 159.0.8154.113 and Edge 159.0.4402.78. Lab snapshots
+`S0-clean`, `S1-built` and `S2-enrolled` isolate the test changes.
+
+| Handoff check | Result | Evidence |
+| --- | --- | --- |
+| Native build and download | PASS | Build and full self-check passed, including all 13 design assets. PE machine `0x8664`. The ZIP and its copy downloaded via the HTTPS `/kids/` page had SHA-256 `2bf61482e794f83a2688ecfdd1a9f11f3b4b0200f283c68721fe1ee71af6e71c`. The executable SHA-256 was `00253107edb57f6cdda38a4629286411635b40d143c189ba00a237ceb59891f8`. |
+| Trusted-LAN deployment | PASS | The Linux parent host used the project's HTTPS provisioning code and a disposable DB on a VirtualBox host-only LAN. `https://192.168.56.1:8008/kids/` delivered the installer and public trust archive. Certificate fingerprint `0A:7E:A9:3F:77:25:58:C9:63:C4:34:BE:3C:8F:08:42:0E:99:1B:5F:78:36:5D:D0:5B:0C:9C:78:E4:E9:15:FB` was checked against the wizard before pairing. |
+| Guided installer batch | FAIL | The packaged `CaiDat_MayCon.bat` accepted UAC and copied the validated executables. CMD emitted `'Quan' is not recognized` in the menu and `. was unexpected at this time.` before the wizard. The documented `OGK-Agent.exe setup --trust-dir` command opened the wizard and allowed the remaining checks. |
+| Enrollment and update | PASS | The isolated parent published signed policy v1. A visible companion and a `LocalSystem` service started from Program Files, and the setup removed its bootstrap file. `Update -UseVersionedRelease -SkipWizard` preserved the ProgramData cache key and service configuration. No file lock arose to force the versioned-directory fallback. |
+| Block 1 preflight, service, retention and DNS | PASS | Native AMD64 and all five PowerShell AST checks passed. Service-account DPAPI rejected the interactive user. Blocked corpus returned 50/50 REFUSED, educational corpus resolved 20/20 with zero false blocks, all Appendix groups passed, Google and Bing CNAME/A/AAAA passed, NT6 resolved, and DNS diagnostics had zero new entries. Isolated 90-day retention and pip check passed. |
+| Block 1 Windows pytest | PASS | 462 passed, with 8 warnings, in 257.46 seconds. |
+| Block 1 Windows Node | FAIL on default Edge launch; Chrome retry PASS | The unchanged Block 1 command yielded 35 passed and 1 failed. Its real-browser case reported `Browser exited early (0)`. Using the installed Chrome as the test runner's browser in a separate Windows run yielded 36/36 without changing the test files. |
+| Block 2 rapid grants and ACL | PASS | Six grants applied in 63–2,865 ms. Windows denied the standard `child-test` user both ProgramData enumeration and Program Files writes. |
+| Block 2 app SHA-256 filter | PASS | Policy sync took 21.9 s. The renamed v1 app terminated within 10 s, then the v2 replacement at the same path stayed running for 5 s. The same checks passed for `Tro chơi đổi tên.exe`, with 1.8 s policy sync. |
+| Block 2 visibility stop (`8dca802`) | PASS | Explorer restarted while the service stayed running. After terminating the companion, the service stopped in 15.8 s, stayed stopped at the 10 s SCM observation, and restored adapter DNS. |
+| Block 2 clock rollback | PARTIAL | The harness passed its no-replenishment check with 653 s before and 664 s after a three-hour clock change. The clock was restored, and the backend recorded `clock_rollback` events. The two report readings differ by 11 s, so this run leaves the handoff's exact-equality criterion open. |
+| Block 2 orderly stop | PASS | Adapter DNS was restored off loopback, and the Edge and Chrome DoH policy values returned to their original absent state. |
+
+| M1 Chrome and Edge extensions | PARTIAL | Both browsers loaded the unpacked extension, accepted the device PIN, connected the extension, and redirected to `blocked.html`. Both recorded URLs contain the hostname and policy metadata only, with no original path or query. The Chrome live-policy transition also produced a companion popup before the redirect. Cache variants, browser restart, and the full fallback and exemption matrix remain open. |
+| M2 quota warning, lock and unlock | FAIL | Urgent lock and unlock acknowledgements arrived in 3.294 s and 1.132 s, and urgent lock displayed the Windows lock screen. The 180 s policy displayed the one-minute warning and the Vietnamese pre-lock explanation. At 180 s consumed, the desktop stayed open and the service stopped with `AttributeError: TimeEnforcer has no attribute remaining` at `agent/enforcement_worker.py:245`. The grant re-arm and schedule boundary remain open. |
+| M3 physical one-hour measurement | PENDING | The complete 45-minute active, 10-minute idle and 5-minute locked measurement has yet to be recorded. |
+| M4 offline reboot | FAIL | An offline Windows reboot exposed a service startup crash. The service stored adapter index 12 and Windows returned index 13 for the same named adapter after reboot. The stale index produced an empty PowerShell snapshot that `agent/dns_settings.py` failed to parse. Reconnecting both guest networks left the service stopped, and a manual restart reproduced the DNS error. A later test-only rebind allows other checks to proceed. See `observations/m4-offline-reboot-crash.png` and `observations/m4-interface-index-change.png`. |
+| M5 two-device usage and deletion | PARTIAL | Two x64 devices enrolled to the same test profile. Deletion removed the profile and selected activity, security, policy and credential records immediately. A acknowledged after a manual service restart. B had both links down at deletion and changed from `pending wipe` to `applied` after reconnection without a service restart. A late security upload returned 401 and the erased tables stayed empty. The two guests were run sequentially to stay within host memory, so concurrent quota charging and simultaneous offline reconciliation remain open. |
+| M6 clean uninstall | PASS | Both guests returned SCM 1060 after removal, both OGK directories were absent, and the Chrome and Edge DoH policy values were absent. Both guests resolved an external test domain with the original DNS and received HTTP 200 over HTTPS. |
+
+The evidence archive is `ogk-amd64-acceptance-2026-12-26.zip`. It includes the
+native harness outputs, build checksums and manual observations from this run.
+
+Both isolated guests were shut down after removal. Guest A was restored to
+`S0-clean`, and the original `TestMMT` VM was outside this run.
