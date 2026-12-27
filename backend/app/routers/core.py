@@ -221,10 +221,14 @@ def child_devices(child_id: UUID, account=Depends(auth.read_principal), db=Depen
                     pending_count += 1
             elif cmd.status == 'applied' and doc.get('action') in {'lock_now', 'unlock'}:
                 manual_lock = 'locked' if doc['action'] == 'lock_now' else 'unlocked'
+        has_active_token = db.query(m.DeviceToken.digest).filter_by(
+            device_id=row.id, revoked=0,
+        ).first() is not None
         results.append({
             'id': row.id,
             'child_id': row.child_id,
             'last_seen': row.last_seen,
+            'enrolled': bool(has_active_token or row.last_seen is not None),
             'latest_policy_version': pol.version if pol is not None else None,
             'latest_policy_issued_at': pol_issued,
             'pending_commands_count': pending_count,

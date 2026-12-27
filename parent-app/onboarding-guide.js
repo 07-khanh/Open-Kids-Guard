@@ -40,9 +40,15 @@ export function computeOnboardingSteps({
         ? selectedDevice
         : (childDevices[0] || null);
     const hasChild = childrenCount > 0;
-    const hasDevice = childDevices.length > 0 && Boolean(activeDevice);
-    const hasConnected = Boolean(activeDevice && activeDevice.last_seen);
-    const hasPolicy = Boolean(activeDevice && (policyPublished || activeDevice.latest_policy_version != null));
+    const isDeviceEnrolled = Boolean(
+        activeDevice
+        && (activeDevice.enrolled !== false
+            || Boolean(activeDevice.last_seen)
+            || activeDevice.latest_policy_version != null),
+    );
+    const hasDevice = childDevices.length > 0 && isDeviceEnrolled;
+    const hasConnected = Boolean(isDeviceEnrolled && activeDevice.last_seen);
+    const hasPolicy = Boolean(isDeviceEnrolled && (policyPublished || activeDevice.latest_policy_version != null));
     const pinConfigured = hasPin !== null ? Boolean(hasPin) : Boolean(activeDevice?.has_pin);
     const extReady = Boolean(extensionConnected);
 

@@ -1,12 +1,22 @@
 """Supported LAN server launcher: TLS is mandatory, including on localhost."""
 import argparse
+import asyncio
 import getpass
 import os
 import sqlite3
 import ssl
+import sys
 from pathlib import Path
 
 import uvicorn
+
+
+def _ensure_valid_stdio() -> None:
+    """Prevent Uvicorn/logging failures when frozen with console=False and None stdio."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, 'w', encoding='utf-8')
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, 'w', encoding='utf-8')
 
 
 def _v1_db_provisioned() -> bool:
@@ -28,7 +38,15 @@ def _v1_db_provisioned() -> bool:
 
 
 class TLSConfig(uvicorn.Config):
+    def get_loop_factory(self):
+        if sys.platform == 'win32':
+            # Avoid CPython ProactorEventLoop _ProactorBasePipeTransport._call_connection_lost
+            # WinError 10054 callback floods on abrupt browser TLS resets under Windows.
+            return asyncio.SelectorEventLoop
+        return super().get_loop_factory()
+
     def load(self):
+        _ensure_valid_stdio()
         super().load()
         if self.ssl is None:
             raise ValueError('TLS certificate and private key are required')
@@ -38,12 +56,21 @@ class TLSConfig(uvicorn.Config):
 def configuration(cert, key, *, host='0.0.0.0', port=8008):
     if not cert or not key or not Path(cert).is_file() or not Path(key).is_file():
         raise ValueError('Provision TLS first: python -m backend.scripts.lab_tls --help')
-    return TLSConfig('backend.app.main:app', host=host, port=port,
-        ssl_certfile=str(cert), ssl_keyfile=str(key), ssl_version=ssl.PROTOCOL_TLS_SERVER,
-        proxy_headers=False)
+    return TLSConfig(
+        'backend.app.main:app',
+        host=host,
+        port=port,
+        ssl_certfile=str(cert),
+        ssl_keyfile=str(key),
+        ssl_version=ssl.PROTOCOL_TLS_SERVER,
+        proxy_headers=False,
+        use_colors=False,
+        timeout_keep_alive=15,
+    )
 
 
 def main(argv=None):
+    _ensure_valid_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cert', default=os.getenv('MMT_TLS_CERT'))
     parser.add_argument('--key', default=os.getenv('MMT_TLS_KEY'))

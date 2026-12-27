@@ -1,5 +1,6 @@
 """Explicit clean-schema setup and local account administration.
 
+python -m backend.scripts.database init-household
 python -m backend.scripts.database seed [--reset --confirm-reset]
 python -m backend.scripts.database create-schema
 python -m backend.scripts.database reset-password USERNAME
@@ -20,15 +21,20 @@ PARENT_ID = '00000000-0000-4000-8000-000000000002'
 CHILD_ID = '00000000-0000-4000-8000-000000000003'
 
 
-def seed(db, password):
-    """Stable demo identities; ciphertext, password salts and keys stay random."""
+def init_household(db, password):
+    """Clean production household initialization: parent account only (0 children, 0 devices)."""
     if db.query(m.Account).first():
-        raise ValueError('Already provisioned; reset must be explicitly requested')
+        raise ValueError('Already provisioned; refusing to overwrite existing household accounts')
     db.add(m.Household(id=HOUSEHOLD_ID))
     db.flush()
     db.add(m.Account(id=PARENT_ID, username='parent', password_hash=hash_password(password),
                      role='parent', household_id=HOUSEHOLD_ID))
     db.flush()
+
+
+def seed(db, password):
+    """Stable demo identities; ciphertext, password salts and keys stay random."""
+    init_household(db, password)
     db.add(m.Child(id=CHILD_ID, parent_id=PARENT_ID, name='Demo child'))
     db.flush()
     # Two unpaired device records demonstrate cardinality without seeding secrets.
@@ -60,7 +66,7 @@ def reset_password(db, username, password):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['seed', 'create-schema', 'reset-password', 'add-account'])
+    parser.add_argument('command', choices=['init-household', 'seed', 'create-schema', 'reset-password', 'add-account'])
     parser.add_argument('username', nargs='?')
     parser.add_argument('--reset', action='store_true')
     parser.add_argument('--confirm-reset', action='store_true')
@@ -78,14 +84,16 @@ def main():
     password = os.environ.get('MMT_SEED_PASSWORD') or getpass.getpass('Account password: ')
     hash_password(password)  # Validate password before resetting anything.
     tables = inspect(database.engine).get_table_names()
-    if args.command == 'seed':
+    if args.command in {'init-household', 'seed'}:
         if tables and not args.reset:
             parser.error('Database exists; choose an empty MMT_DB_PATH or explicit --reset --confirm-reset')
         if args.reset:
             models.Base.metadata.drop_all(database.engine)
         models.Base.metadata.create_all(database.engine)
     with database.SessionLocal.begin() as db:
-        if args.command == 'seed':
+        if args.command == 'init-household':
+            init_household(db, password)
+        elif args.command == 'seed':
             seed(db, password)
         elif args.command == 'reset-password':
             if not args.username:

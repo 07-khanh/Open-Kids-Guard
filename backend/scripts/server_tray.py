@@ -27,7 +27,9 @@ from pathlib import Path
 from agent.startup_diagnostics import sanitize_diagnostic_text
 from backend.scripts.server_preflight import (
     check_port_available,
+    check_server_cert_trusted_windows,
     get_windows_autostart,
+    install_server_cert_current_user_windows,
     read_server_runtime_summary,
     run_server_preflight,
     set_windows_autostart,
@@ -40,6 +42,9 @@ from backend.scripts.setup_server import (
     inspect_server_state,
 )
 
+SERVER_LOG_MAX_BYTES = 2 * 1024 * 1024
+HEALTH_POLL_INTERVAL_MS = 10_000
+
 
 def format_safety_code(hex_digest: str) -> str:
     cleaned = ''.join(ch for ch in str(hex_digest or '').upper() if ch in '0123456789ABCDEF')
@@ -49,20 +54,108 @@ def format_safety_code(hex_digest: str) -> str:
     return ' · '.join(prefix[i:i + 4] for i in range(0, 16, 4))
 
 
+def _open_server_runtime_log(state_dir: Path, *, max_bytes: int = SERVER_LOG_MAX_BYTES):
+    """Open rotating disk log file for child server stdout/stderr (never uses OS pipes)."""
+    logs_dir = Path(state_dir).resolve() / 'logs'
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != 'nt':
+        try:
+            logs_dir.chmod(0o700)
+        except OSError:
+            pass
+    log_path = logs_dir / 'server-runtime.log'
+    backup_path = logs_dir / 'server-runtime.log.1'
+    try:
+        if log_path.is_file() and log_path.stat().st_size >= max_bytes:
+            try:
+                if backup_path.exists():
+                    backup_path.unlink()
+                log_path.replace(backup_path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    fh = open(log_path, 'ab')
+    try:
+        banner = f'\n--- OGK-Server launch {datetime.now(timezone.utc).isoformat()} ---\n'.encode('utf-8')
+        fh.write(banner)
+        fh.flush()
+    except OSError:
+        pass
+    return log_path, fh
+
+
+def _read_redacted_log_tail(log_path: Path | None, *, max_lines: int = 40, max_bytes: int = 8192) -> str:
+    """Read and sanitize the tail of server-runtime.log for diagnostics or error messages."""
+    if not log_path:
+        return ''
+    path = Path(log_path)
+    if not path.is_file():
+        return ''
+    try:
+        size = path.stat().st_size
+        with open(path, 'rb') as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            raw = fh.read(max_bytes)
+        text = raw.decode('utf-8', errors='replace')
+        lines = text.splitlines()[-max_lines:]
+        return sanitize_diagnostic_text('\n'.join(lines).strip())
+    except OSError:
+        return ''
+
+
+def probe_server_health(
+    port: int,
+    cert_path: Path,
+    *,
+    timeout_seconds: float = 3.0,
+    request_path: str = '/kids/',
+) -> tuple[bool, str]:
+    """Perform a genuine TLS 1.2+ and HTTP application-level health check on localhost."""
+    path = Path(cert_path)
+    if not path.is_file():
+        return False, f'Không tìm thấy chứng chỉ TLS: {path}'
+    timeout = max(0.5, float(timeout_seconds))
+    try:
+        ssl_ctx = ssl.create_default_context(cafile=str(path))
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        with socket.create_connection(('127.0.0.1', int(port)), timeout=timeout) as raw:
+            raw.settimeout(timeout)
+            with ssl_ctx.wrap_socket(raw, server_hostname='127.0.0.1') as tls_sock:
+                tls_sock.settimeout(timeout)
+                req = (
+                    f'HEAD {request_path} HTTP/1.1\r\n'
+                    f'Host: 127.0.0.1:{int(port)}\r\n'
+                    'Connection: close\r\n\r\n'
+                ).encode('ascii')
+                tls_sock.sendall(req)
+                chunk = tls_sock.recv(512)
+        if not chunk:
+            return False, 'Máy chủ đóng kết nối mà không trả về phản hồi HTTP.'
+        first_line = chunk.split(b'\r\n', 1)[0].decode('latin1', errors='replace').strip()
+        parts = first_line.split()
+        if len(parts) >= 2 and parts[0].startswith('HTTP/1.') and parts[1].isdigit():
+            code = int(parts[1])
+            if code in {200, 204, 301, 302, 304, 307, 308}:
+                return True, f'HTTPS TLS 1.2+ phản hồi bình thường (HTTP {code}) trên cổng {port}'
+            return False, f'Máy chủ trả về mã HTTP bất thường: {code}'
+        return False, f'Phản hồi HTTPS không hợp lệ: {sanitize_diagnostic_text(first_line[:120])}'
+    except (OSError, ssl.SSLError) as exc:
+        return False, sanitize_diagnostic_text(str(exc))
+
+
 def verify_server_tls_ready(port: int, cert_path: Path, *, timeout_seconds: float = 12.0) -> tuple[bool, str]:
-    """Wait until the managed HTTPS server accepts a real TLS 1.2+ connection verified by cert_path."""
+    """Wait until the managed HTTPS server passes genuine TLS 1.2+ and HTTP readiness checks."""
     deadline = time.monotonic() + max(0.5, float(timeout_seconds))
-    ssl_ctx = ssl.create_default_context(cafile=str(cert_path))
-    ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     last_err = 'timeout'
     while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(('127.0.0.1', int(port)), timeout=1.0) as raw:
-                with ssl_ctx.wrap_socket(raw, server_hostname='127.0.0.1'):
-                    return True, f'HTTPS TLS 1.2+ sẵn sàng trên cổng {port}'
-        except (OSError, ssl.SSLError) as exc:
-            last_err = sanitize_diagnostic_text(str(exc))
-            time.sleep(0.3)
+        remaining = max(0.5, min(2.0, deadline - time.monotonic()))
+        ok, detail = probe_server_health(port, cert_path, timeout_seconds=remaining)
+        if ok:
+            return True, detail
+        last_err = detail
+        time.sleep(0.3)
     return False, f'Máy chủ chưa phản hồi HTTPS trên cổng {port}: {last_err}'
 
 
@@ -78,42 +171,126 @@ class ManagedServerProcess:
         self.info: dict | None = None
         self.last_error: str = ''
         self.started_at: str | None = None
+        self.log_path: Path = self.state_dir / 'logs' / 'server-runtime.log'
+        self._starting: bool = False
+        self.health_state: str = 'stopped'  # 'stopped' | 'starting' | 'healthy' | 'unresponsive' | 'error'
+        self.health_detail: str = 'Máy chủ hiện đang tắt.'
+        self.last_health_check_at: str | None = None
 
     def is_running(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
+    def is_healthy(self) -> bool:
+        with self._lock:
+            return self.is_running() and self.health_state == 'healthy'
+
     def status_label(self) -> str:
-        if self.is_running():
-            return 'running'
-        if self.last_error:
-            return 'error'
-        return 'stopped'
+        with self._lock:
+            if self._starting:
+                return 'starting'
+            if self.is_running():
+                return self.health_state if self.health_state in {'healthy', 'unresponsive', 'starting'} else 'healthy'
+            if self.last_error:
+                return 'error'
+            return 'stopped'
+
+    def check_health(self, *, timeout_seconds: float = 3.0, probe_fn=probe_server_health) -> dict:
+        """Run a genuine application-level HTTPS health check without assuming PID == healthy."""
+        with self._lock:
+            if self._starting:
+                return {
+                    'state': 'starting',
+                    'detail': 'Đang khởi động máy chủ HTTPS…',
+                    'checked_at': self.last_health_check_at,
+                }
+            proc = self._proc
+            info = self.info
+            if proc is None or proc.poll() is not None:
+                exit_code = proc.poll() if proc is not None else None
+                if proc is not None and exit_code is not None and not self.last_error:
+                    tail = _read_redacted_log_tail(self.log_path, max_lines=6, max_bytes=1024)
+                    self.last_error = f'Tiến trình máy chủ đã dừng đột ngột (mã thoát {exit_code}).' + (
+                        f' {tail}' if tail else ''
+                    )
+                self._proc = None
+                self.health_state = 'error' if self.last_error else 'stopped'
+                self.health_detail = self.last_error or 'Máy chủ hiện đang tắt.'
+                self.last_health_check_at = datetime.now(timezone.utc).isoformat()
+                return {
+                    'state': self.health_state,
+                    'detail': self.health_detail,
+                    'checked_at': self.last_health_check_at,
+                }
+            cert_path = Path(info['cert_path']) if info and info.get('cert_path') else (self.state_dir / 'tls' / 'cert.pem')
+
+        ok, detail = probe_fn(self.port, cert_path, timeout_seconds=timeout_seconds)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self.last_health_check_at = now_iso
+            if not self.is_running():
+                self.health_state = 'error' if self.last_error else 'stopped'
+                self.health_detail = self.last_error or 'Máy chủ hiện đang tắt.'
+            elif ok:
+                self.health_state = 'healthy'
+                self.health_detail = detail
+            else:
+                self.health_state = 'unresponsive'
+                self.health_detail = (
+                    f'Tiến trình máy chủ còn chạy nhưng không phản hồi HTTPS trên cổng {self.port} ({detail}). '
+                    'Hãy nhấn "Khởi động lại" hoặc "Xuất chẩn đoán".'
+                )
+            return {
+                'state': self.health_state,
+                'detail': self.health_detail,
+                'checked_at': self.last_health_check_at,
+            }
 
     def start(self, *, info: dict | None = None, wait_ready_seconds: float = 12.0) -> tuple[bool, str]:
         with self._lock:
             if self.is_running():
                 return True, f'Máy chủ đang chạy trên cổng {self.port}.'
 
+            self._starting = True
+            self.health_state = 'starting'
+            self.health_detail = f'Đang khởi động máy chủ HTTPS trên cổng {self.port}…'
+
             port_res = check_port_available(self.port)
             if not port_res.available:
+                self._starting = False
                 self.last_error = port_res.detail
+                self.health_state = 'error'
+                self.health_detail = port_res.detail
                 return False, port_res.detail
 
             if info is None:
                 st = inspect_server_state(self.state_dir)
                 if st['state'] != 'ready':
+                    self._starting = False
                     self.last_error = 'Máy chủ chưa hoàn tất thiết lập ban đầu.'
+                    self.health_state = 'error'
+                    self.health_detail = self.last_error
                     return False, self.last_error
                 info = ensure_household_server(state_dir=self.state_dir, hosts=self.hosts, port=self.port)
             self.info = info
 
             cmd = _serve_command(cert_path=info['cert_path'], key_path=info['key_path'], port=self.port)
             launch_env = {**info['env'], 'MMT_HTTPS_PORT': str(self.port)}
+            try:
+                log_path, log_fh = _open_server_runtime_log(self.state_dir)
+                self.log_path = log_path
+            except OSError as exc:
+                self._starting = False
+                self.last_error = sanitize_diagnostic_text(str(exc))
+                self.health_state = 'error'
+                self.health_detail = self.last_error
+                return False, f'Không mở được tệp nhật ký máy chủ: {self.last_error}'
+
             kwargs: dict = {
                 'env': launch_env,
-                'stdout': subprocess.DEVNULL,
-                'stderr': subprocess.PIPE,
+                'stdin': subprocess.DEVNULL,
+                'stdout': log_fh,
+                'stderr': subprocess.STDOUT,
             }
             if os.name == 'nt':
                 kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -121,23 +298,32 @@ class ManagedServerProcess:
             try:
                 self._proc = subprocess.Popen(cmd, **kwargs)
             except OSError as exc:
+                self._starting = False
                 self.last_error = sanitize_diagnostic_text(str(exc))
                 self._proc = None
+                self.health_state = 'error'
+                self.health_detail = self.last_error
                 return False, f'Không khởi động được tiến trình máy chủ: {self.last_error}'
+            finally:
+                try:
+                    log_fh.close()
+                except OSError:
+                    pass
 
         ok, detail = verify_server_tls_ready(self.port, Path(info['cert_path']), timeout_seconds=wait_ready_seconds)
         with self._lock:
+            self._starting = False
+            self.last_health_check_at = datetime.now(timezone.utc).isoformat()
             if not ok:
-                stderr_msg = ''
-                if self._proc is not None and self._proc.poll() is not None and self._proc.stderr is not None:
-                    try:
-                        stderr_msg = sanitize_diagnostic_text(self._proc.stderr.read().decode('utf-8', errors='replace')[-400:])
-                    except Exception:
-                        pass
+                log_tail = _read_redacted_log_tail(self.log_path, max_lines=8, max_bytes=1200)
                 self.stop()
-                self.last_error = stderr_msg or detail
-                return False, f'{detail}{(" — " + stderr_msg) if stderr_msg else ""}'
+                self.last_error = log_tail[-400:] if log_tail else detail
+                self.health_state = 'error'
+                self.health_detail = self.last_error
+                return False, f'{detail}{(" — " + log_tail[-300:]) if log_tail else ""}'
             self.last_error = ''
+            self.health_state = 'healthy'
+            self.health_detail = detail
             self.started_at = datetime.now(timezone.utc).isoformat()
             return True, detail
 
@@ -145,6 +331,9 @@ class ManagedServerProcess:
         with self._lock:
             proc = self._proc
             self._proc = None
+            self._starting = False
+            self.health_state = 'stopped'
+            self.health_detail = 'Máy chủ hiện đang tắt.'
         if proc is None:
             return True
         if proc.poll() is None:
@@ -172,6 +361,9 @@ def build_server_diagnostics(state_dir: Path, port: int, manager: ManagedServerP
     st = inspect_server_state(target)
     pre = run_server_preflight(state_dir=target, port=port)
     summary = read_server_runtime_summary(target)
+    cert_path = target / 'tls' / 'cert.pem'
+    trust_status = check_server_cert_trusted_windows(cert_path)
+    log_path = manager.log_path if manager else (target / 'logs' / 'server-runtime.log')
     lines = [
         'OpenGuard Kids Server — Redacted Diagnostic Report',
         '==================================================',
@@ -179,7 +371,10 @@ def build_server_diagnostics(state_dir: Path, port: int, manager: ManagedServerP
         f'Platform        : {sys.platform} ({os.name})',
         f'Frozen Bundle   : {bool(getattr(sys, "frozen", False))}',
         f'Install State   : {st["state"]}',
-        f'Server Status   : {manager.status_label() if manager else "not_managed"} (port {port})',
+        f'Server Health   : {manager.status_label() if manager else "not_managed"} (port {port})',
+        f'Health Detail   : {manager.health_detail if manager else "n/a"}',
+        f'Browser Trust   : {trust_status}',
+        f'Runtime Log     : {log_path}',
         f'Household Stats : children={summary["children"]}, devices={summary["devices"]}, online={summary["online_devices"]}',
         f'LAN Adapters    : {", ".join(f"{a.name}={a.ip}" for a in pre.adapters)}',
         f'Loopback Only   : {pre.loopback_only}',
@@ -195,6 +390,11 @@ def build_server_diagnostics(state_dir: Path, port: int, manager: ManagedServerP
     if manager and manager.last_error:
         lines.append('')
         lines.append(f'Last Error: {sanitize_diagnostic_text(manager.last_error)}')
+    log_tail = _read_redacted_log_tail(log_path, max_lines=40, max_bytes=8192)
+    if log_tail:
+        lines.append('')
+        lines.append('Recent Runtime Log (redacted):')
+        lines.append(log_tail)
     return sanitize_diagnostic_text('\n'.join(lines) + '\n')
 
 
@@ -308,23 +508,27 @@ def launch_server_tray(
 
     root = tk.Tk()
     root.title('OpenGuard Kids Server — Trung tâm điều khiển')
-    root.geometry('700x600')
-    root.minsize(620, 520)
+    root.geometry('720x660')
+    root.minsize(640, 560)
     root.configure(bg=COLORS['canvas'])
     apply_brand_icon(tk, root)
     configure_ttk_styles(root)
 
     autostart_var = tk.BooleanVar(value=get_windows_autostart())
     status_detail_var = tk.StringVar(value='Đang kiểm tra trạng thái máy chủ…')
+    local_url_var = tk.StringVar(value=f'https://localhost:{srv.port}/parent/')
     lan_url_var = tk.StringVar(value=f'https://127.0.0.1:{srv.port}/parent/')
     kids_url_var = tk.StringVar(value=f'https://127.0.0.1:{srv.port}/kids/')
     fp_var = tk.StringVar(value='—')
+    trust_var = tk.StringVar(value='Đang kiểm tra…')
     stats_var = tk.StringVar(value='Chưa có dữ liệu hộ gia đình.')
     san_warn_var = tk.StringVar(value='')
-    busy_ref = {'busy': False}
+    busy_ref = {'busy': False, 'probing': False, 'closed': False}
     tray_stop_ref = {'stop': None}
 
     def safe_after(fn) -> None:
+        if busy_ref['closed']:
+            return
         try:
             root.after(0, fn)
         except Exception:
@@ -355,24 +559,27 @@ def launch_server_tray(
     info_card.pack(fill='x', pady=(0, 12))
     tk.Label(info_card, text='Trạng thái & Địa chỉ kết nối mạng gia đình', font=FONTS['section'],
              fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
-    tk.Label(info_card, textvariable=status_detail_var, font=FONTS['body_bold'],
-             fg=COLORS['primary'], bg=COLORS['surface'], wraplength=620, justify='left').pack(anchor='w', pady=(0, 8))
+    status_detail_lbl = tk.Label(info_card, textvariable=status_detail_var, font=FONTS['body_bold'],
+                                 fg=COLORS['primary'], bg=COLORS['surface'], wraplength=640, justify='left')
+    status_detail_lbl.pack(anchor='w', pady=(0, 8))
 
     for lbl_txt, var in (
-        ('Bảng điều khiển Phụ huynh:', lan_url_var),
+        ('Bảng điều khiển (máy này):', local_url_var),
+        ('Bảng điều khiển (mạng LAN):', lan_url_var),
         ('Trang cài đặt máy con (/kids/):', kids_url_var),
         ('Mã đối chiếu chứng chỉ:', fp_var),
+        ('Tin cậy HTTPS trình duyệt:', trust_var),
         ('Tổng quan hộ gia đình:', stats_var),
     ):
         row = tk.Frame(info_card, bg=COLORS['surface'])
         row.pack(fill='x', pady=2)
-        tk.Label(row, text=lbl_txt, width=26, anchor='w', font=FONTS['caption'],
+        tk.Label(row, text=lbl_txt, width=28, anchor='w', font=FONTS['caption'],
                  fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left')
         tk.Label(row, textvariable=var, font=FONTS['mono'], fg=COLORS['text_primary'],
                  bg=COLORS['surface'], wraplength=390, justify='left').pack(side='left')
 
     san_lbl = tk.Label(info_card, textvariable=san_warn_var, font=FONTS['caption'],
-                       fg=COLORS['amber_ink'], bg=COLORS['surface'], wraplength=620, justify='left')
+                       fg=COLORS['amber_ink'], bg=COLORS['surface'], wraplength=640, justify='left')
     san_lbl.pack(anchor='w', pady=(6, 0))
 
     # Card 2: Primary Actions
@@ -384,18 +591,77 @@ def launch_server_tray(
     def open_dashboard() -> None:
         webbrowser.open(f'https://localhost:{srv.port}/parent/')
 
+    def _cert_path_for_trust() -> Path:
+        if srv.info and srv.info.get('cert_path'):
+            return Path(srv.info['cert_path'])
+        return target_dir / 'tls' / 'cert.pem'
+
+    def do_trust_browser_cert() -> None:
+        if os.name != 'nt':
+            messagebox.showinfo('Tin cậy chứng chỉ HTTPS', 'Trên macOS/Linux, hãy thêm cert.pem từ thư mục public-trust vào kho chứng chỉ hệ thống nếu muốn tắt cảnh báo trình duyệt.')
+            return
+        cert_path = _cert_path_for_trust()
+        if not cert_path.is_file():
+            messagebox.showerror('Chưa có chứng chỉ', 'Không tìm thấy tệp chứng chỉ TLS gia đình.')
+            return
+        if not messagebox.askyesno(
+            'Tin cậy chứng chỉ HTTPS cho trình duyệt?',
+            'Thêm chứng chỉ OpenGuard Kids Family Server vào kho CurrentUser\\Root để Edge/Chrome tin cậy HTTPS trên máy tính này?\n\n'
+            'Sau khi nhấn Yes ở đây, hãy nhấn "Yes" (Có) trên hộp thoại Security Warning của Windows.',
+        ):
+            return
+        set_button_enabled(trust_cert_btn, False)
+
+        def _worker():
+            try:
+                install_server_cert_current_user_windows(cert_path, explicit_consent=True)
+                def _ok():
+                    messagebox.showinfo(
+                        'Đã tin cậy chứng chỉ HTTPS',
+                        'Đã cài đặt và xác minh chứng chỉ trong CurrentUser\\Root.\n\n'
+                        'Nếu Microsoft Edge hoặc Chrome đang mở sẵn, hãy đóng hoàn toàn trình duyệt rồi mở lại để hiển thị khóa bảo mật HTTPS.',
+                    )
+                    refresh_view()
+                safe_after(_ok)
+            except Exception as exc:
+                err_msg = sanitize_diagnostic_text(str(exc))
+                def _fail():
+                    set_button_enabled(trust_cert_btn, True)
+                    messagebox.showerror('Chưa tin cậy được chứng chỉ', err_msg)
+                safe_after(_fail)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def refresh_view() -> None:
+        if busy_ref['closed']:
+            return
         running = srv.is_running()
-        if running:
+        health = srv.status_label()
+        if health == 'starting':
+            status_pill.set('Đang khởi động…', tone='warning')
+            status_detail_lbl.configure(fg=COLORS['amber_ink'])
+            status_detail_var.set(srv.health_detail or f'Đang khởi động máy chủ HTTPS trên cổng {srv.port}…')
+        elif health == 'healthy':
             status_pill.set('Đang chạy (HTTPS)', tone='success')
-            status_detail_var.set(f'Máy chủ đang hoạt động bình thường trên cổng HTTPS {srv.port}.')
-        elif srv.last_error:
+            status_detail_lbl.configure(fg=COLORS['success_ink'])
+            status_detail_var.set(srv.health_detail or f'Máy chủ HTTPS phản hồi bình thường trên cổng {srv.port}.')
+        elif health == 'unresponsive':
+            status_pill.set('Không phản hồi (HTTPS)', tone='danger')
+            status_detail_lbl.configure(fg=COLORS['danger_ink'])
+            status_detail_var.set(
+                srv.health_detail
+                or f'Tiến trình máy chủ còn chạy nhưng không phản hồi HTTPS trên cổng {srv.port}. Hãy nhấn "Khởi động lại".'
+            )
+        elif health == 'error':
             status_pill.set('Gặp lỗi', tone='danger')
+            status_detail_lbl.configure(fg=COLORS['danger_ink'])
             status_detail_var.set(f'Lỗi: {srv.last_error}')
         else:
             status_pill.set('Đã dừng', tone='neutral')
+            status_detail_lbl.configure(fg=COLORS['text_secondary'])
             status_detail_var.set('Máy chủ hiện đang tắt. Nhấn "Khởi động máy chủ" để bật lại.')
 
+        local_url_var.set(f'https://localhost:{srv.port}/parent/')
         info = srv.info
         if info:
             lan_ip = info.get('lan_ip') or '127.0.0.1'
@@ -411,18 +677,64 @@ def launch_server_tray(
             else:
                 san_warn_var.set('')
 
+        cert_trust = check_server_cert_trusted_windows(_cert_path_for_trust())
+        if cert_trust == 'trusted':
+            trust_var.set('Đã tin cậy (CurrentUser\\Root)')
+            set_button_enabled(trust_cert_btn, False)
+        elif cert_trust == 'not_trusted':
+            trust_var.set('Chưa tin cậy — trình duyệt sẽ hiện "Not secure"')
+            set_button_enabled(trust_cert_btn, True)
+        elif cert_trust == 'not_applicable':
+            trust_var.set('Tùy chọn theo hệ điều hành')
+            set_button_enabled(trust_cert_btn, False)
+        else:
+            trust_var.set('Chưa xác minh được')
+            set_button_enabled(trust_cert_btn, os.name == 'nt')
+
         summary = read_server_runtime_summary(target_dir)
-        if summary['provisioned']:
+        if summary['provisioned'] and (summary['children'] > 0 or summary['devices'] > 0):
             stats_var.set(
                 f'{summary["children"]} hồ sơ trẻ · {summary["devices"]} thiết bị đã ghép đôi · '
                 f'{summary["online_devices"]} đang trực tuyến'
             )
+        elif summary['provisioned']:
+            stats_var.set('0 hồ sơ trẻ · 0 thiết bị (mở Bảng điều khiển Phụ huynh để tạo hồ sơ đầu tiên).')
         else:
-            stats_var.set('Chưa có hồ sơ trẻ nào (hãy mở Bảng điều khiển Phụ huynh để bắt đầu).')
+            stats_var.set('Chưa khởi tạo cơ sở dữ liệu hộ gia đình.')
 
         set_button_enabled(start_btn, not running and not busy_ref['busy'])
         set_button_enabled(stop_btn, running and not busy_ref['busy'])
         set_button_enabled(restart_btn, not busy_ref['busy'])
+
+    def schedule_health_poll() -> None:
+        if preview_mode or busy_ref['closed']:
+            return
+
+        def _tick() -> None:
+            if busy_ref['closed']:
+                return
+            if not busy_ref['busy'] and not busy_ref['probing'] and srv.is_running():
+                busy_ref['probing'] = True
+
+                def _probe_worker() -> None:
+                    try:
+                        srv.check_health(timeout_seconds=3.0)
+                    finally:
+                        busy_ref['probing'] = False
+                        safe_after(refresh_view)
+
+                threading.Thread(target=_probe_worker, daemon=True, name='OGK-Server-HealthProbe').start()
+            elif not busy_ref['busy']:
+                refresh_view()
+            try:
+                root.after(HEALTH_POLL_INTERVAL_MS, _tick)
+            except Exception:
+                pass
+
+        try:
+            root.after(HEALTH_POLL_INTERVAL_MS, _tick)
+        except Exception:
+            pass
 
     def do_start() -> None:
         if busy_ref['busy']:
@@ -486,7 +798,9 @@ def launch_server_tray(
     row_top = tk.Frame(ctrl_card, bg=COLORS['surface'])
     row_top.pack(fill='x', pady=(0, 8))
     make_button(tk, row_top, 'Mở Bảng điều khiển Phụ huynh', open_dashboard, variant='primary', padx=14, pady=8).pack(side='left', padx=(0, 8))
-    make_button(tk, row_top, 'Xuất chẩn đoán', open_diagnostics, variant='outline', padx=14, pady=8).pack(side='left')
+    trust_cert_btn = make_button(tk, row_top, 'Tin cậy chứng chỉ HTTPS', do_trust_browser_cert, variant='outline', padx=12, pady=8)
+    trust_cert_btn.pack(side='left', padx=(0, 8))
+    make_button(tk, row_top, 'Xuất chẩn đoán', open_diagnostics, variant='outline', padx=12, pady=8).pack(side='left')
 
     row_ops = tk.Frame(ctrl_card, bg=COLORS['surface'])
     row_ops.pack(fill='x')
@@ -541,6 +855,7 @@ def launch_server_tray(
             ):
                 return
             srv.stop()
+        busy_ref['closed'] = True
         if tray_stop_ref['stop']:
             tray_stop_ref['stop']()
         root.destroy()
@@ -571,9 +886,11 @@ def launch_server_tray(
         )
         if auto_start and not srv.is_running() and inspect_server_state(target_dir)['state'] == 'ready':
             do_start()
+        schedule_health_poll()
 
     refresh_view()
     root.mainloop()
+    busy_ref['closed'] = True
     return 0
 
 

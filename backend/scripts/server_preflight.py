@@ -20,7 +20,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 
+from agent.startup_diagnostics import sanitize_diagnostic_text
 from shared.lan_discovery_v1 import V1_DISCOVERY_PORT
 
 FIREWALL_RULE_PREFIX = 'OpenGuard Kids Server (TCP '
@@ -307,6 +309,115 @@ def set_windows_autostart(enabled: bool, *, command: str | None = None,
         return False
 
 
+def check_server_cert_trusted_windows(
+    cert_path: Path,
+    *,
+    run_cmd=subprocess.run,
+    is_windows_override: bool | None = None,
+) -> str:
+    """Read-only check whether cert_path's exact SHA-1 thumbprint is trusted in CurrentUser\\Root.
+
+    Returns 'trusted', 'not_trusted', 'unknown', or 'not_applicable'.
+    """
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    if not on_windows:
+        return 'not_applicable'
+    path = Path(cert_path).resolve()
+    if not path.is_file():
+        return 'not_trusted'
+    try:
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        thumbprint = cert.fingerprint(hashes.SHA1()).hex().lower()
+    except Exception:
+        return 'unknown'
+    try:
+        proc = run_cmd(
+            ['certutil.exe', '-user', '-verifystore', 'Root', thumbprint],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        if getattr(proc, 'returncode', 1) != 0:
+            return 'not_trusted'
+        output = ((getattr(proc, 'stdout', '') or '') + '\n' + (getattr(proc, 'stderr', '') or '')).lower()
+        compact = ''.join(ch for ch in output if ch in '0123456789abcdef')
+        return 'trusted' if thumbprint in compact else 'not_trusted'
+    except Exception:
+        return 'unknown'
+
+
+def install_server_cert_current_user_windows(
+    cert_path: Path,
+    *,
+    explicit_consent: bool,
+    run_cmd=subprocess.run,
+    is_windows_override: bool | None = None,
+    timeout_seconds: float = 90.0,
+) -> dict:
+    """Explicitly trust the household server certificate in Windows CurrentUser\\Root.
+
+    NEVER called silently: requires explicit parent consent, affects only the
+    current user's browser store (least-privileged, no Administrator needed),
+    waits generously for the Windows Security confirmation dialog, and verifies
+    the installed thumbprint before reporting success.
+    """
+    if not explicit_consent:
+        raise PermissionError('Cần xác nhận của phụ huynh trước khi thêm chứng chỉ vào trình duyệt.')
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    if not on_windows:
+        return {'installed': False, 'verified': False, 'reason': 'not_windows'}
+    path = Path(cert_path).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f'Không tìm thấy tệp chứng chỉ: {path}')
+    try:
+        proc = run_cmd(
+            ['certutil.exe', '-user', '-addstore', '-f', 'Root', str(path)],
+            capture_output=True, text=True, timeout=timeout_seconds, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            'Hết thời gian chờ xác nhận hộp thoại bảo mật Windows (90 giây). '
+            'Vui lòng thử lại và nhấn "Yes" (Có) trên cửa sổ Security Warning của Windows.'
+        )
+    if getattr(proc, 'returncode', 1) != 0:
+        detail = sanitize_diagnostic_text((getattr(proc, 'stderr', '') or getattr(proc, 'stdout', '') or '').strip())
+        raise RuntimeError(f'Không thể cài đặt chứng chỉ cho người dùng hiện tại: {detail}')
+
+    # Verify the certificate actually landed in CurrentUser\Root when using real certutil.
+    verified = True
+    if run_cmd is subprocess.run:
+        status = check_server_cert_trusted_windows(
+            path, run_cmd=run_cmd, is_windows_override=on_windows,
+        )
+        if status != 'trusted':
+            raise RuntimeError(
+                'Chứng chỉ chưa xuất hiện trong kho tin cậy CurrentUser\\Root (có thể bạn đã nhấn No/Cancel). '
+                'Hãy thử lại và chọn Yes trên hộp thoại xác nhận của Windows.'
+            )
+    return {'installed': True, 'verified': verified, 'store': 'CurrentUser\\Root'}
+
+
+def check_windows_public_network_profile(
+    *,
+    run_cmd=subprocess.run,
+    is_windows_override: bool | None = None,
+) -> bool:
+    """Return True if Windows reports any active adapter on the Public network profile."""
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    if not on_windows:
+        return False
+    try:
+        proc = run_cmd(
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+             '(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Select-Object -ExpandProperty NetworkCategory) -join ","'],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+        if getattr(proc, 'returncode', 1) != 0:
+            return False
+        cats = {c.strip().lower() for c in (getattr(proc, 'stdout', '') or '').split(',') if c.strip()}
+        return 'public' in cats
+    except Exception:
+        return False
+
+
 def read_server_runtime_summary(state_dir: Path, *, online_window_seconds: int = 180) -> dict:
     """Read-only non-secret counts of children and enrolled/online devices from SQLite."""
     db_path = Path(state_dir).resolve() / 'ogk.db'
@@ -315,8 +426,15 @@ def read_server_runtime_summary(state_dir: Path, *, online_window_seconds: int =
     try:
         conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=2.0)
         try:
+            accounts = conn.execute('SELECT COUNT(*) FROM v1_accounts').fetchone()[0]
+            if accounts < 1:
+                return {'provisioned': False, 'children': 0, 'devices': 0, 'online_devices': 0}
             children = conn.execute('SELECT COUNT(*) FROM v1_children').fetchone()[0]
-            devices = conn.execute('SELECT COUNT(*) FROM v1_devices WHERE revoked = 0').fetchone()[0]
+            devices = conn.execute(
+                'SELECT COUNT(*) FROM v1_devices d WHERE d.revoked = 0 AND ('
+                'd.last_seen IS NOT NULL OR EXISTS ('
+                'SELECT 1 FROM v1_device_tokens t WHERE t.device_id = d.id AND t.revoked = 0))'
+            ).fetchone()[0]
             cutoff = time.time() - online_window_seconds
             online = conn.execute(
                 'SELECT COUNT(*) FROM v1_devices WHERE revoked = 0 AND last_seen IS NOT NULL AND last_seen >= ?',
@@ -342,6 +460,7 @@ def run_server_preflight(
     udp_checker=None,
     adapter_provider=None,
     firewall_checker=None,
+    public_network_checker=None,
 ) -> PreflightReport:
     """Run all safe network, port, storage, TLS SAN, and firewall pre-flight checks."""
     target = Path(state_dir).resolve()
@@ -353,6 +472,7 @@ def run_server_preflight(
     writable = check_state_dir_writable(target)
     san_hosts, san_mismatch = check_san_mismatch(target / 'tls' / 'cert.pem', lan_ips)
     fw_status = (firewall_checker or check_windows_firewall_rule)(port)
+    is_public_net = (public_network_checker or check_windows_public_network_profile)()
 
     warnings: list[str] = []
     if not port_res.available:
@@ -377,6 +497,11 @@ def run_server_preflight(
     if fw_status == 'missing':
         warnings.append(
             f'Tường lửa Windows chưa có quy tắc cho phép cổng TCP {port} trên mạng Private (Gia đình); máy con trong LAN có thể bị chặn kết nối.'
+        )
+    if is_public_net:
+        warnings.append(
+            'Windows đang phân loại mạng hiện tại là Public (Công cộng). Quy tắc tường lửa an toàn chỉ mở cho mạng Private (Gia đình) — '
+            'hãy chuyển mạng gia đình sang Private trong Windows Settings > Network & internet nếu máy con không kết nối được.'
         )
     if not writable:
         warnings.append(f'Không có quyền ghi vào thư mục dữ liệu: {target}')

@@ -15,11 +15,26 @@ from . import database, models
 PARENT_COOKIE = "mmt_parent"
 CHILD_COOKIE = "mmt_child"
 
+_CORE_PROVISIONED_CACHE_KEY: tuple[str, int] | None = None
+
+
+def reset_core_provisioned_cache() -> None:
+    """Clear the monotonic core_provisioned cache (for test isolation)."""
+    global _CORE_PROVISIONED_CACHE_KEY
+    _CORE_PROVISIONED_CACHE_KEY = None
+
 
 def core_provisioned():
+    global _CORE_PROVISIONED_CACHE_KEY
+    cache_key = (database.DB_PATH, id(database.SessionLocal))
+    if _CORE_PROVISIONED_CACHE_KEY == cache_key:
+        return True
     from .core_models import Account
     with database.SessionLocal() as db:
-        return db.query(Account.id).first() is not None
+        found = db.query(Account.id).first() is not None
+    if found:
+        _CORE_PROVISIONED_CACHE_KEY = cache_key
+    return found
 
 
 def _sign(secret, purpose):

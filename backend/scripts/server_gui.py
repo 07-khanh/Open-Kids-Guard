@@ -21,7 +21,9 @@ from pathlib import Path
 
 from agent.startup_diagnostics import sanitize_diagnostic_text
 from backend.scripts.server_preflight import (
+    check_server_cert_trusted_windows,
     configure_windows_firewall_rule,
+    install_server_cert_current_user_windows,
     run_server_preflight,
 )
 from backend.scripts.server_tray import (
@@ -34,36 +36,6 @@ from backend.scripts.setup_server import (
     ensure_household_server,
     inspect_server_state,
 )
-
-
-def install_server_cert_current_user_windows(
-    cert_path: Path,
-    *,
-    explicit_consent: bool,
-    run_cmd=subprocess.run,
-    is_windows_override: bool | None = None,
-) -> dict:
-    """Explicitly trust the household server certificate in Windows CurrentUser\\Root.
-
-    NEVER called silently: requires explicit parent consent and affects only the
-    current user's browser store (least-privileged, no Administrator needed).
-    """
-    if not explicit_consent:
-        raise PermissionError('Cần xác nhận của phụ huynh trước khi thêm chứng chỉ vào trình duyệt.')
-    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
-    if not on_windows:
-        return {'installed': False, 'reason': 'not_windows'}
-    path = Path(cert_path).resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f'Không tìm thấy tệp chứng chỉ: {path}')
-    proc = run_cmd(
-        ['certutil.exe', '-user', '-addstore', '-f', 'Root', str(path)],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
-    if getattr(proc, 'returncode', 1) != 0:
-        detail = sanitize_diagnostic_text((getattr(proc, 'stderr', '') or getattr(proc, 'stdout', '') or '').strip())
-        raise RuntimeError(f'Không thể cài đặt chứng chỉ cho người dùng hiện tại: {detail}')
-    return {'installed': True, 'store': 'CurrentUser\\Root'}
 
 
 def launch_server_wizard(
@@ -562,20 +534,72 @@ def launch_server_wizard(
                 ).pack(anchor='w')
 
             if os.name == 'nt':
-                def trust_for_parent_browser() -> None:
-                    if not messagebox.askyesno(
-                        'Tin cậy chứng chỉ trên trình duyệt máy này?',
-                        f'Thêm chứng chỉ gia đình (SHA-256: {info["certificate_fingerprint"][:23]}…) vào kho chứng chỉ người dùng hiện tại (CurrentUser\\Root) để trình duyệt không hiện cảnh báo chứng chỉ tự ký?',
-                    ):
-                        return
-                    try:
-                        install_server_cert_current_user_windows(Path(info['cert_path']), explicit_consent=True)
-                        messagebox.showinfo('Thành công', 'Đã tin cậy chứng chỉ gia đình cho trình duyệt trên máy tính này.')
-                    except Exception as exc:
-                        messagebox.showerror('Không thể thêm chứng chỉ', str(exc))
+                cert_trust_status = check_server_cert_trusted_windows(Path(info['cert_path']))
+                trust_box = tk.Frame(card, bg=COLORS['subtle'], padx=12, pady=10,
+                                     highlightthickness=1, highlightbackground=COLORS['border_subtle'])
+                trust_box.pack(fill='x', pady=(0, 6))
+                if cert_trust_status == 'trusted':
+                    tk.Label(
+                        trust_box,
+                        text='✓ Trình duyệt trên máy tính này đã tin cậy chứng chỉ HTTPS gia đình (CurrentUser\\Root).',
+                        font=FONTS['body_bold'], fg=COLORS['success_ink'], bg=COLORS['subtle'],
+                        wraplength=630, justify='left',
+                    ).pack(anchor='w')
+                else:
+                    tk.Label(
+                        trust_box,
+                        text='Tin cậy HTTPS cho Microsoft Edge / Chrome trên máy tính này (khuyến nghị):',
+                        font=FONTS['body_bold'], fg=COLORS['text_primary'], bg=COLORS['subtle'],
+                        wraplength=630, justify='left',
+                    ).pack(anchor='w', pady=(0, 4))
+                    tk.Label(
+                        trust_box,
+                        text='Chưa cài chứng chỉ vào CurrentUser\\Root — nếu bỏ qua, trình duyệt sẽ hiện cảnh báo "Not secure". Nhấn nút bên dưới rồi chọn "Yes" trên hộp thoại Security Warning của Windows.',
+                        font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['subtle'],
+                        wraplength=630, justify='left',
+                    ).pack(anchor='w', pady=(0, 8))
 
-                make_button(tk, card, 'Tin cậy chứng chỉ gia đình cho trình duyệt máy này (tùy chọn)',
-                            trust_for_parent_browser, variant='outline', padx=12, pady=6).pack(anchor='w')
+                    trust_busy = {'active': False}
+
+                    def trust_for_parent_browser() -> None:
+                        if trust_busy['active']:
+                            return
+                        if not messagebox.askyesno(
+                            'Tin cậy chứng chỉ trên trình duyệt máy này?',
+                            f'Thêm chứng chỉ gia đình (OpenGuard Kids Family Server, SHA-256: {info["certificate_fingerprint"][:23]}…) vào kho chứng chỉ người dùng hiện tại (CurrentUser\\Root) để Edge/Chrome tin cậy HTTPS?\n\n'
+                            'Sau khi nhấn Yes ở đây, hãy nhấn "Yes" (Có) trên hộp thoại Security Warning của Windows.',
+                        ):
+                            return
+                        trust_busy['active'] = True
+                        set_button_enabled(trust_btn, False)
+
+                        def _trust_worker() -> None:
+                            try:
+                                install_server_cert_current_user_windows(Path(info['cert_path']), explicit_consent=True)
+                                def _ok() -> None:
+                                    trust_busy['active'] = False
+                                    messagebox.showinfo(
+                                        'Đã tin cậy chứng chỉ HTTPS',
+                                        'Đã thêm và xác minh chứng chỉ gia đình trong CurrentUser\\Root.\n\n'
+                                        'Lưu ý: Nếu Microsoft Edge hoặc Chrome đang mở sẵn, hãy đóng toàn bộ cửa sổ trình duyệt rồi mở lại để thấy biểu tượng khóa bảo mật HTTPS.',
+                                    )
+                                    render_step()
+                                safe_after(_ok)
+                            except Exception as exc:
+                                err_msg = sanitize_diagnostic_text(str(exc))
+                                def _fail() -> None:
+                                    trust_busy['active'] = False
+                                    set_button_enabled(trust_btn, True)
+                                    messagebox.showerror('Chưa tin cậy được chứng chỉ', err_msg)
+                                safe_after(_fail)
+
+                        threading.Thread(target=_trust_worker, daemon=True).start()
+
+                    trust_btn = make_button(
+                        tk, trust_box, 'Tin cậy chứng chỉ HTTPS cho trình duyệt máy này',
+                        trust_for_parent_browser, variant='soft', padx=12, pady=6,
+                    )
+                    trust_btn.pack(anchor='w')
 
         back_btn.pack(side='right', padx=(0, 8))
         back_btn.configure(command=lambda: (state.__setitem__('step', 3), render_step()))

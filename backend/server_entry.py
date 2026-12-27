@@ -6,7 +6,8 @@ Dispatches:
 - --wizard/setup : Opens the 5-step Graphical Server Setup Wizard (preserves data).
 - --tray         : Opens the Server System Tray Controller.
 - --serve        : Runs mandatory HTTPS/TLS 1.2+ Uvicorn server (backend.serve).
-- --seed-db      : Seeds clean v1 SQLite database from env (frozen internal helper).
+- --init-db      : Initializes clean production v1 SQLite database (parent only, 0 demo rows).
+- --seed-db      : Seeds demo v1 SQLite database from env (lab/testing helper).
 - --create-schema: Additive schema creation preserving existing data (frozen helper).
 - --self-check   : Read-only offline bundle integrity check (JSON report).
 """
@@ -117,6 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] in {'--serve', 'serve'}:
         from backend.serve import main as serve_main
         serve_main(args[1:])
+        return 0
+    if args and args[0] == '--init-db':
+        sys.argv = [sys.argv[0], 'init-household', *args[1:]]
+        from backend.scripts.database import main as db_main
+        db_main()
         return 0
     if args and args[0] == '--seed-db':
         sys.argv = [sys.argv[0], 'seed', *args[1:]]

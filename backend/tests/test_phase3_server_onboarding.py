@@ -172,13 +172,15 @@ def test_server_self_check_offline_and_managed_lifecycle_port_conflict_and_diagn
     finally:
         holder.close()
 
-    # 3. Redacted server diagnostics + read-only household stats
+    # 3. Redacted server diagnostics + read-only household stats (clean install = 0 children, 0 devices)
     summary = server_preflight.read_server_runtime_summary(state_dir)
-    assert summary['provisioned'] is True and summary['children'] >= 1
+    assert summary['provisioned'] is True
+    assert summary['children'] == 0 and summary['devices'] == 0 and summary['online_devices'] == 0
     mgr.last_error = 'Authorization: Bearer secret_token_123456789012345678901234567890'
     diag = server_tray.build_server_diagnostics(state_dir, 8008, mgr)
     assert 'secret_token_123456789012345678901234567890' not in diag
     assert 'Install State' in diag
+    assert 'Server Health' in diag
 
 
 def test_server_gui_and_tray_tokens_packaging_invariants_and_tk_render(tmp_path):
@@ -234,3 +236,145 @@ def test_server_gui_and_tray_tokens_packaging_invariants_and_tk_render(tmp_path)
     if proc.returncode == 42:
         pytest.skip(f'Tk display unavailable on this host: {proc.stdout.strip()}')
     assert proc.returncode == 0, f'Tk smoke failed: {proc.stderr}\n{proc.stdout}'
+
+
+def test_phase7_root_cause_regressions_pipe_deadlock_health_clean_init_and_browser_tls(tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    import subprocess
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from backend import serve
+    from backend.app import security as app_security
+
+    # 1. Architectural invariant: server_tray.py NEVER launches child server with subprocess.PIPE
+    tray_src = (ROOT / 'backend' / 'scripts' / 'server_tray.py').read_text(encoding='utf-8')
+    assert 'subprocess.PIPE' not in tray_src
+
+    # 2. Rotating runtime log file creation & rotation + redacted tail
+    log_state = tmp_path / 'log-state'
+    p1, fh1 = server_tray._open_server_runtime_log(log_state, max_bytes=128)
+    fh1.write(b'Authorization: Bearer secret_leak_abcdefghijklmnopqrstuvwxyz0123456789\n' * 4)
+    fh1.close()
+    assert p1.is_file() and p1.stat().st_size >= 128
+    p2, fh2 = server_tray._open_server_runtime_log(log_state, max_bytes=128)
+    fh2.write(b'fresh rotated line\n')
+    fh2.close()
+    assert p2 == p1
+    assert (log_state / 'logs' / 'server-runtime.log.1').is_file()
+    tail = server_tray._read_redacted_log_tail(log_state / 'logs' / 'server-runtime.log.1')
+    assert 'secret_leak_abcdefghijklmnopqrstuvwxyz0123456789' not in tail
+
+    # 3. Clean production init has 0 children & 0 devices (no Demo child), and upgrade preserves real data
+    clean_dir = tmp_path / 'clean-prod'
+    info = setup_server.ensure_household_server(
+        state_dir=clean_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.64.3'],
+        port=8008,
+        password_provider=lambda: 'CleanProdPass#2026',
+    )
+    with sqlite3.connect(clean_dir / 'ogk.db') as con:
+        assert con.execute('SELECT COUNT(*) FROM v1_accounts').fetchone()[0] == 1
+        assert con.execute('SELECT COUNT(*) FROM v1_children').fetchone()[0] == 0
+        assert con.execute('SELECT COUNT(*) FROM v1_devices').fetchone()[0] == 0
+        # Add a real child row and verify re-running setup (upgrade) preserves it untouched.
+        parent_id = con.execute('SELECT id FROM v1_accounts LIMIT 1').fetchone()[0]
+        con.execute(
+            "INSERT INTO v1_children (id, parent_id, name) VALUES (?, ?, ?)",
+            ('11111111-1111-4111-8111-111111111111', parent_id, 'real-encrypted-child'),
+        )
+        con.commit()
+
+    setup_server.ensure_household_server(
+        state_dir=clean_dir,
+        hosts=['localhost', '127.0.0.1', '192.168.64.3'],
+        port=8008,
+        password_provider=lambda: (_ for _ in ()).throw(AssertionError('Must not prompt on upgrade')),
+    )
+    with sqlite3.connect(clean_dir / 'ogk.db') as con:
+        rows = con.execute('SELECT id FROM v1_children').fetchall()
+        assert rows == [('11111111-1111-4111-8111-111111111111',)]
+
+    # 4. Genuine application-level health check distinguishes unresponsive hung listener from healthy server
+    cert_path = Path(info['cert_path'])
+    key_path = Path(info['key_path'])
+    hung_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    hung_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    hung_sock.bind(('127.0.0.1', 0))
+    hung_sock.listen(5)
+    hung_port = hung_sock.getsockname()[1]
+    try:
+        # TCP accepts in kernel backlog, but nobody reads TLS ClientHello -> must fail honestly!
+        ok, detail = server_tray.probe_server_health(hung_port, cert_path, timeout_seconds=0.6)
+        assert ok is False
+        assert detail
+    finally:
+        hung_sock.close()
+
+    # ManagedServerProcess.check_health() marks live PID unresponsive when probe fails, healthy when it passes
+    mgr = server_tray.ManagedServerProcess(state_dir=clean_dir, port=8008)
+    mgr.info = info
+    mgr._proc = SimpleNamespace(poll=lambda: None)
+    unresp = mgr.check_health(probe_fn=lambda *a, **kw: (False, 'timed out'))
+    assert unresp['state'] == 'unresponsive'
+    assert mgr.status_label() == 'unresponsive'
+    assert mgr.is_running() is True and mgr.is_healthy() is False
+
+    healthy = mgr.check_health(probe_fn=lambda *a, **kw: (True, 'HTTP 200 ok'))
+    assert healthy['state'] == 'healthy'
+    assert mgr.status_label() == 'healthy'
+    assert mgr.is_healthy() is True
+    mgr._proc = None
+
+    # 5. TLSConfig selects SelectorEventLoop on Windows and disables ANSI colors / keeps bounded keep-alive
+    cfg = serve.configuration(cert_path, key_path, port=8008)
+    assert cfg.use_colors is False
+    assert cfg.timeout_keep_alive == 15
+    monkeypatch.setattr(serve.sys, 'platform', 'win32')
+    assert cfg.get_loop_factory() is asyncio.SelectorEventLoop
+
+    # 6. RFC 5280 browser-compliant certificate extensions & thumbprint trust verification
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    cn = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
+    assert cn == 'OpenGuard Kids Family Server'
+    ku = cert.extensions.get_extension_for_oid(x509.ExtensionOID.KEY_USAGE).value
+    assert ku.digital_signature is True and ku.key_cert_sign is True
+    eku = cert.extensions.get_extension_for_oid(x509.ExtensionOID.EXTENDED_KEY_USAGE).value
+    assert x509.oid.ExtendedKeyUsageOID.SERVER_AUTH in eku
+    assert cert.extensions.get_extension_for_oid(x509.ExtensionOID.SUBJECT_KEY_IDENTIFIER) is not None
+    assert cert.extensions.get_extension_for_oid(x509.ExtensionOID.AUTHORITY_KEY_IDENTIFIER) is not None
+
+    sha1_hex = cert.fingerprint(hashes.SHA1()).hex()
+    assert server_preflight.check_server_cert_trusted_windows(
+        cert_path,
+        run_cmd=lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=f'Cert Hash(sha1): {sha1_hex}\n', stderr=''),
+        is_windows_override=True,
+    ) == 'trusted'
+    assert server_preflight.check_server_cert_trusted_windows(
+        cert_path,
+        run_cmd=lambda cmd, **kw: SimpleNamespace(returncode=1, stdout='', stderr='not found'),
+        is_windows_override=True,
+    ) == 'not_trusted'
+    with pytest.raises(RuntimeError, match='90 giây'):
+        server_preflight.install_server_cert_current_user_windows(
+            cert_path,
+            explicit_consent=True,
+            run_cmd=lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 90)),
+            is_windows_override=True,
+        )
+
+    # 7. Public network profile surfaces actionable Vietnamese guidance without opening Public firewall
+    rep_pub = server_preflight.run_server_preflight(
+        state_dir=clean_dir,
+        port=8008,
+        port_checker=lambda p: server_preflight.PortCheckResult(p, True, 'ok'),
+        udp_checker=lambda p: True,
+        adapter_provider=lambda: [server_preflight.NetworkAdapterInfo('Ethernet', '192.168.64.3', False)],
+        firewall_checker=lambda p: 'allowed',
+        public_network_checker=lambda: True,
+    )
+    assert any('Public' in w and 'Private' in w for w in rep_pub.warnings)
+
+    # 8. core_provisioned() cache resets cleanly
+    app_security.reset_core_provisioned_cache()
+    assert app_security._CORE_PROVISIONED_CACHE_KEY is None

@@ -243,8 +243,12 @@ def inspect_server_state(state_dir: Path) -> dict:
 def _db_command(subcommand: str) -> list[str]:
     """Build database administration command for both source Python and frozen OGK-Server.exe."""
     if getattr(sys, 'frozen', False):
-        flag = '--seed-db' if subcommand == 'seed' else '--create-schema'
-        return [sys.executable, flag]
+        flag_map = {
+            'init-household': '--init-db',
+            'seed': '--seed-db',
+            'create-schema': '--create-schema',
+        }
+        return [sys.executable, flag_map.get(subcommand, '--create-schema')]
     return [sys.executable, '-m', 'backend.scripts.database', subcommand]
 
 
@@ -323,14 +327,15 @@ def ensure_household_server(
         'MMT_PUBLIC_TRUST_DIR': str(public_dir),
     }
 
-    # Provision or verify clean schema without ever resetting existing data.
+    # Provision clean production household (0 children, 0 devices) or verify schema
+    # without ever resetting or overwriting existing user data.
     if not db_path.exists():
         pw = (password_provider or _prompt_parent_password)()
         if len(pw) < 10:
             raise ValueError('Parent password must be at least 10 characters')
         seed_env = {**env, 'MMT_SEED_PASSWORD': pw}
         subprocess.run(
-            _db_command('seed'),
+            _db_command('init-household'),
             env=seed_env,
             check=True,
         )

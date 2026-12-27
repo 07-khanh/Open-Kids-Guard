@@ -1274,6 +1274,23 @@ test('Phase 1 onboarding: auto-polling binding, Safety Code + full SHA-256, 1-cl
     assert.equal(stateB2.levels.coreProtection.complete, true);
     assert.equal(stateB2.levels.childPortal.complete, false);
     assert.equal(stateB2.complete, false);
+
+    // Clean initial install (0 children, 0 devices) starts honestly at 0/5 completed
+    const emptyState = computeOnboardingSteps({childrenCount: 0, devices: [], selectedDevice: null, policyPublished: false});
+    assert.equal(emptyState.completedCount, 0);
+    assert.equal(emptyState.nextIndex, 0);
+    assert.equal(emptyState.requiredComplete, false);
+    assert.equal(emptyState.awaitingInitialPolicy, false);
+
+    // Unpaired placeholder devices (enrolled: false, last_seen: null, no policy) must NOT mark pairing done
+    const placeholderDev = {id: 'placeholder-1', last_seen: null, latest_policy_version: null, has_pin: false, enrolled: false};
+    const placeholderState = computeOnboardingSteps({
+        childrenCount: 1, devices: [placeholderDev], selectedDevice: placeholderDev, policyPublished: false,
+    });
+    assert.equal(placeholderState.completedCount, 1);
+    assert.equal(placeholderState.nextIndex, 1);
+    assert.equal(placeholderState.steps[1].done, false);
+    assert.equal(placeholderState.awaitingInitialPolicy, false);
 });
 
 
