@@ -516,8 +516,12 @@ with httpx.Client(base_url=cfg['server_url'].rstrip('/'), verify=cfg['ca_file'],
             Start-Sleep -Seconds 5
             $afterRes = Invoke-PythonStdin -Exe $Python -Code $usagePy
             $usedAfter = if ($afterRes.ExitCode -eq 0) { ($afterRes.Output | ConvertFrom-Json).overall_seconds } else { -1 }
-            $ok = ($usedBefore -ge 0 -and $usedAfter -ge $usedBefore)
-            Add-Result 'M10 -3h Clock Rollback Never Replenishes Quota' $(if ($ok) { 'PASS' } else { 'FAIL' }) "used_before=${usedBefore}s; used_after=${usedAfter}s (clock restored)"
+            $deltaSec = $usedAfter - $usedBefore
+            # Monotonic counter must never decrease (no quota replenishment on -3h rollback)
+            # and must never jump by +3h (+10800s) when wall clock is restored; during an active
+            # unlocked 17s window, real elapsed usage legitimately advances by ~0..60s.
+            $ok = ($usedBefore -ge 0 -and $usedAfter -ge $usedBefore -and $deltaSec -le 60)
+            Add-Result 'M10 -3h Clock Rollback Never Replenishes Quota' $(if ($ok) { 'PASS' } else { 'FAIL' }) "used_before=${usedBefore}s; used_after=${usedAfter}s; monotonic_delta=+${deltaSec}s (clock restored)"
         }
     }
 

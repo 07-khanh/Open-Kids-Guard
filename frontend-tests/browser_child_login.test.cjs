@@ -12,7 +12,8 @@ const SYNTHETIC_DEVICE_ID = '00000000-0000-4000-8000-000000000099';
 const SYNTHETIC_CHILD_ID = '00000000-0000-4000-8000-000000000088';
 const SYNTHETIC_PIN = '654321';
 
-function findBrowserExecutable() {
+function findBrowserExecutables() {
+    const envOverride = (process.env.OGK_TEST_BROWSER || '').trim();
     const candidates = process.platform === 'darwin'
         ? [
             '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -27,7 +28,13 @@ function findBrowserExecutable() {
                 path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
             ]
             : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
-    return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
+    const ordered = envOverride ? [envOverride, ...candidates] : candidates;
+    const seen = new Set();
+    return ordered.filter(candidate => {
+        if (!candidate || seen.has(candidate) || !fs.existsSync(candidate)) return false;
+        seen.add(candidate);
+        return true;
+    });
 }
 
 function resolveDashboardImport(fromFile, specifier) {
@@ -296,13 +303,18 @@ function startTestServer() {
     });
 }
 
-async function launchHeadlessBrowser(executable) {
+async function launchHeadlessBrowser(executable, {headlessFlag = '--headless=new'} = {}) {
     const profileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ogk-browser-test-'));
     const child = spawn(executable, [
-        '--headless=new',
+        headlessFlag,
         '--disable-gpu',
         '--no-first-run',
         '--no-default-browser-check',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--no-service-autorun',
+        '--disable-features=msEdgeSidebarV2,msHubApps,StartupBoost',
         '--remote-debugging-port=0',
         `--user-data-dir=${profileDir}`,
         'about:blank',
@@ -443,8 +455,8 @@ async function launchHeadlessBrowser(executable) {
 }
 
 test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, and fails closed on broken script', async t => {
-    const browserExe = findBrowserExecutable();
-    if (!browserExe) {
+    const browserExes = findBrowserExecutables();
+    if (browserExes.length === 0) {
         t.skip('No Chrome/Edge binary installed on this host');
         return;
     }
@@ -460,16 +472,31 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
         throw err;
     }
 
-    let cdp;
-    try {
-        cdp = await launchHeadlessBrowser(browserExe);
-    } catch (err) {
+    let cdp = null;
+    const launchErrors = [];
+    for (const exe of browserExes) {
+        for (const headlessFlag of ['--headless=new', '--headless']) {
+            try {
+                cdp = await launchHeadlessBrowser(exe, {headlessFlag});
+                break;
+            } catch (err) {
+                launchErrors.push(`${path.basename(exe)} (${headlessFlag}): ${String(err.message).split('\n')[0]}`);
+                // Retry with classic --headless or next installed browser if Edge exits early (code 0).
+                if (!/Browser exited early \(0\)/i.test(String(err.message))) {
+                    break;
+                }
+            }
+        }
+        if (cdp) break;
+    }
+    if (!cdp) {
         srv.server.close();
-        if (/EPERM|EACCES|Operation not permitted|sandbox/i.test(String(err.message))) {
-            t.skip(`Headless browser launch blocked by environment: ${err.message.split('\n')[0]}`);
+        const summary = launchErrors.join(' | ');
+        if (/EPERM|EACCES|Operation not permitted|sandbox|Browser exited early \(null\)/i.test(summary)) {
+            t.skip(`Headless browser launch blocked by environment: ${summary}`);
             return;
         }
-        throw err;
+        throw new Error(`Failed to launch headless browser: ${summary}`);
     }
 
     try {
