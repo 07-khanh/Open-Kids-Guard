@@ -502,6 +502,9 @@ with httpx.Client(base_url=cfg['server_url'].rstrip('/'), verify=cfg['ca_file'],
             $beforeRes = Invoke-PythonStdin -Exe $Python -Code $usagePy
             $usedBefore = if ($beforeRes.ExitCode -eq 0) { ($beforeRes.Output | ConvertFrom-Json).overall_seconds } else { -1 }
 
+            # Measure actual monotonic elapsed duration via Stopwatch (QueryPerformanceCounter),
+            # which is immune to Set-Date wall-clock jumps, to bound active usage strictly.
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $shifted = $false
             try {
                 Set-Date -Date (Get-Date).AddHours(-3) | Out-Null
@@ -515,13 +518,16 @@ with httpx.Client(base_url=cfg['server_url'].rstrip('/'), verify=cfg['ca_file'],
             }
             Start-Sleep -Seconds 5
             $afterRes = Invoke-PythonStdin -Exe $Python -Code $usagePy
+            $sw.Stop()
+            $elapsedMonoSec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
             $usedAfter = if ($afterRes.ExitCode -eq 0) { ($afterRes.Output | ConvertFrom-Json).overall_seconds } else { -1 }
             $deltaSec = $usedAfter - $usedBefore
-            # Monotonic counter must never decrease (no quota replenishment on -3h rollback)
-            # and must never jump by +3h (+10800s) when wall clock is restored; during an active
-            # unlocked 17s window, real elapsed usage legitimately advances by ~0..60s.
-            $ok = ($usedBefore -ge 0 -and $usedAfter -ge $usedBefore -and $deltaSec -le 60)
-            Add-Result 'M10 -3h Clock Rollback Never Replenishes Quota' $(if ($ok) { 'PASS' } else { 'FAIL' }) "used_before=${usedBefore}s; used_after=${usedAfter}s; monotonic_delta=+${deltaSec}s (clock restored)"
+            # Justified bound: monotonic active usage must never decrease (zero replenishment on -3h rollback)
+            # and must stay within measured monotonic wall-free elapsed time + 5s (flush/rounding jitter),
+            # proving neither the -3h rollback nor the +3h restoration corrupts the counter.
+            $maxAllowedDelta = [int][math]::Ceiling($elapsedMonoSec) + 5
+            $ok = ($usedBefore -ge 0 -and $usedAfter -ge $usedBefore -and $deltaSec -le $maxAllowedDelta)
+            Add-Result 'M10 -3h Clock Rollback Never Replenishes Quota' $(if ($ok) { 'PASS' } else { 'FAIL' }) "used_before=${usedBefore}s; used_after=${usedAfter}s; delta=+${deltaSec}s; measured_monotonic=${elapsedMonoSec}s; max_allowed=+${maxAllowedDelta}s"
         }
     }
 

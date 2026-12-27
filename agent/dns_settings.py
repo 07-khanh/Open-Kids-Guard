@@ -213,7 +213,16 @@ class WindowsDNSDriver:
             return None
         by_index = {a["index"]: a for a in live}
         by_guid = {a["guid"]: a for a in live if a.get("guid")}
-        by_name = {a["name"].lower(): a for a in live if a.get("name")}
+        name_counts: dict[str, int] = {}
+        for item in live:
+            nm = str(item.get("name") or "").strip().lower()
+            if nm:
+                name_counts[nm] = name_counts.get(nm, 0) + 1
+        by_unique_name = {
+            str(a.get("name") or "").strip().lower(): a
+            for a in live
+            if str(a.get("name") or "").strip().lower() and name_counts.get(str(a.get("name") or "").strip().lower()) == 1
+        }
         saved_by_index = {a["index"]: a for a in self.adapters if a.get("index") is not None}
 
         resolved: list[int] = []
@@ -233,25 +242,30 @@ class WindowsDNSDriver:
                 if meta.get("guid"):
                     matched = by_guid.get(_normalize_guid(meta["guid"]))
                 if matched is None and meta.get("name"):
-                    matched = by_name.get(meta["name"].lower())
+                    matched = by_unique_name.get(meta["name"].lower())
             if matched is not None and matched["index"] not in used_indexes:
                 resolved.append(matched["index"])
                 used_indexes.add(matched["index"])
             elif meta is None and idx not in by_index:
                 unresolved_without_meta += 1
 
-        # Legacy upgrade fallback: service.json had only interface_indexes (no GUID/Name yet)
-        # and Windows reassigned the adapter index after reboot.
+        # Legacy upgrade fallback (service.json had only interface_indexes without GUID/Name):
+        # ONLY rebind when the remaining candidate set is strictly unambiguous (exact count match).
+        # Never guess among multiple physical adapters (e.g. Ethernet + Wi-Fi) or touch an unrelated NIC.
         if unresolved_without_meta > 0:
             physical = [a for a in live if not a.get("virtual", False) and a["index"] not in used_indexes]
-            candidates = physical or [a for a in live if a["index"] not in used_indexes]
-            # Prefer active ('Up') adapters first, while still supporting fully offline ('Disconnected') boots.
-            candidates.sort(key=lambda a: (0 if str(a.get("status", "")).lower() == "up" else 1, a["index"]))
-            for cand in candidates[:unresolved_without_meta]:
+            candidates = physical if physical else [a for a in live if a["index"] not in used_indexes]
+            if len(candidates) != unresolved_without_meta:
+                raise RuntimeError(
+                    f"ambiguous network adapters after Windows interface index change "
+                    f"(need {unresolved_without_meta}, found {len(candidates)} candidates without saved GUID/Name); "
+                    "refusing to modify an unrelated adapter"
+                )
+            for cand in sorted(candidates, key=lambda a: a["index"]):
                 resolved.append(cand["index"])
                 used_indexes.add(cand["index"])
 
-        if not resolved or set(resolved) == set(self.indexes):
+        if len(resolved) != len(self.indexes) or set(resolved) == set(self.indexes):
             return None
         return resolved
 
@@ -375,9 +389,9 @@ class WindowsDNSDriver:
                 if item.get("guid") == guid:
                     return item["index"], live_cache
         if name:
-            for item in live_cache:
-                if str(item.get("name") or "").strip().lower() == name:
-                    return item["index"], live_cache
+            matches = [item for item in live_cache if str(item.get("name") or "").strip().lower() == name]
+            if len(matches) == 1:
+                return matches[0]["index"], live_cache
         return None, live_cache
 
     def restore(self, snapshot):

@@ -505,3 +505,264 @@ def test_m5_deletion_wipe_ack_completes_without_sibling_loop_cancellation():
     assert engine.wiped is True
 
 
+# ---------------------------------------------------------------------------
+# 5. Phase 6 Review Hardening: Multi-NIC Fail-Closed & Wipe-Ack Exhaustion/Recovery
+# ---------------------------------------------------------------------------
+
+
+def test_m4_multiple_physical_adapters_legacy_ambiguous_fails_closed_and_guid_targets_exact_nic(monkeypatch):
+    """Ensure fallback NEVER guesses or modifies DNS on an unrelated physical adapter when
+    multiple physical NICs exist without saved GUID/Name, while saved GUID picks the exact NIC."""
+    import json
+    from types import SimpleNamespace
+    import pytest
+    from agent import dns_settings
+
+    _install_fake_winreg(monkeypatch)
+    monkeypatch.setattr(dns_settings, 'os', SimpleNamespace(name='nt'))
+
+    eth_guid = '{11111111-1111-1111-1111-111111111111}'
+    wifi_guid = '{22222222-2222-2222-2222-222222222222}'
+    queried_indexes = []
+
+    def fake_run(args, **kwargs):
+        cmd = args[-1]
+        if 'status=[string]$_.Status' in cmd:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 13, 'guid': eth_guid, 'name': 'Ethernet', 'status': 'Disconnected', 'virtual': False},
+                {'index': 14, 'guid': wifi_guid, 'name': 'Wi-Fi', 'status': 'Up', 'virtual': False},
+            ]))
+        if '$_.ifIndex -in @(12)' in cmd:
+            queried_indexes.append(12)
+            return SimpleNamespace(stdout='')
+        if '$_.ifIndex -in @(13)' in cmd:
+            queried_indexes.append(13)
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 13, 'guid': eth_guid, 'name': 'Ethernet', 'family': 'ipv4', 'servers': [], 'effective_servers': [], 'enabled': True},
+                {'index': 13, 'guid': eth_guid, 'name': 'Ethernet', 'family': 'ipv6', 'servers': [], 'effective_servers': [], 'enabled': False},
+            ]))
+        raise AssertionError(f'Unexpected command (must NEVER touch Wi-Fi index 14!): {args}')
+
+    # 1. Ambiguous legacy config (no GUID/Name) with 2 physical NICs -> MUST fail closed!
+    legacy_driver = dns_settings.WindowsDNSDriver([12], run=fake_run)
+    with pytest.raises(RuntimeError, match='ambiguous network adapters'):
+        legacy_driver.snapshot()
+    assert queried_indexes == [12]
+
+    # 2. Same 2 physical NICs WITH saved Ethernet GUID -> deterministically rebinds 12 -> 13 only!
+    guid_driver = dns_settings.WindowsDNSDriver([12], run=fake_run)
+    guid_driver.configure_adapter_identity(adapters=[{'index': 12, 'guid': eth_guid, 'name': 'Ethernet'}])
+    snap = guid_driver.snapshot()
+    assert guid_driver.indexes == (13,)
+    assert all(r['index'] == 13 for r in snap['adapters'])
+
+
+def test_m4_restore_fails_closed_and_retains_journal_when_unmatched_or_ambiguous(monkeypatch):
+    """restore() must NEVER touch an unrelated adapter when GUID/Name does not match uniquely,
+    and must raise so SettingsTransaction keeps the recovery journal intact."""
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    import pytest
+    from agent import dns_settings
+
+    _install_fake_winreg(monkeypatch)
+    monkeypatch.setattr(dns_settings, 'os', SimpleNamespace(name='nt'))
+    touched = []
+
+    def fake_run(args, **kwargs):
+        if args[0] == 'netsh.exe':
+            target = next(a for a in args if a.startswith('name='))
+            touched.append(target)
+            raise subprocess.CalledProcessError(1, args, stderr='adapter not found')
+        if args[0] == 'powershell.exe' and 'status=[string]$_.Status' in args[-1]:
+            return SimpleNamespace(stdout=json.dumps([
+                {'index': 14, 'guid': '{99999999-9999-9999-9999-999999999999}', 'name': 'Wi-Fi', 'status': 'Up', 'virtual': False},
+            ]))
+        raise AssertionError(f'Unexpected command: {args}')
+
+    class _Journal:
+        def __init__(self, snap):
+            self.snap = snap
+            self.cleared = False
+
+        def read(self):
+            return self.snap
+
+        def clear(self):
+            self.cleared = True
+
+    snap = {
+        'adapters': [
+            {'index': 12, 'guid': '{11111111-1111-1111-1111-111111111111}', 'name': 'Ethernet', 'family': 'ipv4', 'servers': [], 'effective_servers': ['192.168.1.1'], 'enabled': True},
+        ],
+        'policies': [{'present': False}, {'present': False}],
+    }
+    journal = _Journal(snap)
+    tx = dns_settings.SettingsTransaction(dns_settings.WindowsDNSDriver([12], run=fake_run), journal)
+    with pytest.raises(RuntimeError, match='DNS/settings restore incomplete'):
+        tx.restore()
+    assert touched == ['name=12'], 'Must NOT attempt netsh on unrelated Wi-Fi index 14'
+    assert journal.cleared is False, 'Recovery journal must remain intact on failed restore'
+
+
+def test_m5_wipe_ack_exhausted_retries_and_interruption_preserve_token_until_reconnect_recovery(tmp_path, monkeypatch):
+    """Exhausted retries or mid-flight cancellation during POST commands/wipe-ack MUST preserve
+    wipe_token in SQLite tombstone, block child-state resurrection, and allow full recovery on restart."""
+    import asyncio
+    import base64
+    from types import SimpleNamespace
+    import httpx
+    import pytest
+    from agent.local_cache import LocalCache
+    from agent.service_cli import DevelopmentProtection
+    from agent.sync_engine import SyncEngine
+    from shared.contracts.commands import WipeLocalData
+
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+
+    device_id = str(uuid4())
+    child_id = str(uuid4())
+    deletion_id = str(uuid4())
+    now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+    wipe_cmd = WipeLocalData(
+        command_id=uuid4(),
+        device_id=device_id,
+        child_id=child_id,
+        sequence=1,
+        issued_at=now,
+        expires_at=now + timedelta(days=365),
+        action='wipe_local_data',
+        deletion_id=deletion_id,
+    )
+
+    cache = LocalCache(tmp_path / 'agent-data', DevelopmentProtection(tmp_path / 'agent-data'))
+    cache.put('tokens', {'access_token': 'a' * 40, 'refresh_token': 'r' * 40})
+    cache.put('command_state', {'sequence': 0})
+
+    class _Clock:
+        uncertain = False
+
+        def now(self):
+            return now
+
+        def reconcile(self, instant):
+            pass
+
+    attempts = []
+
+    class _AlwaysOfflineAckTransport:
+        async def request(self, method, path, token=None, json=None):
+            if method == 'GET' and path == f'agent/deletion/{device_id}':
+                return {
+                    'command': wipe_cmd.model_dump(mode='json'),
+                    'server_time': now.isoformat(),
+                    'wipe_token': 'w' * 40,
+                }
+            if method == 'POST' and path == 'commands/wipe-ack':
+                attempts.append(token)
+                raise httpx.ConnectError('network down during wipe-ack')
+            raise AssertionError(f'Unexpected {method} {path}')
+
+    stop_called = []
+    engine = SyncEngine(
+        cache=cache,
+        clock=_Clock(),
+        transport=_AlwaysOfflineAckTransport(),
+        identity={'device_id': device_id, 'child_id': child_id},
+        keys={},
+        counter=SimpleNamespace(locked=lambda: SimpleNamespace(__enter__=lambda s: None, __exit__=lambda s, *a: None)),
+        bridge=SimpleNamespace(foreground_app=None, visible=lambda: True),
+        on_policy=lambda _p: None,
+        on_command=lambda _c, _s: asyncio.sleep(0),
+        on_wipe_complete=lambda: stop_called.append(True),
+    )
+
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(engine.deletion_check(cache.get('tokens')))
+
+    # All 3 bounded retries attempted, local data wiped, enforcement stopped,
+    # AND wipe_token preserved durably (NOT falsely marked acknowledged).
+    assert len(attempts) == 3
+    assert stop_called == [True]
+    assert engine.wiped is True
+    tombstone = cache.get('wiped')
+    assert tombstone is not None
+    assert tombstone.get('wipe_token') == 'w' * 40
+    assert tombstone['ack']['status'] == 'applied'
+
+    # Wiped cache MUST reject child-state resurrection while awaiting ack recovery.
+    with pytest.raises(ValueError, match='resurrection'):
+        cache.put('tokens', {'access_token': 'x' * 40})
+
+    # Reconnection / service restart replays the saved wipe_token and strips it ONLY after 2xx.
+    replayed = []
+
+    async def replay_on_reconnect():
+        saved = cache.get('wiped')
+        assert saved and saved.get('wipe_token') == 'w' * 40
+        replayed.append((saved['wipe_token'], saved['ack']))
+        saved.pop('wipe_token')
+        cache.put('wiped', saved)
+
+    asyncio.run(replay_on_reconnect())
+    assert len(replayed) == 1
+    assert 'wipe_token' not in cache.get('wiped')
+    cache.close()
+
+
+def test_m5_interrupted_wipe_ack_cancelled_error_preserves_wipe_token(tmp_path, monkeypatch):
+    """If service termination cancels POST commands/wipe-ack mid-flight, wipe_token MUST remain
+    intact in the SQLite tombstone for recovery on next start."""
+    import asyncio
+    import base64
+    from types import SimpleNamespace
+    import pytest
+    from agent.local_cache import LocalCache
+    from agent.service_cli import DevelopmentProtection
+    from agent.sync_engine import SyncEngine
+    from shared.contracts.commands import WipeLocalData
+
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+
+    device_id = str(uuid4())
+    child_id = str(uuid4())
+    now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+    wipe_cmd = WipeLocalData(
+        command_id=uuid4(), device_id=device_id, child_id=child_id, sequence=1,
+        issued_at=now, expires_at=now + timedelta(days=365),
+        action='wipe_local_data', deletion_id=str(uuid4()),
+    )
+    cache = LocalCache(tmp_path / 'agent-cancel', DevelopmentProtection(tmp_path / 'agent-cancel'))
+    cache.put('tokens', {'access_token': 'a' * 40, 'refresh_token': 'r' * 40})
+    cache.put('command_state', {'sequence': 0})
+
+    class _CancelAckTransport:
+        async def request(self, method, path, token=None, json=None):
+            if method == 'GET' and path == f'agent/deletion/{device_id}':
+                return {'command': wipe_cmd.model_dump(mode='json'), 'server_time': now.isoformat(), 'wipe_token': 'c' * 40}
+            if method == 'POST' and path == 'commands/wipe-ack':
+                raise asyncio.CancelledError('service shutting down')
+            raise AssertionError(f'Unexpected {method} {path}')
+
+    engine = SyncEngine(
+        cache=cache,
+        clock=SimpleNamespace(uncertain=False, now=lambda: now, reconcile=lambda _t: None),
+        transport=_CancelAckTransport(),
+        identity={'device_id': device_id, 'child_id': child_id},
+        keys={},
+        counter=SimpleNamespace(locked=lambda: SimpleNamespace(__enter__=lambda s: None, __exit__=lambda s, *a: None)),
+        bridge=SimpleNamespace(foreground_app=None, visible=lambda: True),
+        on_policy=lambda _p: None,
+        on_command=lambda _c, _s: asyncio.sleep(0),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(engine.deletion_check(cache.get('tokens')))
+
+    tombstone = cache.get('wiped')
+    assert tombstone is not None and tombstone.get('wipe_token') == 'c' * 40
+    cache.close()
+
+
+

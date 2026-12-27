@@ -12,29 +12,43 @@ const SYNTHETIC_DEVICE_ID = '00000000-0000-4000-8000-000000000099';
 const SYNTHETIC_CHILD_ID = '00000000-0000-4000-8000-000000000088';
 const SYNTHETIC_PIN = '654321';
 
-function findBrowserExecutables() {
+function findBrowserTargets() {
     const envOverride = (process.env.OGK_TEST_BROWSER || '').trim();
-    const candidates = process.platform === 'darwin'
+    if (envOverride) {
+        return fs.existsSync(envOverride) ? [{label: path.basename(envOverride), executable: envOverride}] : [];
+    }
+    const groups = process.platform === 'darwin'
         ? [
-            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+            {label: 'Chrome', paths: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium']},
+            {label: 'Edge', paths: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']},
         ]
         : process.platform === 'win32'
             ? [
-                path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft\\Edge\\Application\\msedge.exe'),
-                path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft\\Edge\\Application\\msedge.exe'),
-                path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
-                path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+                {
+                    label: 'Edge',
+                    paths: [
+                        path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft\\Edge\\Application\\msedge.exe'),
+                        path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft\\Edge\\Application\\msedge.exe'),
+                    ],
+                },
+                {
+                    label: 'Chrome',
+                    paths: [
+                        path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+                        path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+                    ],
+                },
             ]
-            : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
-    const ordered = envOverride ? [envOverride, ...candidates] : candidates;
-    const seen = new Set();
-    return ordered.filter(candidate => {
-        if (!candidate || seen.has(candidate) || !fs.existsSync(candidate)) return false;
-        seen.add(candidate);
-        return true;
-    });
+            : [
+                {label: 'Chrome', paths: ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']},
+                {label: 'Edge', paths: ['/usr/bin/microsoft-edge']},
+            ];
+    const found = [];
+    for (const group of groups) {
+        const exe = group.paths.find(p => p && fs.existsSync(p));
+        if (exe) found.push({label: group.label, executable: exe});
+    }
+    return found;
 }
 
 function resolveDashboardImport(fromFile, specifier) {
@@ -454,13 +468,22 @@ async function launchHeadlessBrowser(executable, {headlessFlag = '--headless=new
     return {send, on, evalJs, waitFor, waitUntil, navigateAndWait, exceptions, close};
 }
 
-test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, and fails closed on broken script', async t => {
-    const browserExes = findBrowserExecutables();
-    if (browserExes.length === 0) {
-        t.skip('No Chrome/Edge binary installed on this host');
-        return;
+async function launchSameBrowser(executable) {
+    const errors = [];
+    for (const headlessFlag of ['--headless=new', '--headless']) {
+        try {
+            return await launchHeadlessBrowser(executable, {headlessFlag});
+        } catch (err) {
+            errors.push(`${path.basename(executable)} (${headlessFlag}): ${String(err.message).split('\n')[0]}`);
+            if (!/Browser exited early \(0\)/i.test(String(err.message))) {
+                break;
+            }
+        }
     }
+    throw new Error(errors.join(' | '));
+}
 
+async function runBrowserDashboardVerification(t, browserLabel, browserExe) {
     let srv;
     try {
         srv = await startTestServer();
@@ -472,31 +495,16 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
         throw err;
     }
 
-    let cdp = null;
-    const launchErrors = [];
-    for (const exe of browserExes) {
-        for (const headlessFlag of ['--headless=new', '--headless']) {
-            try {
-                cdp = await launchHeadlessBrowser(exe, {headlessFlag});
-                break;
-            } catch (err) {
-                launchErrors.push(`${path.basename(exe)} (${headlessFlag}): ${String(err.message).split('\n')[0]}`);
-                // Retry with classic --headless or next installed browser if Edge exits early (code 0).
-                if (!/Browser exited early \(0\)/i.test(String(err.message))) {
-                    break;
-                }
-            }
-        }
-        if (cdp) break;
-    }
-    if (!cdp) {
+    let cdp;
+    try {
+        cdp = await launchSameBrowser(browserExe);
+    } catch (err) {
         srv.server.close();
-        const summary = launchErrors.join(' | ');
-        if (/EPERM|EACCES|Operation not permitted|sandbox|Browser exited early \(null\)/i.test(summary)) {
-            t.skip(`Headless browser launch blocked by environment: ${summary}`);
+        if (/EPERM|EACCES|Operation not permitted|sandbox|Browser exited early \(null\)/i.test(String(err.message))) {
+            t.skip(`[${browserLabel}] Headless browser launch blocked by environment: ${err.message}`);
             return;
         }
-        throw new Error(`Failed to launch headless browser: ${summary}`);
+        throw new Error(`[${browserLabel}] Failed to launch headless browser: ${err.message}`);
     }
 
     try {
@@ -658,4 +666,19 @@ test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, an
         srv.server.closeAllConnections?.();
         await new Promise(resolve => srv.server.close(resolve));
     }
-});
+}
+
+const installedBrowsers = findBrowserTargets();
+if (installedBrowsers.length === 0) {
+    test('real browser loads /child/ modules cleanly, logs in via POST with CSRF, and fails closed on broken script', t => {
+        t.skip('No Chrome/Edge binary installed on this host');
+    });
+} else {
+    // Verify each installed browser (e.g. Edge and Chrome) independently so a Chrome pass
+    // can NEVER mask an Edge failure.
+    for (const target of installedBrowsers) {
+        test(`real browser [${target.label}] loads /child/ modules cleanly, logs in via POST with CSRF, and fails closed on broken script`, async t => {
+            await runBrowserDashboardVerification(t, target.label, target.executable);
+        });
+    }
+}
