@@ -2,9 +2,10 @@
 setlocal EnableExtensions
 
 rem ==========================================================================
-rem OpenGuard Kids (OGK-Agent) - Double-Click Windows Setup Launcher
+rem OpenGuard Kids (OGK-Agent) - Fallback Double-Click Windows Setup Launcher
 rem Pure ASCII for maximum compatibility across Windows 10/11 code pages.
-rem Preserves UAC Administrator elevation; embeds zero credentials or keys.
+rem All special cmd.exe characters (& and parentheses inside IF blocks) are
+rem properly escaped. Preserves UAC elevation; embeds zero credentials/keys.
 rem ==========================================================================
 
 set "SCRIPT_DIR=%~dp0"
@@ -32,33 +33,36 @@ cd /d "%WORK_DIR%"
 :MENU
 cls
 echo ========================================================================
-echo   OpenGuard Kids (OGK-Agent) - Cai Dat & Quan Ly May Con (Windows)
+echo   OpenGuard Kids ^(OGK-Agent^) - Cai Dat ^& Quan Ly May Con ^(Windows^)
 echo ========================================================================
 echo.
 echo   Thu muc du an: %REPO_ROOT%
 echo   Cong cu cai dat: %INSTALL_PS1%
 echo.
 if exist "%LOCAL_BUNDLE_EXE%" (
-    echo   [OK] Da tim thay goi phan mem: dist\OGK-Agent\OGK-Agent.exe
+    echo   [OK] Da tim thay goi phan mem: %LOCAL_BUNDLE_EXE%
 ) else (
-    echo   [CHU Y] Chua thay dist\OGK-Agent\OGK-Agent.exe
+    echo   [CHU Y] Chua thay OGK-Agent.exe trong goi cai dat.
     echo           Neu cai tu ma nguon, hay build truoc bang: packaging\build-windows.ps1
 )
 echo.
 echo   Chon thao tac:
-echo     [1] Cai dat moi + Huong dan ghep doi (First-time Install ^& Setup Wizard)
-echo     [2] Cap nhat ban moi an toan (Safe Update - giu nguyen cau hinh/du lieu)
-echo     [3] Kiem tra trang thai dich vu OGKAgentService ^& Nhat ky chan doan
-echo     [4] Go cai dat sach ^& Khoi phuc DNS he thong (Clean Uninstall)
-echo     [5] Thoat
+echo     [1] Cai dat moi + Huong dan ghep doi ^(First-time Install ^& Setup Wizard^)
+echo     [2] Cap nhat ban moi an toan ^(Safe Update - giu nguyen cau hinh/du lieu^)
+echo     [3] Kiem tra suc khoe dich vu OGKAgentService ^& Nhat ky chan doan
+echo     [4] Mo cong cu Bao tri, Sua chua ^& Tien ich trinh duyet ^(Maintenance GUI^)
+echo     [5] Go cai dat sach ^& Khoi phuc DNS he thong ^(Clean Uninstall^)
+echo     [6] Thoat
 echo.
-set /p "CHOICE=Nhap lua chon (1-5): "
+set "CHOICE="
+set /p "CHOICE=Nhap lua chon (1-6): "
 
 if "%CHOICE%"=="1" goto DO_INSTALL
 if "%CHOICE%"=="2" goto DO_UPDATE
 if "%CHOICE%"=="3" goto DO_STATUS
-if "%CHOICE%"=="4" goto DO_UNINSTALL
-if "%CHOICE%"=="5" exit /b 0
+if "%CHOICE%"=="4" goto DO_MAINTENANCE
+if "%CHOICE%"=="5" goto DO_UNINSTALL
+if "%CHOICE%"=="6" exit /b 0
 echo Lua chon khong hop le.
 pause
 goto MENU
@@ -74,22 +78,24 @@ if not exist "%INSTALL_PS1%" (
     goto MENU
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Install -Source "%BUNDLE_DIR%" -SkipWizard
-if not "%errorlevel%"=="0" (
+set "INST_RC=%errorlevel%"
+if not "%INST_RC%"=="0" (
     echo.
-    echo [LOI] Qua trinh cai dat khong thanh cong (exit code %errorlevel%).
+    echo [LOI] Qua trinh cai dat khong thanh cong - ma loi %INST_RC%.
     pause
     goto MENU
 )
 echo.
 echo ------------------------------------------------------------------------
-echo  BUOC 2: Huong dan ghep doi may con (Certificate Pinning ^& Pairing Code)
+echo  BUOC 2: Huong dan ghep doi may con ^(Certificate Pinning ^& Pairing Code^)
 echo ------------------------------------------------------------------------
 echo  Chuan bi san tu may chu phu huynh:
-echo    - Dia chi may chu HTTPS (vi du: https://192.168.1.10:8008/api/v1)
-echo    - Tep chung chi CA (ca.pem) va doi chieu van tay SHA-256
-echo    - Ma ghep doi 8 ky tu tao tren Dashboard phu huynh (hieu luc 10 phut)
+echo    - Dia chi may chu HTTPS ^(vi du: https://192.168.1.10:8008/api/v1^)
+echo    - Tep public-trust.zip va doi chieu Ma doi chieu nhanh + SHA-256 day du
+echo    - Ma ghep doi 8 ky tu tao tren Bang dieu khien phu huynh ^(hieu luc 10 phut^)
 echo.
-set /p "RUN_SETUP=Ban co muon chay trinh huong dan ghep doi ngay bay gio? (Y/N): "
+set "RUN_SETUP=Y"
+set /p "RUN_SETUP=Ban co muon mo trinh huong dan ghep doi 4 buoc ngay bay gio? (Y/N) [Y]: "
 if /i "%RUN_SETUP%"=="Y" (
     if exist "%INSTALLED_EXE%" (
         "%INSTALLED_EXE%" setup
@@ -104,11 +110,12 @@ goto MENU
 :DO_UPDATE
 echo.
 echo ------------------------------------------------------------------------
-echo  Cap nhat OGK-Agent an toan (giu nguyen C:\ProgramData\OGK-Agent)
+echo  Cap nhat OGK-Agent an toan ^(giu nguyen C:\ProgramData\OGK-Agent^)
 echo ------------------------------------------------------------------------
-powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Update -Source "%BUNDLE_DIR%"
-if not "%errorlevel%"=="0" (
-    echo [LOI] Cap nhat that bai (exit code %errorlevel%).
+powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Update -Source "%BUNDLE_DIR%" -UseVersionedRelease
+set "UPD_RC=%errorlevel%"
+if not "%UPD_RC%"=="0" (
+    echo [LOI] Cap nhat that bai - ma loi %UPD_RC%.
 ) else (
     echo [OK] Cap nhat thanh cong va dich vu OGKAgentService da khoi dong lai.
 )
@@ -119,11 +126,24 @@ goto MENU
 :DO_STATUS
 echo.
 echo ------------------------------------------------------------------------
-echo  Trang thai dich vu OGKAgentService ^& Tien trinh dang chay
+echo  Kiem tra suc khoe dich vu OGKAgentService ^& Tien trinh dang chay
 echo ------------------------------------------------------------------------
-powershell -NoProfile -Command "Get-Service OGKAgentService -ErrorAction SilentlyContinue | Format-Table Status, Name, DisplayName -AutoSize; Get-Process OGK-Agent -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, SessionId, StartTime -AutoSize; $log='C:\ProgramData\OGK-Agent\startup-diagnostics.log'; if (Test-Path $log) { Write-Host '--- 15 dong cuoi startup-diagnostics.log ---'; Get-Content $log -Tail 15 } else { Write-Host 'Chua co startup-diagnostics.log' }"
+if exist "%INSTALLED_EXE%" (
+    "%INSTALLED_EXE%" health-check
+) else (
+    powershell -NoProfile -Command "Get-Service OGKAgentService -ErrorAction SilentlyContinue | Format-Table Status, Name, DisplayName -AutoSize"
+)
 echo.
 pause
+goto MENU
+
+:DO_MAINTENANCE
+if exist "%INSTALLED_EXE%" (
+    "%INSTALLED_EXE%" maintenance
+) else (
+    echo [LOI] Chua cai dat %INSTALLED_EXE%
+    pause
+)
 goto MENU
 
 :DO_UNINSTALL
@@ -131,20 +151,19 @@ echo.
 echo ------------------------------------------------------------------------
 echo  Go cai dat sach OGK-Agent va khoi phuc cau hinh DNS he thong
 echo ------------------------------------------------------------------------
-set /p "CONFIRM_UN=Ban chac chan muon dung va go OGKAgentService? (Y/N): "
+set "CONFIRM_UN="
+set /p "CONFIRM_UN=Ban chac chan muon dung, go OGKAgentService va khoi phuc DNS? (Y/N): "
 if /i not "%CONFIRM_UN%"=="Y" goto MENU
-if exist "%INSTALLED_EXE%" (
-    "%INSTALLED_EXE%" stop
-    "%INSTALLED_EXE%" remove
+if exist "%INSTALL_PS1%" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Uninstall
+) else if exist "%INSTALLED_EXE%" (
+    "%INSTALLED_EXE%" maintenance --headless-uninstall
 ) else (
     sc.exe stop OGKAgentService >nul 2>&1
     sc.exe delete OGKAgentService >nul 2>&1
 )
 echo.
-echo [OK] Da dung va go dich vu OGKAgentService.
-echo De xoa hoan toan tep chuong trinh va bo dem (sau khi khoi dong lai), xoa thu muc:
-echo   - C:\Program Files\OGK-Agent
-echo   - C:\ProgramData\OGK-Agent
+echo [OK] Da hoan tat dung/go dich vu va khoi phuc DNS he thong.
 echo.
 pause
 goto MENU

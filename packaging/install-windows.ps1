@@ -28,14 +28,17 @@ routine parent installation and upgrades while strictly preserving:
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Auto', 'Install', 'Update')]
+    [ValidateSet('Auto', 'Install', 'Update', 'Uninstall')]
     [string]$Mode = 'Auto',
     [string]$Source = 'dist\OGK-Agent',
     [string]$InstallRoot = 'C:\Program Files\OGK-Agent',
     [string]$ServiceName = 'OGKAgentService',
     [string]$TrustDir = '',
     [switch]$UseVersionedRelease,
+    [switch]$DisableVersionedRelease,
     [switch]$PrepareRebootOnLock,
+    [switch]$RemoveData,
+    [switch]$KeepInstallDir,
     [switch]$SkipWizard,
     [switch]$NoStart,
     [switch]$SkipTkCheck,
@@ -213,11 +216,126 @@ function Stop-AgentServiceAndProcesses {
     Write-Host 'Confirmed zero remaining OGK-Agent processes.'
 }
 
+function Resolve-InstalledAgentExe {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    $cim = Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -ErrorAction SilentlyContinue
+    if ($null -ne $cim -and -not [string]::IsNullOrWhiteSpace($cim.PathName)) {
+        $raw = $cim.PathName.Trim()
+        if ($raw.StartsWith('"')) {
+            $endQuote = $raw.IndexOf('"', 1)
+            if ($endQuote -gt 1) { $raw = $raw.Substring(1, $endQuote - 1) }
+        } else {
+            $raw = ($raw -split '\s+')[0]
+        }
+        if (Test-Path -LiteralPath $raw -PathType Leaf) {
+            return $raw
+        }
+    }
+    $marker = Join-Path $RootDir 'active-release.txt'
+    if (Test-Path -LiteralPath $marker -PathType Leaf) {
+        $marked = (Get-Content -LiteralPath $marker -TotalCount 1 -ErrorAction SilentlyContinue)
+        if (-not [string]::IsNullOrWhiteSpace($marked) -and (Test-Path -LiteralPath $marked.Trim() -PathType Leaf)) {
+            return $marked.Trim()
+        }
+    }
+    $rootExe = Join-Path $RootDir 'OGK-Agent.exe'
+    if (Test-Path -LiteralPath $rootExe -PathType Leaf) {
+        return $rootExe
+    }
+    $releasesDir = Join-Path $RootDir 'releases'
+    if (Test-Path -LiteralPath $releasesDir -PathType Container) {
+        $latest = Get-ChildItem -LiteralPath $releasesDir -Directory | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($null -ne $latest) {
+            $candidate = Join-Path $latest.FullName 'OGK-Agent.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return $candidate
+            }
+        }
+    }
+    return ''
+}
+
 # 1. Explicit Administrator check (never silent UAC bypass).
 if (-not (Test-IsAdministrator)) {
     [Console]::Error.WriteLine('ERROR: This installer requires an elevated Administrator PowerShell window.')
     [Console]::Error.WriteLine('Right-click PowerShell -> "Run as administrator", verify the script, then run it again.')
     exit 1
+}
+
+$rootFull = Get-NormalizedDirPath -Path $InstallRoot
+$programDataDir = if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { 'C:\ProgramData' } else { $env:ProgramData }
+$agentProgramData = Join-Path $programDataDir 'OGK-Agent'
+if (Test-PathOverlap -PathA $rootFull -PathB $programDataDir) {
+    throw "Refusing to operate on binaries inside ProgramData ($programDataDir)."
+}
+
+# --- Clean Uninstall path (DNS/DoH restoration + cert ownership check BEFORE file removal) ---
+if ($Mode -eq 'Uninstall') {
+    Write-Host "Mode:               Uninstall"
+    Write-Host "Install root:       $rootFull"
+    Write-Host "Data directory:     $agentProgramData (RemoveData=$RemoveData)"
+
+    $installedExe = Resolve-InstalledAgentExe -RootDir $rootFull -Name $ServiceName
+    if (-not [string]::IsNullOrWhiteSpace($installedExe)) {
+        $uninstallArgs = @('maintenance', '--headless-uninstall')
+        if ($RemoveData) {
+            $uninstallArgs += '--remove-data'
+        }
+        Write-Host "Running safe uninstall & DNS restoration: $installedExe $($uninstallArgs -join ' ')"
+        & $installedExe @uninstallArgs
+        $rc = $LASTEXITCODE
+        if ($rc -eq 2) {
+            [Console]::Error.WriteLine('')
+            [Console]::Error.WriteLine('WARNING: DNS/DoH restoration was incomplete or failed (exit code 2).')
+            [Console]::Error.WriteLine("Preserving $agentProgramData and dns-settings-journal.json so DNS can still be restored safely.")
+            [Console]::Error.WriteLine('Open Maintenance & Repair (OGK-Agent.exe maintenance) or restore DNS in Windows Network Settings before deleting data.')
+            exit 2
+        }
+        if ($rc -ne 0) {
+            [Console]::Error.WriteLine("ERROR: Safe uninstall routine failed with exit code $rc. Preserving files for recovery.")
+            exit $rc
+        }
+    } else {
+        Write-Warning "OGK-Agent.exe not found under $rootFull; stopping service if present."
+        Stop-AgentServiceAndProcesses -Name $ServiceName
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($null -ne $svc) {
+            & sc.exe delete $ServiceName | Out-Null
+        }
+    }
+
+    Stop-AgentServiceAndProcesses -Name $ServiceName
+    if (Test-Path -LiteralPath $rootFull -PathType Container) {
+        if ($KeepInstallDir) {
+            # Called from Inno Setup uninstaller (unins000.exe lives inside $rootFull):
+            # remove staged binaries & releases while leaving unins000.* and scripts\ for Inno Setup.
+            foreach ($sub in @('_internal', 'releases')) {
+                $subPath = Join-Path $rootFull $sub
+                if ((Test-Path -LiteralPath $subPath -PathType Container) -and (@(Find-LockedFiles -Directory $subPath).Count -eq 0)) {
+                    Remove-Item -LiteralPath $subPath -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            foreach ($fileName in @('OGK-Agent.exe', 'active-release.txt')) {
+                $filePath = Join-Path $rootFull $fileName
+                if (Test-Path -LiteralPath $filePath -PathType Leaf) {
+                    Remove-Item -LiteralPath $filePath -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } elseif (-not (Test-PathOverlap -PathA (Get-Location).Path -PathB $rootFull)) {
+            $locked = @(Find-LockedFiles -Directory $rootFull)
+            if ($locked.Count -eq 0) {
+                Remove-Item -LiteralPath $rootFull -Recurse -Force -ErrorAction SilentlyContinue
+                Write-Host "Removed installation binaries at $rootFull."
+            } else {
+                Write-Warning "Some files under $rootFull are still locked by Windows (e.g. EventLog); they will clear after reboot."
+            }
+        }
+    }
+    Write-Host 'Clean uninstall completed.'
+    exit 0
 }
 
 $resolvedSource = $Source
@@ -231,18 +349,12 @@ if (-not [System.IO.Path]::IsPathRooted($resolvedSource)) {
     }
 }
 $sourceFull = Get-NormalizedDirPath -Path $resolvedSource
-$rootFull = Get-NormalizedDirPath -Path $InstallRoot
 $sourceExe = Join-Path $sourceFull 'OGK-Agent.exe'
 
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
     throw "Source bundle executable not found: $sourceExe. Build with packaging\build-windows.ps1 first."
 }
 
-$programDataDir = if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { 'C:\ProgramData' } else { $env:ProgramData }
-$agentProgramData = Join-Path $programDataDir 'OGK-Agent'
-if (Test-PathOverlap -PathA $rootFull -PathB $programDataDir) {
-    throw "Refusing to install binaries inside ProgramData ($programDataDir)."
-}
 if (Test-PathOverlap -PathA $sourceFull -PathB $rootFull) {
     throw "Source ($sourceFull) and InstallRoot ($rootFull) must not overlap."
 }
@@ -271,7 +383,7 @@ if ($effectiveMode -eq 'Install') {
         New-Item -ItemType Directory -Path $rootFull -Force | Out-Null
     }
     Set-InstallDirectoryAcls -TargetDir $rootFull
-    & robocopy.exe $sourceFull $rootFull /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP
+    & robocopy.exe $sourceFull $rootFull /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP /XF 'unins*.exe' 'unins*.dat' 'active-release.txt' /XD 'scripts' 'releases'
     if ($LASTEXITCODE -ge 8) {
         throw "robocopy failed during fresh install (exit code $LASTEXITCODE)."
     }
@@ -281,6 +393,7 @@ if ($effectiveMode -eq 'Install') {
         throw "Installed OGK-Agent.exe hash mismatch ($installedHash != $sourceExeHash)."
     }
     Invoke-BundleSelfCheck -ExePath $installedExe -Label 'installed'
+    Set-Content -Path (Join-Path $rootFull 'active-release.txt') -Value $installedExe -Encoding Ascii
     Write-Host "Fresh installation verified at $rootFull."
 
     if (-not $SkipWizard) {
@@ -322,7 +435,8 @@ if ($lockedFiles.Count -gt 0) {
     Write-Host 'Supplemental diagnostic (tasklist /m servicemanager.pyd):'
     Write-Host (Get-ServiceManagerModuleDiagnostic)
 
-    if (-not $UseVersionedRelease) {
+    $allowVersioned = $UseVersionedRelease -or (-not $DisableVersionedRelease -and -not $PrepareRebootOnLock)
+    if (-not $allowVersioned) {
         if ($PrepareRebootOnLock -and $originalStartup -eq 'Automatic' -and $null -ne $existingService) {
             Write-Host "Switching $ServiceName startup to Manual (-PrepareRebootOnLock) so reboot does not re-lock servicemanager.pyd..."
             Set-Service -Name $ServiceName -StartupType Manual -ErrorAction Stop
@@ -344,53 +458,71 @@ if ($lockedFiles.Count -gt 0) {
     Write-Host "Installing into immutable versioned release directory: $targetDir"
 }
 
-& robocopy.exe $sourceFull $targetDir /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP
-if ($LASTEXITCODE -ge 8) {
-    throw "robocopy failed (exit code $LASTEXITCODE). Service will NOT be started."
-}
+$isVersionedRelease = ($targetDir -ne $rootFull)
+try {
+    if ($isVersionedRelease) {
+        & robocopy.exe $sourceFull $targetDir /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP
+    } else {
+        & robocopy.exe $sourceFull $targetDir /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP /XF 'unins*.exe' 'unins*.dat' 'active-release.txt' /XD 'scripts' 'releases'
+    }
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy failed (exit code $LASTEXITCODE). Service will NOT be started."
+    }
 
-$destExe = Join-Path $targetDir 'OGK-Agent.exe'
-$destHash = (Get-FileHash -LiteralPath $destExe -Algorithm SHA256).Hash
-if ($destHash -ne $sourceExeHash) {
-    throw "Installed OGK-Agent.exe SHA-256 mismatch ($destHash != $sourceExeHash). Service will NOT be started."
-}
-Invoke-BundleSelfCheck -ExePath $destExe -Label 'installed'
+    $destExe = Join-Path $targetDir 'OGK-Agent.exe'
+    $destHash = (Get-FileHash -LiteralPath $destExe -Algorithm SHA256).Hash
+    if ($destHash -ne $sourceExeHash) {
+        throw "Installed OGK-Agent.exe SHA-256 mismatch ($destHash != $sourceExeHash). Service will NOT be started."
+    }
+    Invoke-BundleSelfCheck -ExePath $destExe -Label 'installed'
+    Set-Content -Path (Join-Path $rootFull 'active-release.txt') -Value $destExe -Encoding Ascii
 
-if ($null -ne $existingService) {
-    if ($targetDir -ne $rootFull) {
-        Write-Host "Repointing $ServiceName to new immutable release executable: $destExe"
-        & $destExe --startup auto update
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to update $ServiceName to $destExe (exit code $LASTEXITCODE)."
-        }
-        # Best-effort cleanup of older UNLOCKED release folders only.
-        $releasesRoot = Join-Path $rootFull 'releases'
-        if (Test-Path -LiteralPath $releasesRoot -PathType Container) {
-            foreach ($old in @(Get-ChildItem -LiteralPath $releasesRoot -Directory)) {
-                if ($old.FullName -eq $targetDir) { continue }
-                if (@(Find-LockedFiles -Directory $old.FullName).Count -eq 0) {
-                    Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    if ($null -ne $existingService) {
+        if ($isVersionedRelease) {
+            Write-Host "Repointing $ServiceName to new immutable release executable: $destExe"
+            & $destExe --startup auto update
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to update $ServiceName to $destExe (exit code $LASTEXITCODE)."
+            }
+            # Best-effort cleanup of older UNLOCKED release folders only.
+            $releasesRoot = Join-Path $rootFull 'releases'
+            if (Test-Path -LiteralPath $releasesRoot -PathType Container) {
+                foreach ($old in @(Get-ChildItem -LiteralPath $releasesRoot -Directory)) {
+                    if ($old.FullName -eq $targetDir) { continue }
+                    if (@(Find-LockedFiles -Directory $old.FullName).Count -eq 0) {
+                        Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                    }
                 }
             }
         }
-    }
-    Set-SafeScmRecovery -Name $ServiceName
-    if ($originalStartup -ne 'Disabled') {
-        Set-Service -Name $ServiceName -StartupType $originalStartup -ErrorAction Stop
-    }
-    if (-not $NoStart -and $originalStartup -ne 'Disabled') {
-        Write-Host "Starting $ServiceName..."
-        $existingService.Refresh()
-        $existingService.Start()
-        $existingService.WaitForStatus(
-            [System.ServiceProcess.ServiceControllerStatus]::Running,
-            [TimeSpan]::FromSeconds($StartTimeoutSeconds)
-        )
-        Write-Host "Update complete: $ServiceName is Running from $destExe; $agentProgramData preserved."
+        Set-SafeScmRecovery -Name $ServiceName
+        if ($originalStartup -ne 'Disabled') {
+            Set-Service -Name $ServiceName -StartupType $originalStartup -ErrorAction Stop
+        }
+        if (-not $NoStart -and $originalStartup -ne 'Disabled') {
+            Write-Host "Starting $ServiceName..."
+            $existingService.Refresh()
+            $existingService.Start()
+            $existingService.WaitForStatus(
+                [System.ServiceProcess.ServiceControllerStatus]::Running,
+                [TimeSpan]::FromSeconds($StartTimeoutSeconds)
+            )
+            Write-Host "Update complete: $ServiceName is Running from $destExe; $agentProgramData preserved."
+        } else {
+            Write-Host "Update verified at $destExe; $ServiceName left Stopped (-NoStart)."
+        }
     } else {
-        Write-Host "Update verified at $destExe; $ServiceName left Stopped (-NoStart)."
+        Write-Host "Update verified at $destExe (no existing SCM service registered yet)."
     }
-} else {
-    Write-Host "Update verified at $destExe (no existing SCM service registered yet)."
+} catch {
+    # Rollback failed versioned release directory so partial/unverified binaries are never left active.
+    if ($isVersionedRelease -and (Test-Path -LiteralPath $targetDir -PathType Container)) {
+        Write-Warning "Rolling back failed release directory $targetDir..."
+        Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $existingService -and $originalStartup -ne 'Disabled') {
+        try { Set-Service -Name $ServiceName -StartupType $originalStartup -ErrorAction SilentlyContinue } catch {}
+    }
+    throw
 }
 exit 0

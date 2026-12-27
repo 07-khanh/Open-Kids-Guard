@@ -10,6 +10,12 @@ datas = [
     (str(root / 'backend' / 'app' / 'assets'), 'backend/app/assets'),
     (str(root / 'agent' / 'dns_data'), 'agent/dns_data'),
 ]
+ext_root = root / 'browser-extension'
+for ext_file in sorted(ext_root.rglob('*')):
+    if ext_file.is_file() and 'tests' not in ext_file.relative_to(ext_root).parts and not ext_file.name.startswith('.'):
+        rel_parent = ext_file.relative_to(ext_root).parent.as_posix()
+        dest_dir = 'browser-extension' if rel_parent == '.' else f'browser-extension/{rel_parent}'
+        datas.append((str(ext_file), dest_dir))
 binaries = []
 hiddenimports = [
     'backend.serve',

@@ -58,10 +58,13 @@ The Parent Dashboard checklist derives its state strictly from live server data 
 | Phase | Priority | Deliverables | Status | Commit(s) |
 | --- | --- | --- | --- | --- |
 | **Phase 1** | **P0** | Desktop-to-desktop Parent Web Onboarding (LAN URL + Copy + optional collapsed QR), 3s auto-poll, 1-click preselected initial policy confirmation, 3-level resumable checklist, inline Child PIN modal (with in-modal re-auth fallback & pre-filled `?device_id=` card), `/kids/` polish | **Completed & Verified** | `be536bc`, `12b3045` |
-| **Phase 2** | **P0/P1** | Child 4-Step Desktop Setup Wizard (`setup_wizard.py`), Address-Only LAN Discovery (P1), Resumable Enrollment recovery (`pending-enrollment.json` + access-token refresh vs. revocation), Genuine 5-Point Runtime Health Check (`health_check.py`), Vietnamese Error Translator (`error_messages.py`), Maintenance/Repair/Clean-Uninstall GUI (`maintenance_gui.py`) | **Implemented & ARM64 GUI Smoke-Captured** *(native AMD64 pending)* | `2d79b4f` (+ edge-case hardening in Phase 3) |
-| **Phase 3** | **P1** | Graphical 5-Step Server Setup Wizard (`server_gui.py`), Server System Tray Controller (`server_tray.py`), Safe Network/Port/Private-Firewall Pre-Flight (`server_preflight.py`), Standalone Windows Server packaging (`server_entry.py`, `windows-server.spec`, `build-server-windows.ps1`) | **Implemented & ARM64 GUI Smoke-Captured** *(native AMD64 build pending)* | *(Phase 3 commit)* |
-| **Phase 4** | **P1** | Windows Agent Inno Setup Installer (`OGK-Agent-Setup.exe`), bundled `browser-extension/`, automatic lock-safe versioned upgrades, *Apps & Features* registration | Pending | — |
-| **Phase 5** | **P2/P3** | Optional: macOS `.app` Server bundle, Chrome Web Store / Edge Add-ons publication, Authenticode code signing | Deferred | — |
+| **Phase 2** | **P0/P1** | Child 4-Step Desktop Setup Wizard (`setup_wizard.py`), Address-Only LAN Discovery (P1), Resumable Enrollment recovery (`pending-enrollment.json` + access-token refresh vs. revocation), Genuine 5-Point Runtime Health Check (`health_check.py`), Vietnamese Error Translator (`error_messages.py`), Maintenance/Repair/Clean-Uninstall GUI (`maintenance_gui.py`) | **Implemented & ARM64 GUI Smoke-Captured** *(native AMD64 pending)* | `2d79b4f` (+ edge-case hardening in `c147caa`) |
+| **Phase 3** | **P1** | Graphical 5-Step Server Setup Wizard (`server_gui.py`), Server System Tray Controller (`server_tray.py`), Safe Network/Port/Private-Firewall Pre-Flight (`server_preflight.py`), Standalone Windows Server packaging (`server_entry.py`, `windows-server.spec`, `build-server-windows.ps1`) | **Implemented & ARM64 GUI Smoke-Captured** *(native AMD64 build pending)* | `c147caa` |
+| **Phase 4** | **P1** | Windows Inno Setup 6 installers (`installer-agent.iss`, `installer-server.iss`), `CaiDat_MayCon.bat` CMD syntax bug fix, bundled `browser-extension/` + guided Extension Setup Assistant (`extension_guide.py`) + `/kids/extension.zip` & `/kids/agent-setup.exe`, lock-safe versioned upgrades + rollback + DNS-safe `-Mode Uninstall` in `install-windows.ps1`, actual frozen PyInstaller smoke builds & stripped-`PATH` offline HTTPS startup verification | **Implemented & ARM64 Smoke-Built** *(Inno Setup `.exe` compilation & native AMD64 acceptance pending)* | *(Phase 4 commit)* |
+| **Phase 5** | **P0 (Release Blockers)** | Windows 10/11 AMD64 acceptance bug fixes (`agent/enforcement_worker.py:245` `TimeEnforcer.remaining`, stale Windows Interface Index after reboot in `agent/dns_settings.py`) & investigation of incomplete acceptance checks (Edge, clock rollback, extension fallback/restart/exemptions, 1-hour measurement, 2-device quota/offline reconciliation, deletion acknowledgement) | Pending *(next phase after Phase 4 review)* | — |
+| **Phase 6** | **P0** | Full regression, clean-VM installation (fresh + upgrade + repair + uninstall), native Windows AMD64 Inno Setup `.exe` build & full acceptance run, release verification | Pending | — |
+| **Phase 7** | **P1** | Merge `feature/setup-onboarding` into `main` and synchronize `MMT-Report` | Pending *(do not start before Phase 6 gate closes)* | — |
+| **Deferred (Post-Release)** | **P2/P3** | Optional: macOS `.app` Server bundle, Chrome Web Store / Edge Add-ons publication, Authenticode code signing | Deferred | — |
 
 ---
 
@@ -126,6 +129,68 @@ The Parent Dashboard checklist derives its state strictly from live server data 
   - **Live Managed HTTPS Lifecycle (macOS arm64):** Verified `ManagedServerProcess` start → TLS 1.2+ handshake → restart → stop on isolated temp state.
   - **Windows 11 ARM64 VM Interactive Desktop Smoke Capture (`ogk-utm`, `ARM64`, Session 1):** Captured actual Windows 11 desktop screenshots of Child Wizard Steps 1–4, Maintenance GUI, Server Wizard Steps 1–5, and Server Tray Controller; visual inspection caught & fixed premature `0.0.0.0` pre-flight Windows Firewall prompt (switched probe to `127.0.0.1`) and missing `'danger'` button variant in `agent/ui_theme.py`.
   - **Native Windows 10/11 AMD64 Verification:** **PENDING** (requires native x64 build & acceptance run; ARM64 VM smoke evidence is NOT claimed as native AMD64 acceptance).
+
+### Phase 4 Checkpoint (Windows Inno Setup Installers, Bundled Extension, `CaiDat_MayCon.bat` Fix, Lock-Safe Rollback & Frozen Smoke Builds)
+- **What changed:**
+  - `packaging/CaiDat_MayCon.bat`: Fixed BOTH Windows 10 AMD64 teammate-reported `cmd.exe` defects:
+    - Escaped `&` (`^&`) in the header banner (`Cai Dat ^& Quan Ly May Con`) eliminating `'Quan' is not recognized`.
+    - Removed unescaped `)` inside `if not "%errorlevel%"=="0" (...)` blocks eliminating `. was unexpected at this time.`.
+    - Updated fallback menu to pass `-UseVersionedRelease` on update, launch `OGK-Agent.exe health-check` / `maintenance`, and run `-Mode Uninstall` on clean uninstall.
+  - `packaging/installer-agent.iss` & `packaging/installer-server.iss`: Added UTF-8-BOM Inno Setup 6 installers with inline Vietnamese UI (`compiler:Default.isl` — compiles cleanly on stock Inno Setup 6 with zero external `.isl` downloads), Apps & Features registration, Start Menu shortcuts, and auto-launch handoff:
+    - `OGK-Agent-Setup-<arch>.exe`: Admin UAC (`PrivilegesRequired=admin`), stages frozen bundle into `{tmp}` and delegates to hardened `install-windows.ps1 -Mode Auto -UseVersionedRelease -SkipWizard`, launches `OGK-Agent.exe setup` on fresh installs, and runs `install-windows.ps1 -Mode Uninstall -KeepInstallDir` during uninstall (prompting before deleting `%ProgramData%\OGK-Agent` and surfacing a warning if exit code `2` indicates incomplete DNS restoration).
+    - `OGK-Server-Setup-<arch>.exe`: Per-user (`PrivilegesRequired=lowest`, `PrivilegesRequiredOverridesAllowed=dialog`), installs to `{localappdata}\Programs\OGK-Server`, preserves `%LOCALAPPDATA%\OGK-Server` on upgrades, cleans HKCU autostart on uninstall, and explicitly confirms before deleting household data.
+  - `packaging/install-windows.ps1`: Added `-Mode Uninstall` (`--headless-uninstall` + exit code `2` journal preservation), `-RemoveData`, `-KeepInstallDir` (for Inno Setup uninstaller coexistence), `-DisableVersionedRelease` (making lock-safe versioned release automatic on locked updates while preserving `-UseVersionedRelease` and `-PrepareRebootOnLock`), `/XF unins*.exe unins*.dat active-release.txt /XD scripts releases` so `robocopy /MIR` never removes Inno Setup's uninstaller or `scripts\`, and automatic rollback of failed versioned release directories.
+  - `agent/extension_guide.py`, `agent/bundle_entry.py`, `agent/bundle_check.py`, `agent/setup_wizard.py`, `agent/maintenance_gui.py`: Added 6-step Chrome/Edge Browser Extension Setup Assistant (`OGK-Agent.exe extension-guide`), wired from Setup Wizard Step 4, Maintenance GUI, and Start Menu; added `--headless-uninstall` / `--remove-data` CLI flags to `maintenance_gui.py`.
+  - `packaging/windows-agent.spec`, `packaging/windows-server.spec`, `backend/app/services/binding.py`, `backend/app/kids_app.py`: Bundled `browser-extension/` (excluding `tests/`) into both frozen bundles (`extension/` in Agent, `browser-extension/` in Server), added `/kids/extension.zip` (deterministic ZIP), `/kids/agent-setup.exe` (primary `.exe` download with `OGK-Agent-Windows.zip` fallback), and included both in `/kids/SHA256SUMS.txt`.
+  - `packaging/build-windows.ps1` & `packaging/build-server-windows.ps1`: Added automatic `ISCC.exe` detection/compilation (`-RequireInstaller` optional), offline `self-check --no-tk`, `*-build-info.json` metadata, and honest `Win32_OperatingSystem.OSArchitecture` ARM64 host detection (emitting `[WARN-NON-X64]` even when invoked from an x64-emulated Python process on Windows 11 ARM64).
+- **Automated Regression Suite Results (Phase 4 Checkpoint):**
+  - `design-system/generate.py --check`: **13/13 files up to date (PASS)**
+  - `node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs`: **36 passed, 0 failed, 1 skipped** (*skip reason:* `browser_child_login.test.cjs` headless browser blocked by macOS sandbox)
+  - Full `pytest` suite (487 collected tests, including 8 new Phase 4 tests in `backend/tests/test_phase4_packaging.py`): **486 passed, 0 failed, 1 skipped** (478 passed in sandbox + 8 real loopback socket tests passed outside sandbox; *skip reason:* `backend/tests/test_agent_provisioning.py:878` — `pwsh` not installed on macOS host, covered by live Windows PowerShell AST verification below)
+- **Actual Windows 11 ARM64 VM Smoke Build & Verification (`ogk-utm`, `WIN-PVDT5LE5C5D`, Windows 11 10.0.26300 ARM64 running x64 CPython 3.13.17 + PyInstaller 6.16.0 under Prism emulation):**
+  - **PowerShell 5.1 AST Parse:** **6/6 PASS** (`build-server-windows.ps1`, `build-windows.ps1`, `install-windows.ps1`, `run-windows-acceptance.ps1`, `run-windows-block2.ps1`, `update-windows.ps1`).
+  - **Live `cmd.exe` `CaiDat_MayCon.bat` Test:** **PASS** (exit code `0` on menu exit `[6]`, zero `'Quan' is not recognized`, zero `. was unexpected at this time.`).
+  - **Built Smoke Artifacts (isolated `C:\Temp\ogk-p4-build`, cleaned after verification; `ISCC.exe` NOT installed on `ogk-utm`):**
+
+| Artifact | Target PE / Host OS | Size | SHA-256 | Verification Status |
+| --- | --- | --- | --- | --- |
+| `OGK-Agent\OGK-Agent.exe` (`--onedir` dir: 57.15 MB) | x64 PE on ARM64 VM (Prism) | 10,740,496 B (10.24 MB) | `7b8ab4248e82c60b02601afd29793ba085702ea7e7c4972ea44074a770664a41` | `self-check --no-tk` PASS; `_internal\extension\manifest.json` verified (ARM64 VM smoke only) |
+| `OGK-Agent-Windows.zip` | x64 PE on ARM64 VM (Prism) | 29,269,469 B (27.91 MB) | `0c5b9f6750efad777816e412780c3926d488c3dde59f9b61bc6bc0616b340e58` | Bundled with fixed `CaiDat_MayCon.bat` + `install-windows.ps1` (ARM64 VM smoke only) |
+| `OGK-Server\OGK-Server.exe` (`--onedir` dir: 92.70 MB) | x64 PE on ARM64 VM (Prism) | 14,691,917 B (14.01 MB) | `3a0cfa3f96112e121586bcaab44b6d80fecbb420e2987b4c4eb6b665f5f1ec3b` | `--self-check --no-tk` PASS (24 modules, `parent_app`/`child_app`/`assets`, Argon2id, PSL); `_internal\browser-extension\manifest.json` + staged `packages\OGK-Agent-Windows.zip` verified |
+| `OGK-Server-Windows-x64.zip` *(built on ARM64 host)* | x64 PE on ARM64 VM (Prism) | 63,319,712 B (60.39 MB) | `8ecab5af63faafb5aaa7d1f39552f57f7200e7f4c03ac2b3b1ec81ed92f62fca` | Offline startup verified on stripped `PATH` (ARM64 VM smoke only — **NOT** native AMD64 release build) |
+| `OGK-Agent-Setup-x64.exe` / `OGK-Server-Setup-x64.exe` | Native AMD64 (Inno Setup 6) | *Pending* | *Pending* | **NOT YET COMPILED** (`ISCC.exe` not installed on `ogk-utm`; requires native Windows AMD64 build with Inno Setup 6) |
+
+  - **Stripped-`PATH` Offline Startup Test (`PATH=C:\Windows\System32;C:\Windows`, ZERO Python on PATH):** Frozen `OGK-Server.exe --serve` booted cleanly against an isolated temp state directory and served HTTPS TLS 1.2+ with HTTP 200 on `/parent/` (46,293 B), `/kids/` (4,193 B), `/kids/agent-windows.zip` (29,269,469 B), `/kids/extension.zip` (31,950 B), and `/kids/SHA256SUMS.txt` (888 B).
+  - **Preserved Windows 11 Interactive Desktop Screenshots (14 total in conversation artifacts `win_arm64_screenshots/`):**
+    - 11 existing Phase 2/3 screenshots preserved untouched (`win_child_step1_server.png`..`win_child_step4_health.png`, `win_child_maintenance.png`, `win_server_step1_preflight.png`..`win_server_step5_ready.png`, `win_server_tray.png`).
+    - 3 new Phase 4 `PrintWindow` screenshots verified visually: `win_p4_extension_guide.png` (6-step Chrome/Edge assistant), `win_p4_maintenance_updated.png` (live 5-point health panel + red danger uninstall button + Extension Guide button), `win_p4_server_wizard_frozen.png` (Step 1 Preflight with all 4 green `Đạt` pills and zero premature Windows Firewall prompt).
+- **Remaining Release Blockers (Deferred to Phase 5 / Phase 6 — NOT Modified in Phase 4):**
+  1. **Critical (`agent/enforcement_worker.py:245`):** `AttributeError: TimeEnforcer has no attribute remaining` when daily usage quota is exhausted (Windows 10 AMD64 acceptance blocker).
+  2. **Critical (`agent/dns_settings.py`):** Offline reboot failure when Windows reassigns adapter Interface Index (e.g., `12 -> 13`), producing an empty PowerShell DNS snapshot and service startup failure.
+  3. **Incomplete Native AMD64 Verification:** Default Edge test failure (vs Chrome 36/36), clock rollback exact-equality check, extension fallback/restart/cache/exemption checks, 1-hour physical measurement, concurrent 2-device quota & offline reconciliation, and delayed deletion acknowledgement without manual restart.
+  4. **Native Windows AMD64 Inno Setup Compilation & Install/Upgrade/Uninstall Screenshots:** Compiling `OGK-Agent-Setup-x64.exe` and `OGK-Server-Setup-x64.exe` with Inno Setup 6 (`ISCC.exe`) on a native Windows 10/11 AMD64 machine and capturing installer wizard, UAC, progress, Apps & Features, repair, and uninstall screenshots (see Section 8 handoff below).
+
+---
+
+## 8. Native Windows AMD64 + Inno Setup 6 Build & Verification Handoff (Teammate Checklist)
+
+Run on a **native Windows 10/11 AMD64** machine (with a VM snapshot taken BEFORE installer/upgrade/DNS/uninstall tests):
+
+1. **Prerequisites:** Windows 10/11 AMD64, Python 3.13 (64-bit x64) `.venv`, and [Inno Setup 6](https://jrsoftware.org/isdl.php) (`ISCC.exe` at default `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`).
+2. **Checkout branch:** `git fetch && git checkout feature/setup-onboarding`
+3. **Build Agent + Inno Setup Installer:**
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-windows.ps1 -RequireInstaller
+   ```
+   Verify zero `[WARN-NON-X64]` warning, `dist\OGK-Agent-build-info.json` has `"verified_amd64": true`, and `dist\OGK-Agent-Setup-x64.exe` + `.sha256` exist.
+4. **Build Standalone Server + Inno Setup Installer (bundling Agent `.exe` & `.zip`):**
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-server-windows.ps1 -IncludeAgentPackage -RequireInstaller
+   ```
+   Verify `dist\OGK-Server-x64-build-info.json` has `"verified_amd64": true` and `dist\OGK-Server-Setup-x64.exe` + `.sha256` exist.
+5. **Clean-VM Screenshot & Functional Checklist (capture PNGs for report evidence):**
+   - Launch `OGK-Server-Setup-x64.exe` on a clean Windows PC **without Python installed** → capture Welcome, Ready, Progress, Finish, and auto-launched Server Setup Wizard + Tray handoff + *Apps & Features* entry.
+   - Launch `OGK-Agent-Setup-x64.exe` → capture UAC confirmation (if captured from host VM screen), Welcome, Progress, Finish, auto-launched 4-step Child Wizard, bundled `extension-guide`, *Apps & Features* entry, locked-file upgrade (re-run installer over running `OGKAgentService`), and clean uninstall (verifying DNS/DoH restoration and data-retention dialog).
 
 ---
 

@@ -42,6 +42,7 @@ CORE_MODULES = (
     'agent.health_check',
     'agent.error_messages',
     'agent.maintenance_gui',
+    'agent.extension_guide',
     'shared.lan_discovery_v1',
     'agent.design_tokens',
     'agent.ui_theme',

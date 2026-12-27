@@ -16,6 +16,9 @@ def main():
     elif len(sys.argv) > 1 and sys.argv[1] in {'maintenance', '--maintenance'}:
         from agent.maintenance_gui import main as maintenance_gui
         raise SystemExit(maintenance_gui(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] in {'extension-guide', '--extension-guide'}:
+        from agent.extension_guide import main as extension_guide
+        raise SystemExit(extension_guide(sys.argv[2:]))
     elif len(sys.argv) > 1 and sys.argv[1] in {'enroll', '--enroll'}:
         from agent.enroll import main as enroll
         raise SystemExit(enroll(sys.argv[2:]))

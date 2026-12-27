@@ -33,7 +33,30 @@ def _render_kids_html(info: dict) -> str:
     esc = html.escape
     api_url = esc(info['server_api_url'])
 
-    if info['installer_available']:
+    if info.get('installer_exe_available'):
+        exe_size = esc(_format_size(info['installer_exe_size_bytes']))
+        exe_name = esc(info['installer_exe_filename'])
+        exe_sha = esc(info['installer_exe_sha256'])
+        zip_fallback = ''
+        if info['installer_available']:
+            zip_size = esc(_format_size(info['installer_size_bytes']))
+            zip_fallback = f'<a class="nav-link" href="/kids/agent-windows.zip" download="OGK-Agent-Windows.zip">Bản ZIP dự phòng ({zip_size})</a>'
+        installer_block = f"""
+        <div class="kids-action-row">
+          <a class="kids-download-btn" href="/kids/agent-setup.exe" download="{exe_name}">
+            Tải trình cài đặt Windows ({exe_size})
+          </a>
+          {zip_fallback}
+        </div>
+        <div class="kids-verify-box">
+          <p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>
+          <details class="tech-details" style="margin-top:8px;">
+            <summary>Kiểm tra mã băm thủ công bằng PowerShell (nâng cao)</summary>
+            <pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>
+          </details>
+        </div>
+        """
+    elif info['installer_available']:
         size_label = esc(_format_size(info['installer_size_bytes']))
         inst_sha = esc(info['installer_sha256'])
         installer_block = f"""
@@ -136,10 +159,11 @@ def _render_kids_html(info: dict) -> str:
     <section class="kids-step-card">
       <div class="kids-step-head">
         <span class="step-badge" aria-hidden="true">3</span>
-        <h2>Giải nén và chạy <code>CaiDat_MayCon.bat</code> bằng quyền Quản trị viên</h2>
+        <h2>Chạy trình cài đặt trên máy Windows của con</h2>
       </div>
-      <p class="kids-hash-line">Trình cài đặt sẽ sao chép an toàn vào <code>C:\\Program Files\\OGK-Agent</code> với quyền hệ thống rồi mở <code>OGK-Agent.exe setup</code>.</p>
+      <p class="kids-hash-line">Chạy tệp <code>OGK-Agent-Setup.exe</code> (hoặc giải nén ZIP và chạy <code>CaiDat_MayCon.bat</code> nếu dùng bản dự phòng) với quyền Quản trị viên. Trình cài đặt sẽ tự sao chép vào thư mục bảo vệ <code>C:\\Program Files\\OGK-Agent</code> rồi mở trình hướng dẫn 4 bước.</p>
       <p class="kids-hash-line">Máy chủ: <code>{api_url}</code></p>
+      {('<div class="kids-action-row" style="margin-top:10px;"><a class="nav-link" href="/kids/extension.zip" download="OGK-Browser-Extension.zip">Tải riêng Tiện ích Trình duyệt (ZIP)</a></div>' if info.get('extension_available') else '')}
     </section>
   </main>
 </body>
@@ -193,6 +217,38 @@ def download_agent_windows_zip():
     )
 
 
+@app.get('/agent-setup.exe')
+def download_agent_setup_exe():
+    installer_exe = binding.load_installer_exe_package()
+    if not installer_exe.get('available'):
+        raise HTTPException(404, 'Windows setup installer executable is not staged on this server')
+    return FileResponse(
+        path=installer_exe['path'],
+        media_type='application/vnd.microsoft.portable-executable',
+        filename=installer_exe['filename'],
+        headers={
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
+
+
+@app.get('/extension.zip')
+def download_extension_zip():
+    payload = binding.build_extension_zip()
+    if payload is None:
+        raise HTTPException(404, 'Browser extension bundle is not available on this server')
+    return Response(
+        content=payload,
+        media_type='application/zip',
+        headers={
+            'Content-Disposition': f'attachment; filename="{binding.EXTENSION_ZIP_DOWNLOAD_NAME}"',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
+
+
 @app.get('/SHA256SUMS.txt', response_class=PlainTextResponse)
 def download_checksums(request: Request):
     try:
@@ -200,8 +256,9 @@ def download_checksums(request: Request):
     except ValueError as exc:
         raise HTTPException(503, f'Public trust bundle invalid: {exc}') from exc
     installer = binding.load_installer_package()
+    installer_exe = binding.load_installer_exe_package()
     urls = binding.resolve_lan_urls(request.url, trust['san_hosts'] if trust else None)
-    text = binding.build_checksums_text(trust, installer, urls)
+    text = binding.build_checksums_text(trust, installer, urls, installer_exe=installer_exe)
     return PlainTextResponse(
         content=text,
         headers={

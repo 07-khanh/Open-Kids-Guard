@@ -1441,6 +1441,19 @@ def launch_tk_wizard(
 
             make_button(tk, tools_row, 'Xuất nhật ký chẩn đoán', save_diag, variant='outline', padx=14, pady=6).pack(side='left', padx=(0, 8))
 
+            def open_ext_guide() -> None:
+                from agent.extension_guide import launch_extension_guide
+                threading.Thread(
+                    target=lambda: subprocess.Popen(
+                        [sys.executable, 'extension-guide', '--data-dir', str(target_data_dir)]
+                        if getattr(sys, 'frozen', False)
+                        else [sys.executable, '-m', 'agent.extension_guide', '--data-dir', str(target_data_dir)]
+                    ),
+                    daemon=True,
+                ).start()
+
+            make_button(tk, tools_row, 'Cài Tiện ích Trình duyệt', open_ext_guide, variant='outline', padx=14, pady=6).pack(side='left', padx=(0, 8))
+
             res = state.get('last_result') or {}
             dev_id = res.get('device_id')
             parsed = urlsplit(url_var.get().strip())

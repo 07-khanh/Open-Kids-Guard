@@ -4,10 +4,16 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 root = Path(SPECPATH).parent
 datas = [(str(root / 'agent' / 'dns_data'), 'agent/dns_data')]
+ext_root = root / 'browser-extension'
+for ext_file in sorted(ext_root.rglob('*')):
+    if ext_file.is_file() and 'tests' not in ext_file.relative_to(ext_root).parts and not ext_file.name.startswith('.'):
+        rel_parent = ext_file.relative_to(ext_root).parent.as_posix()
+        dest_dir = 'extension' if rel_parent == '.' else f'extension/{rel_parent}'
+        datas.append((str(ext_file), dest_dir))
 binaries = []
 hiddenimports = ['agent.windows_service', 'agent.child_tray', 'agent.notice_manager',
                  'agent.setup_wizard', 'agent.health_check', 'agent.error_messages', 'agent.maintenance_gui',
-                 'shared.lan_discovery_v1', 'agent.design_tokens', 'agent.ui_theme', 'agent.enroll', 'agent.trust', 'agent.local_recovery',
+                 'agent.extension_guide', 'shared.lan_discovery_v1', 'agent.design_tokens', 'agent.ui_theme', 'agent.enroll', 'agent.trust', 'agent.local_recovery',
                  'agent.bundle_check', 'agent.startup_diagnostics', 'agent.hwid', 'agent.monitor',
                  'anyio._backends._asyncio', 'httpcore._backends.anyio',
                  'win32timezone', 'pywintypes',

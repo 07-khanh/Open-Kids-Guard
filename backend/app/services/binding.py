@@ -23,6 +23,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_INSTALLER_ZIP = REPO_ROOT / 'dist' / 'OGK-Agent-Windows.zip'
 INSTALLER_DOWNLOAD_NAME = 'OGK-Agent-Windows.zip'
+INSTALLER_EXE_DOWNLOAD_NAME = 'OGK-Agent-Setup.exe'
+EXTENSION_ZIP_DOWNLOAD_NAME = 'OGK-Browser-Extension.zip'
 PUBLIC_TRUST_ZIP_NAME = 'public-trust.zip'
 
 _HASH_CACHE: dict[tuple[str, int, int], str] = {}
@@ -323,7 +325,89 @@ def build_public_trust_zip(trust: dict[str, Any], urls: dict[str, Any]) -> bytes
     return buf.getvalue()
 
 
-def build_checksums_text(trust: dict[str, Any] | None, installer: dict[str, Any], urls: dict[str, Any]) -> str:
+def _candidate_installer_exe_paths() -> list[Path]:
+    configured = (os.environ.get('MMT_AGENT_INSTALLER_EXE_PATH') or '').strip()
+    if configured:
+        return [Path(configured)]
+    names = ('OGK-Agent-Setup-x64.exe', 'OGK-Agent-Setup.exe', 'OGK-Agent-Setup-arm64.exe')
+    candidates: list[Path] = []
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for name in names:
+            candidates.append(exe_dir / 'packages' / name)
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            for name in names:
+                candidates.append(Path(meipass) / 'packages' / name)
+    for name in names:
+        candidates.append(REPO_ROOT / 'dist' / name)
+    return candidates
+
+
+def load_installer_exe_package() -> dict[str, Any]:
+    """Locate optional staged Inno Setup OGK-Agent-Setup.exe and compute its SHA-256."""
+    for candidate in _candidate_installer_exe_paths():
+        try:
+            resolved = candidate.resolve()
+            if not resolved.is_file() or resolved.suffix.lower() != '.exe':
+                continue
+            size = resolved.stat().st_size
+            if size <= 0:
+                continue
+            sha256 = _sha256_file(resolved)
+        except OSError:
+            continue
+        return {
+            'available': True,
+            'path': resolved,
+            'filename': resolved.name,
+            'size_bytes': size,
+            'sha256': sha256,
+        }
+    return {'available': False}
+
+
+def _find_extension_source_dir() -> Path | None:
+    candidates: list[Path] = []
+    if getattr(sys, 'frozen', False):
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            candidates.append(Path(meipass) / 'browser-extension')
+        candidates.append(Path(sys.executable).resolve().parent / 'browser-extension')
+    candidates.append(REPO_ROOT / 'browser-extension')
+    for folder in candidates:
+        try:
+            resolved = folder.resolve()
+            if (resolved / 'manifest.json').is_file() and (resolved / 'worker.js').is_file():
+                return resolved
+        except OSError:
+            continue
+    return None
+
+
+def build_extension_zip() -> bytes | None:
+    """Build a deterministic in-memory ZIP of browser-extension/ (excluding tests/)."""
+    ext_dir = _find_extension_source_dir()
+    if ext_dir is None:
+        return None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(ext_dir.rglob('*')):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(ext_dir)
+            if 'tests' in rel.parts or '__pycache__' in rel.parts or path.name.startswith('.'):
+                continue
+            arcname = f'OGK-Browser-Extension/{rel.as_posix()}'
+            info = zipfile.ZipInfo(filename=arcname, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, path.read_bytes())
+    return buf.getvalue()
+
+
+def build_checksums_text(trust: dict[str, Any] | None, installer: dict[str, Any], urls: dict[str, Any],
+                         installer_exe: dict[str, Any] | None = None) -> str:
     """Build a plain-text SHA-256 manifest for out-of-band comparison with the Parent Dashboard."""
     lines = [
         '# OpenGuard Kids — Public SHA-256 Verification Manifest',
@@ -331,8 +415,13 @@ def build_checksums_text(trust: dict[str, Any] | None, installer: dict[str, Any]
         '# (out of band) BEFORE running the installer or entering a pairing code.',
         '',
     ]
+    if installer_exe and installer_exe.get('available'):
+        lines.append(f"{installer_exe['sha256']}  {installer_exe['filename']}")
     if installer.get('available'):
         lines.append(f"{installer['sha256']}  {installer['filename']}")
+    ext_bytes = build_extension_zip()
+    if ext_bytes is not None:
+        lines.append(f"{hashlib.sha256(ext_bytes).hexdigest()}  {EXTENSION_ZIP_DOWNLOAD_NAME}")
     if trust is not None:
         cert_file_sha = hashlib.sha256(trust['cert_bytes']).hexdigest()
         trust_json_bytes = (json.dumps(trust['trust_doc'], indent=2) + '\n').encode('utf-8')
@@ -361,6 +450,8 @@ def build_binding_info(request_url) -> dict[str, Any]:
         trust_error = str(exc)
 
     installer = load_installer_package()
+    installer_exe = load_installer_exe_package()
+    ext_available = _find_extension_source_dir() is not None
     urls = resolve_lan_urls(request_url, trust['san_hosts'] if trust else None)
 
     return {
@@ -379,5 +470,12 @@ def build_binding_info(request_url) -> dict[str, Any]:
         'installer_size_bytes': installer.get('size_bytes') if installer.get('available') else None,
         'installer_sha256': installer.get('sha256') if installer.get('available') else None,
         'installer_download_path': '/kids/agent-windows.zip' if installer.get('available') else None,
+        'installer_exe_available': bool(installer_exe.get('available')),
+        'installer_exe_filename': installer_exe.get('filename') if installer_exe.get('available') else None,
+        'installer_exe_size_bytes': installer_exe.get('size_bytes') if installer_exe.get('available') else None,
+        'installer_exe_sha256': installer_exe.get('sha256') if installer_exe.get('available') else None,
+        'installer_exe_download_path': '/kids/agent-setup.exe' if installer_exe.get('available') else None,
+        'extension_available': ext_available,
+        'extension_download_path': '/kids/extension.zip' if ext_available else None,
         'checksums_path': '/kids/SHA256SUMS.txt',
     }

@@ -382,7 +382,17 @@ def launch_maintenance_gui(*, data_dir: Path | None = None) -> int:
             err = translate_error(exc)
             messagebox.showerror(err.title, f'{err.message}\n\n{err.action_hint}')
 
-    make_button(tk, row2, 'Gỡ cài đặt hoàn toàn & Khôi phục DNS', run_uninstall, variant='danger', padx=14, pady=7).pack(side='left')
+    make_button(tk, row2, 'Gỡ cài đặt hoàn toàn & Khôi phục DNS', run_uninstall, variant='danger', padx=14, pady=7).pack(side='left', padx=(0, 8))
+
+    def open_ext_guide() -> None:
+        cmd = (
+            [sys.executable, 'extension-guide', '--data-dir', str(target_data_dir)]
+            if getattr(sys, 'frozen', False)
+            else [sys.executable, '-m', 'agent.extension_guide', '--data-dir', str(target_data_dir)]
+        )
+        subprocess.Popen(cmd)
+
+    make_button(tk, row2, 'Hướng dẫn cài Tiện ích Trình duyệt', open_ext_guide, variant='outline', padx=14, pady=7).pack(side='left')
 
     refresh_health()
     root.mainloop()
@@ -392,7 +402,16 @@ def launch_maintenance_gui(*, data_dir: Path | None = None) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='OpenGuard Kids maintenance, repair, and clean uninstall tool.')
     parser.add_argument('--data-dir', type=Path, help='Protected agent data directory')
+    parser.add_argument('--headless-uninstall', action='store_true',
+                        help='Stop/remove OGKAgentService, restore DNS/DoH, remove owned cert, and print JSON')
+    parser.add_argument('--remove-data', action='store_true',
+                        help='Also remove ProgramData directory during --headless-uninstall (only if DNS restored)')
     args = parser.parse_args(argv)
+    if args.headless_uninstall:
+        target = Path(args.data_dir) if args.data_dir is not None else data_directory()
+        res = perform_clean_uninstall(data_dir=target, remove_data=bool(args.remove_data))
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get('dns', {}).get('reason') != 'restore_failed' else 2
     return launch_maintenance_gui(data_dir=args.data_dir)
 
 
