@@ -138,6 +138,11 @@ class V1DiscoveryResponder:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if os.name == 'nt' and hasattr(socket, 'SIO_UDP_CONNRESET'):
+                try:
+                    sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+                except OSError:
+                    pass
             sock.bind((self.bind_host, self.listen_port))
             sock.settimeout(0.5)
             self._sock = sock
@@ -151,7 +156,11 @@ class V1DiscoveryResponder:
                     data, addr = sock.recvfrom(MAX_DATAGRAM_BYTES)
                 except socket.timeout:
                     continue
-                except OSError:
+                except ConnectionResetError:
+                    continue
+                except OSError as exc:
+                    if getattr(exc, 'winerror', None) == 10054:
+                        continue
                     break
                 if data.strip() == V1_MAGIC_REQUEST:
                     prefix = (
@@ -240,6 +249,11 @@ def discover_v1_servers(*, timeout: float = 2.0, discovery_port: int = V1_DISCOV
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        if os.name == 'nt' and hasattr(socket, 'SIO_UDP_CONNRESET'):
+            try:
+                sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+            except OSError:
+                pass
         sock.settimeout(min(0.25, max(0.05, timeout)))
     except OSError:
         return []
@@ -261,7 +275,13 @@ def discover_v1_servers(*, timeout: float = 2.0, discovery_port: int = V1_DISCOV
                 data, (sender_ip, _sender_port) = sock.recvfrom(MAX_DATAGRAM_BYTES)
             except socket.timeout:
                 continue
-            except OSError:
+            except ConnectionResetError:
+                # Windows Winsock raises WSAECONNRESET (10054) on UDP recvfrom after
+                # probing an unoccupied loopback port; keep listening for LAN replies.
+                continue
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 10054:
+                    continue
                 break
             parsed = parse_v1_announcement(data, sender_ip)
             if parsed is not None:
