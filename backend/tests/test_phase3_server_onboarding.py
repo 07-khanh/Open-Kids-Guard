@@ -375,6 +375,12 @@ def test_phase7_root_cause_regressions_pipe_deadlock_health_clean_init_and_brows
     )
     assert any('Public' in w and 'Private' in w for w in rep_pub.warnings)
 
-    # 8. core_provisioned() cache resets cleanly
+    # 8. core_provisioned() cache resets cleanly & HEAD /parent/ returns 200 on provisioned v1 server
+    from fastapi.testclient import TestClient
+    from backend.app.main import app as main_app
+    monkeypatch.setattr(app_security, 'core_provisioned', lambda: True)
+    with TestClient(main_app) as tc:
+        r_head = tc.head('/parent/')
+        assert r_head.status_code == 200, f'probe_server_health target HEAD /parent/ returned {r_head.status_code}'
     app_security.reset_core_provisioned_cache()
     assert app_security._CORE_PROVISIONED_CACHE_KEY is None

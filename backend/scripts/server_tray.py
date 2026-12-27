@@ -110,7 +110,7 @@ def probe_server_health(
     cert_path: Path,
     *,
     timeout_seconds: float = 3.0,
-    request_path: str = '/kids/',
+    request_path: str = '/parent/',
 ) -> tuple[bool, str]:
     """Perform a genuine TLS 1.2+ and HTTP application-level health check on localhost."""
     path = Path(cert_path)
