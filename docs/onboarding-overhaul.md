@@ -319,6 +319,29 @@ All 13 UX/UI polish items from the manual two-VM review were implemented at sour
   - `pytest` (full suite outside sandbox): **504 passed, 1 skipped** (`test_agent_provisioning.py:878` no `pwsh` on macOS), **1 pre-existing timezone-date-offset failure** in untouched `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` (locally verified).
   - Local macOS Chrome headless responsive layout & UI transition checks (`/kids/`, `/parent/` PIN modal success view, `/child/` pre-identified login + Home extension drawer at `1280×800`, `768×800`, `390×844`): **PASS** (zero horizontal overflow; locally verified on macOS — Windows DPI/Inno/Tkinter/Edge verification deferred to Phase 8B.2).
 
+### Phase 8B.2 Build & Two-VM Graphical Acceptance Status (Combined 8A + 8B.1)
+- **Final Combined Build Commit (`2dc6706` on `feature/setup-onboarding`):** Includes `7b54163` (clarifying prefilled device ID & separating architectural Agent independence from verified runtime health) and `2dc6706` (Inno Setup 6.7.3 `TWizardForm.ReadyLabel` fix).
+- **Build & Packaging Verification (`WIN-PVDT5LE5C5D`, ARM64 VM — `verified_amd64: false`):**
+  - Compiled `OGK-Agent-Setup-arm64.exe`, `OGK-Agent-Windows.zip`, `OGK-Server-Setup-arm64.exe`, `OGK-Server-Windows-arm64.zip`, and `OGK-Browser-Extension.zip` cleanly via PyInstaller 6.16.0 + Inno Setup 6.7.3 with **zero Inno Setup warnings** (`ISCC` loaded all 4 branded BMPs and all Vietnamese `[Messages]` keys cleanly) and **zero fixture/preview files** (`DIST_AUDIT=CLEAN`).
+  - **Final Staged `2dc6706` Artifacts (`C:\OGK-UX-Review\` on BOTH `WIN-OGK-SERVER` and `WIN-PVDT5LE5C5D`):**
+
+| Artifact | Size (bytes) | SHA-256 |
+|---|---|---|
+| `OGK-Server-Setup-arm64.exe` | 83,524,288 | `78db4f7a2b955d52c07d9223b364aa16375c6f7c0b37b39dc7fd746e91877b62` |
+| `OGK-Server-Windows-arm64.zip` | 88,098,045 | `b70a9b6d95665393deb380b221b6599435a9ccd5a2914588f797abb3ce8271d7` |
+| `OGK-Agent-Setup-arm64.exe` | 25,283,344 | `2b30233d2a4f13a80d4408782ef9565ce1f8366feec79ebfbc734c1f12a6a159` |
+| `OGK-Agent-Windows.zip` | 29,290,013 | `07cf916b6fe4dfed2cf7d70fe4ff66aa96fdd4a197b10a7c04242953fa315290` |
+| `OGK-Browser-Extension.zip` | 33,176 | `f418313cdff57eb759ca829237fa454205990d3d01978c8336189916a203a2f0` |
+
+- **Automated Non-Destructive Frozen-Binary Verification on `WIN-OGK-SERVER` (`2dc6706`, isolated port `8458`, live household untouched):**
+  - Staged SHA-256 verification on both VMs: **PASS**.
+  - Isolated `2dc6706` `OGK-Server.exe --init-db` + `--serve` + `/kids/` real `24.1 MB` `arm64` metadata + all 5 `/kids/` downloads matching `2dc6706` SHA-256s: **PASS**.
+  - Real HTTPS Parent Dashboard (`https://localhost:8458/parent/`) → PIN modal single-device readonly pill & dedicated success state emitting exact SAN LAN URL `https://192.168.64.3:8458/child/?device_id=...`: **PASS**.
+  - Headless Microsoft Edge (trusted Windows `CurrentUser\Root`, zero cert bypasses): first-time popup honest `not_connected` + `#agent-note` (**PASS**), prefilled Child login (`Đã điền sẵn mã thiết bị (cần nhập mã PIN)`, UUID hidden) (**PASS**), Child Home honest extension card + stale `.1` origin rejection + popup reset + connect + v1 sync (**PASS**), `https://example.com/` → `blocked.html?kind=blocked&host=example.com&v=1` (**PASS**).
+  - Targeted Phase 7 TLS-reset stability check on `2dc6706` `OGK-Server.exe`: **50 HTTPS requests + 30 abrupt `SO_LINGER=0` TLS resets, 0 errors, 0 `CLOSE_WAIT`, 0 `WinError 10054`, 0 tracebacks** (**PASS**).
+- **Interactive Desktop Graphical Acceptance (`NOT TESTED` — Ready for User Hands-On Walkthrough):**
+  - Headless verification does NOT substitute for interactive Windows desktop acceptance. Run the checklist below on `WIN-OGK-SERVER` and `WIN-PVDT5LE5C5D` using the staged `C:\OGK-UX-Review\` installers (starting with non-destructive in-place upgrade over your existing household; clean-install tests require VM snapshot / explicit approval). Native Windows AMD64 gate (`F-P0-05`) remains **OPEN**.
+
 ### Phase 8B.2 Deferred Two-VM Manual Acceptance Checklist
 Execute after Parent VM (`WIN-OGK-SERVER`) account access is restored and fresh Phase 8B.1 installers + extension artifacts are rebuilt from the final `feature/setup-onboarding` commit:
 
