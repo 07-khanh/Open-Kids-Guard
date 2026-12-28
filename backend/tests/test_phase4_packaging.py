@@ -415,7 +415,7 @@ def test_install_windows_ps1_and_build_scripts_and_specs_preserve_phase4_invaria
         'active-release.txt',
         'Rolling back failed release directory',
         'dns-settings-journal.json',
-        'catch [System.InvalidOperationException]',
+        '[System.InvalidOperationException]',
         'already removed or marked for deletion',
         'Service $Name is not installed',
     ):

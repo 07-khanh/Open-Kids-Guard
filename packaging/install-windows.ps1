@@ -202,10 +202,11 @@ function Stop-AgentServiceAndProcesses {
                 )
             }
             Write-Host "Verified $Name is SERVICE_STOPPED."
-        } catch [System.InvalidOperationException] {
+        } catch {
             $stillPresent = Get-Service -Name $Name -ErrorAction SilentlyContinue
-            $msg = $_.Exception.Message
-            if ($null -eq $stillPresent -or $msg -match 'Cannot open|does not exist|marked for deletion') {
+            $errText = "$($_.Exception.Message) $(if ($null -ne $_.Exception.InnerException) { $_.Exception.InnerException.Message } else { '' })"
+            $isInvalidOp = ($_.Exception -is [System.InvalidOperationException]) -or ($_.Exception.InnerException -is [System.InvalidOperationException])
+            if ($isInvalidOp -and ($null -eq $stillPresent -or $errText -match 'Cannot open|does not exist|was not found|marked for deletion')) {
                 Write-Host "Service $Name is already removed or marked for deletion; skipping SCM stop wait."
             } else {
                 throw

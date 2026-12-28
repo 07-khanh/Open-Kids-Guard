@@ -65,7 +65,7 @@ def configuration(cert, key, *, host='0.0.0.0', port=8008):
         ssl_version=ssl.PROTOCOL_TLS_SERVER,
         proxy_headers=False,
         use_colors=False,
-        timeout_keep_alive=30,
+        timeout_keep_alive=15,
     )
 
 
