@@ -258,6 +258,59 @@ The Parent Dashboard checklist derives its state strictly from live server data 
     - `OGK-Agent-Setup-arm64.exe` (`25,283,571` B) — SHA-256: `fcb4aaede72ef02d5db2b2f6c6e2c54c26f8ce4d7358d0e3ac7f87a3c1764e07`
     - `OGK-Agent-Windows.zip` (`29,282,448` B) — SHA-256: `131df9e9361f906ade2e9fe2a5ce39013cf7b249babde88ecf1b76c9a424ed9c`
 
+### Phase 8A Checkpoint (Functional Remediation After Two-VM Manual Onboarding Review)
+- **Commit (`d4eff00` on `feature/setup-onboarding`):** Fixed functional defects D1–D5 discovered during manual graphical testing across `WIN-OGK-SERVER` (`192.168.64.3`) and `WIN-PVDT5LE5C5D` (`192.168.64.2`), while keeping `main` (`17b5cd2`), `MMT-Report`, and `F-P0-05` (native AMD64 release gate) untouched.
+- **Confirmed Root Causes & Fixes:**
+  1. **D1 — Child Login Links Using `localhost` (`PASS`):**
+     - *Root Cause:* `parent-app/script.js` generated PIN modal quick-links and `Copy Child Link` URLs from `${location.origin}/child/?device_id=...`, producing `https://localhost:8008/...` whenever Parent Dashboard was opened locally from Server Control Center.
+     - *Fix:* Exposed SAN-validated `primary_origin` and `child_url` from `backend/app/services/binding.py:build_binding_info()` (ignoring untrusted Host headers); added `extractValidatedRemoteOrigin()` and `buildRemoteChildPortalUrl()` in `parent-app/device-status.js` and wired `parent-app/script.js` to resolve LAN origins via `/api/v1/server/binding-info` (cached per session, cleared on logout, with safe fallback).
+  2. **D2 — Browser Extension Opening `192.168.64.1` Gateway Instead of Server (`PASS`):**
+     - *Root Cause:* Read-only Edge `Local Extension Settings` forensics on `WIN-PVDT5LE5C5D` proved the unpacked extension held stale persisted `v1Status.last_origin = "https://192.168.64.1:8008"` from a prior lab run. `worker.js:resolveTrustedV1Origin()` pinned to that stale origin, and `notices.html`/`notices.js` had no UI to invoke `reset-trusted-origin`.
+     - *Fix:* Kept `F-P0-04` origin pinning intact (zero token transmission to mismatched origins); wired an explicit `#reset-origin` button (`Đổi địa chỉ máy chủ đã lưu`) in `browser-extension/notices.html` & `notices.js` (hidden when connected or when `managed_origin` is enforced by enterprise policy); updated `worker.js:resetTrustedOrigin()` to clear `everConnected` and re-attach `connect.js` to already-open `/child/` tabs; labeled `#reconnect` with the pinned host (`Mở Góc của con (<host>)`).
+  3. **D3 — Browser Extension Refusing Connection After Child Login (`PASS`):**
+     - *Root Cause (Dual Mechanism):* (a) Stale `192.168.64.1` origin pinning caused `worker.js:connect()` to return bare `false` (`rejected`) without explaining the origin mismatch; (b) when Windows browser HTTPS cert trust was skipped (D4), MV3 service worker `fetch()` threw an unhandled TLS `TypeError` (service workers do not inherit tab-level "Proceed unsafe" clicks), also collapsing into bare `rejected`.
+     - *Fix:* Updated `browser-extension/worker.js:connect()`, `browser-extension/connect.js`, and `child-app/extension-connect.js` to return and surface distinct structured rejection reasons (`origin_mismatch` with pinned origin hint + reset instructions, `network_or_tls_error` with Windows browser cert-trust guidance, `auth_rejected` with PIN re-login guidance) while keeping unauthorized origins/invalid sessions strictly rejected.
+  4. **D4 — Child Browser HTTPS Trust Verification (`PASS` — Classified as Skipped Optional Step + Prerequisite Recovery Added):**
+     - *Forensics:* Server cert (`CN=OpenGuard Kids Family Server`, SHA-1 `1C84E2ABD925B88D52C4EC9E5BA6590338F996C0`, SHA-256 `18:40:a5:fc:...`) is valid RFC 5280 with SAN `localhost, 127.0.0.1, 192.168.64.3`, `KeyUsage`, `EKU (serverAuth)`, `SKI`, `AKI`. Certificate store inspection on `WIN-PVDT5LE5C5D` confirmed it was absent from both `CurrentUser\Root` and `LocalMachine\Root` (Step 2 optional trust button was skipped).
+     - *Fix:* Added read-only `is_cert_trusted_in_windows_stores()` in `agent/setup_wizard.py` and `inspect_browser_cert_trust()` + live trust banner & explicit Administrator-authorized recovery button (displaying full SHA-256 confirmation, NEVER silent) in `agent/extension_guide.py`, plus clarified in Step 2 that browser cert trust is required for Browser Extension HTTPS sync.
+  5. **D5 — Misleading Extension First-Install Popup Status (`PASS`):**
+     - *Root Cause:* `worker.js:reconcileV1OnWorkerWake()` unconditionally overwrote disconnected status with `reason = "browser_restarted"` whenever `last_origin` existed, and popup text did not separate browser extension protection from independent core Agent protection.
+     - *Fix:* Preserved `not_connected` and `revoked_or_expired_token` across worker wakes in `worker.js` (tracking `everConnected`), and updated `notices.js` to report distinct, honest Vietnamese states (`not_connected`, `browser_restarted`, `revoked_or_expired_token`/`auth_rejected`, `awaiting_policy`, `offline_cached`, `expired`, `connected`) while explicitly noting that core Agent DNS/time protection runs independently.
+  6. **Section 5 — `/kids/` Download Regression Check (`PASS`):**
+     - Verified all 5 endpoints (`/kids/agent-setup.exe`, `/kids/agent-windows.zip`, `/kids/public-trust.zip`, `/kids/SHA256SUMS.txt`, `/kids/extension.zip`) deliver HTTP `200` over LAN HTTPS with exact byte-for-byte SHA-256 matches and zero secrets in `public-trust.zip`. No download streaming endpoint was modified.
+- **Verification Results (`d4eff00`, ARM64 VM smoke verification — `F-P0-05` native AMD64 gate remains OPEN):**
+  - **Automated Suites (macOS `arm64`):** `design-system/generate.py --check` **13/13 PASS**; `node --test` **37/37 PASS**; `pytest` **501 passed, 1 skipped** (`test_agent_provisioning.py:878` no `pwsh` on macOS) + 1 pre-existing timezone-date-offset failure in untouched `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` during `00:00–12:00 +07:00`.
+  - **Real-Binary & Real-Edge Verification (`WIN-OGK-SERVER` isolated port `8458` + `WIN-PVDT5LE5C5D`, zero cert-bypass flags, live household untouched):**
+    - Isolated `d4eff00` `OGK-Server.exe --init-db` + `--serve` + all 5 `/kids/` downloads matching `d4eff00` SHA-256s: **PASS**.
+    - Real Microsoft Edge (genuine `CurrentUser\Root` trust, zero `--ignore-certificate-errors`): first-time popup honest `not_connected` (**PASS**), Parent Dashboard on `https://localhost:8458/parent/` generating `https://192.168.64.3:8458/child/?device_id=...` (**PASS**), stale `192.168.64.1` `origin_mismatch` + popup `#reset-origin` reset (**PASS**), Child PIN login + extension connect + v1 policy sync (**PASS**), live `declarativeNetRequest` redirect of `https://example.com/` → `blocked.html?kind=blocked&host=example.com&v=1` (**PASS**).
+    - Browser restart reconnection: **PASS** in automated extension worker/popup regression suite (`browser-extension/tests/v1.test.cjs`); **PARTIAL** in headless Edge (`--headless=new --load-extension` did not reload CLI-side unpacked extension on second headless launch — verify visually during manual interactive Edge review).
+    - `WIN-PVDT5LE5C5D` frozen `d4eff00` `OGK-Agent.exe self-check --no-tk` + bundled `_internal\extension` + read-only `inspect_browser_cert_trust()` accurately returning `untrusted` with exact SHA-256: **PASS**.
+- **Final Phase 8A (`d4eff00`) Staged ARM64 VM Artifacts (`C:\OGK-UX-Review\` on BOTH `WIN-OGK-SERVER` and `WIN-PVDT5LE5C5D`, `verified_amd64: false`):**
+
+| Artifact | Size | SHA-256 |
+| --- | --- | --- |
+| `OGK-Server-Setup-arm64.exe` | 83,532,009 B | `370053a3c67840bee7bf43232be3c75ad63de6bead719b83c598287fa795ffed` |
+| `OGK-Server-Windows-arm64.zip` | 88,091,829 B | `f965ffee2e4f76cf509545b8dd648fea5718b96d921abf103c1dc04f95610699` |
+| `OGK-Agent-Setup-arm64.exe` | 25,292,880 B | `add5850753c6e39b769c5b98ef636a57fd37cef72ffe3efe7c4a7ab46fd6cb3d` |
+| `OGK-Agent-Windows.zip` | 29,287,410 B | `8632ec4ce18fa93788a987ab9d62f25c02e6c467cbff25b1beea6c56c88b0ab5` |
+| `OGK-Browser-Extension.zip` | 33,121 B | `1fc6ac9d2022f640b463d198fdf7c1c58e7b23f8a038587e1894278d88dbb008` |
+
+### Phase 8B UX/UI Backlog (Recorded — Deferred Until After Phase 8A Review)
+The following UX/UI polish items from the manual two-VM review are logged for **Phase 8B** and were intentionally NOT implemented during Phase 8A:
+1. Generic Server and Agent installer artwork (default Inno Setup banners/sidebar graphics).
+2. Inconsistent localization, including remaining English installation progress messages in Inno Setup.
+3. Redundant installer text and excessive whitespace on installer pages.
+4. Layout and text-clipping problems in the Server Control Center (`server_tray.py`).
+5. Certificate verification terminology and confusing trust confirmation dialogs.
+6. Overly technical `/kids/` download page presentation for non-technical parents.
+7. Missing first-time browser extension installation guidance flow in the web onboarding UI.
+8. Completed pairing page still displaying previous pairing instructions after pairing succeeds.
+9. Inline Child PIN dialog remaining in edit mode after successful PIN creation.
+10. Long technical device UUID prominently displayed during Child login (`/child/`).
+11. Missing clear post-installation navigation directly to Child Web and Browser Extension setup.
+12. Extension popup messaging clarity and onboarding presentation improvements.
+13. End-to-end consistency of Vietnamese terminology, visual identity, and interaction patterns across Server, Agent, Parent Web, Child Web, and Extension.
+
 ---
 
 ## 8. Native Windows 10/11 AMD64 Release Verification Handoff (Teammate Checklist)
