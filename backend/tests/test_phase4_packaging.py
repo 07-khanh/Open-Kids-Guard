@@ -457,3 +457,65 @@ def test_phase8b1_inno_installers_use_branded_artwork_valid_vi_messages_and_upgr
         assert (ROOT / 'packaging/assets' / f'installer-{variant}-wizard.bmp').is_file()
         assert (ROOT / 'packaging/assets' / f'installer-{variant}-small.bmp').is_file()
 
+
+def test_ux10_ux11_kids_arch_labeling_dual_arch_and_bundled_extension_guidance(tmp_path, monkeypatch):
+    """UX-10 & UX-11 regression:
+    - Never label an ARM64 installer as recommended for most Windows PCs.
+    - Support accurate x64-only, arm64-only, and dual x64+arm64 downloads & SHA256SUMS.
+    - Explain the initial self-signed LAN browser privacy warning securely.
+    - Prefer the bundled C:\\Program Files\\OGK-Agent\\extension folder over unnecessary ZIP extraction."""
+    from backend.app.main import app
+    from backend.app.services import binding
+
+    monkeypatch.delenv('MMT_PUBLIC_TRUST_DIR', raising=False)
+    monkeypatch.delenv('MMT_TLS_CERT', raising=False)
+    monkeypatch.delenv('MMT_AGENT_PACKAGE_PATH', raising=False)
+
+    arm_exe = tmp_path / 'OGK-Agent-Setup-arm64.exe'
+    x64_exe = tmp_path / 'OGK-Agent-Setup-x64.exe'
+    arm_exe.write_bytes(b'MZ' + b'A' * 4096)
+    x64_exe.write_bytes(b'MZ' + b'X' * 8192)
+
+    client = TestClient(app)
+
+    # 1. ARM64-only staged build: explicit ARM64 warning, never "recommended for most Windows PCs".
+    monkeypatch.setenv('MMT_AGENT_INSTALLER_EXE_PATH', str(arm_exe))
+    r_arm_html = client.get('/kids/')
+    assert r_arm_html.status_code == 200
+    assert 'Windows ARM64' in r_arm_html.text
+    assert 'Khuyên dùng cho hầu hết máy tính Windows' not in r_arm_html.text
+    assert 'không phải' in r_arm_html.text.lower()
+    assert client.get('/kids/agent-setup-arm64.exe').status_code == 200
+    assert client.get('/kids/agent-setup-x64.exe').status_code == 404
+
+    # UX-10 checks: HTTPS warning explanation + bundled extension folder guidance.
+    assert 'Vì sao trình duyệt hiện cảnh báo bảo mật' in r_arm_html.text
+    assert 'Tin cậy chứng chỉ gia đình' in r_arm_html.text
+    assert r'C:\Program Files\OGK-Agent\extension' in r_arm_html.text
+    assert 'Tải tệp ZIP dự phòng' in r_arm_html.text
+
+    # 2. x64-only staged build: explicitly labeled Windows 64-bit (x64) for Intel/AMD.
+    monkeypatch.setenv('MMT_AGENT_INSTALLER_EXE_PATH', str(x64_exe))
+    r_x64_html = client.get('/kids/')
+    assert r_x64_html.status_code == 200
+    assert 'Windows 64-bit (x64' in r_x64_html.text
+    assert 'Intel/AMD' in r_x64_html.text
+    assert client.get('/kids/agent-setup-x64.exe').status_code == 200
+    assert client.get('/kids/agent-setup-arm64.exe').status_code == 404
+
+    # 3. Dual x64 + ARM64 staged builds: both buttons, both routes, both SHA-256 hashes.
+    monkeypatch.delenv('MMT_AGENT_INSTALLER_EXE_PATH', raising=False)
+    monkeypatch.setattr(binding, '_candidate_installer_exe_paths', lambda: [x64_exe, arm_exe])
+    r_dual_html = client.get('/kids/')
+    assert r_dual_html.status_code == 200
+    assert '/kids/agent-setup.exe' in r_dual_html.text
+    assert '/kids/agent-setup-arm64.exe' in r_dual_html.text
+    assert 'Windows 64-bit (x64' in r_dual_html.text
+    assert 'Windows ARM64' in r_dual_html.text
+    assert client.get('/kids/agent-setup-x64.exe').content == x64_exe.read_bytes()
+    assert client.get('/kids/agent-setup-arm64.exe').content == arm_exe.read_bytes()
+    sums = client.get('/kids/SHA256SUMS.txt').text
+    assert 'OGK-Agent-Setup-x64.exe' in sums
+    assert 'OGK-Agent-Setup-arm64.exe' in sums
+
+

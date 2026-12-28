@@ -402,12 +402,14 @@ def detect_windows_network_defaults() -> list[dict]:
         "} | ConvertTo-Json -Compress"
     )
     try:
+        no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
         proc = subprocess.run(
             ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps_script],
             capture_output=True,
             text=True,
             timeout=10,
             check=True,
+            creationflags=no_window,
         )
         raw = proc.stdout.strip()
         if not raw:
@@ -495,15 +497,17 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
             f'Refusing to install LocalSystem service from unprotected path ({resolved_exe}). '
             f'Install OGK-Agent into {root} (Program Files) via CaiDat_MayCon.bat or install-windows.ps1 first.'
         )
+    no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
     subprocess.run(
         [
             'icacls.exe', str(root), '/inheritance:r', '/grant:r',
             'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F', 'Users:(OI)(CI)RX',
         ],
         check=True,
+        creationflags=no_window,
     )
     exe = str(resolved_exe)
-    subprocess.run([exe, '--startup', 'auto', 'install'], check=True)
+    subprocess.run([exe, '--startup', 'auto', 'install'], check=True, creationflags=no_window)
     subprocess.run(
         [
             'sc.exe', 'failure', 'OGKAgentService',
@@ -511,9 +515,10 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
             'actions=', 'restart/5000/restart/15000//0',
         ],
         check=True,
+        creationflags=no_window,
     )
-    subprocess.run(['sc.exe', 'failureflag', 'OGKAgentService', '0'], check=True)
-    subprocess.run([exe, 'start'], check=True)
+    subprocess.run(['sc.exe', 'failureflag', 'OGKAgentService', '0'], check=True, creationflags=no_window)
+    subprocess.run([exe, 'start'], check=True, creationflags=no_window)
 
 
 def _finalize_service_activation(

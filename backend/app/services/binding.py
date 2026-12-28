@@ -331,6 +331,16 @@ def build_public_trust_zip(trust: dict[str, Any], urls: dict[str, Any]) -> bytes
     return buf.getvalue()
 
 
+def detect_installer_arch(filename: str) -> str:
+    """Detect explicit Windows installer CPU architecture from filename."""
+    lower = str(filename or '').lower()
+    if 'arm64' in lower or 'aarch64' in lower:
+        return 'arm64'
+    if 'x64' in lower or 'amd64' in lower or 'x86_64' in lower:
+        return 'x64'
+    return 'unknown'
+
+
 def _candidate_installer_exe_paths() -> list[Path]:
     configured = (os.environ.get('MMT_AGENT_INSTALLER_EXE_PATH') or '').strip()
     if configured:
@@ -350,29 +360,59 @@ def _candidate_installer_exe_paths() -> list[Path]:
     return candidates
 
 
-def load_installer_exe_package(*, compute_hash: bool = True) -> dict[str, Any]:
-    """Locate optional staged Inno Setup OGK-Agent-Setup.exe and optionally compute its SHA-256."""
+def load_installer_exe_variants(*, compute_hash: bool = True) -> list[dict[str, Any]]:
+    """Locate all unique staged Inno Setup Agent installers (e.g. x64 and/or arm64)."""
+    variants: list[dict[str, Any]] = []
+    seen_paths: set[Path] = set()
+    seen_arches: set[str] = set()
     for candidate in _candidate_installer_exe_paths():
         try:
             resolved = candidate.resolve()
-            if not resolved.is_file() or resolved.suffix.lower() != '.exe':
+            if resolved in seen_paths or not resolved.is_file() or resolved.suffix.lower() != '.exe':
                 continue
             stat_result = resolved.stat()
             size = stat_result.st_size
             if size <= 0:
                 continue
+            arch = detect_installer_arch(resolved.name)
+            if arch in seen_arches:
+                continue
             sha256 = _sha256_file(resolved) if compute_hash else None
         except OSError:
             continue
-        return {
+        seen_paths.add(resolved)
+        seen_arches.add(arch)
+        dl_path = (
+            f'/kids/agent-setup-{arch}.exe'
+            if arch in {'x64', 'arm64'}
+            else '/kids/agent-setup.exe'
+        )
+        variants.append({
             'available': True,
             'path': resolved,
             'filename': resolved.name,
+            'arch': arch,
             'size_bytes': size,
             'stat_result': stat_result,
             'sha256': sha256,
-        }
-    return {'available': False}
+            'download_path': dl_path,
+        })
+    return variants
+
+
+def load_installer_exe_package(arch: str | None = None, *, compute_hash: bool = True) -> dict[str, Any]:
+    """Locate optional staged Inno Setup OGK-Agent-Setup.exe (optionally filtered by arch)."""
+    variants = load_installer_exe_variants(compute_hash=compute_hash)
+    if arch is not None:
+        target = str(arch).strip().lower()
+        for item in variants:
+            if item.get('arch') == target:
+                return item
+        return {'available': False}
+    for item in variants:
+        if item.get('arch') == 'x64':
+            return item
+    return variants[0] if variants else {'available': False}
 
 
 def _find_extension_source_dir() -> Path | None:
@@ -415,7 +455,8 @@ def build_extension_zip() -> bytes | None:
 
 
 def build_checksums_text(trust: dict[str, Any] | None, installer: dict[str, Any], urls: dict[str, Any],
-                         installer_exe: dict[str, Any] | None = None) -> str:
+                         installer_exe: dict[str, Any] | None = None,
+                         installer_exe_variants: list[dict[str, Any]] | None = None) -> str:
     """Build a plain-text SHA-256 manifest for out-of-band comparison with the Parent Dashboard."""
     lines = [
         '# OpenGuard Kids — Public SHA-256 Verification Manifest',
@@ -423,8 +464,12 @@ def build_checksums_text(trust: dict[str, Any] | None, installer: dict[str, Any]
         '# (out of band) BEFORE running the installer or entering a pairing code.',
         '',
     ]
-    if installer_exe and installer_exe.get('available'):
-        lines.append(f"{installer_exe['sha256']}  {installer_exe['filename']}")
+    exe_entries = list(installer_exe_variants or [])
+    if not exe_entries and installer_exe and installer_exe.get('available'):
+        exe_entries = [installer_exe]
+    for entry in exe_entries:
+        if entry.get('available') and entry.get('sha256'):
+            lines.append(f"{entry['sha256']}  {entry['filename']}")
     if installer.get('available'):
         lines.append(f"{installer['sha256']}  {installer['filename']}")
     ext_bytes = build_extension_zip()
@@ -458,7 +503,10 @@ def build_binding_info(request_url) -> dict[str, Any]:
         trust_error = str(exc)
 
     installer = load_installer_package()
-    installer_exe = load_installer_exe_package()
+    installer_exe_variants = load_installer_exe_variants()
+    installer_exe = next((v for v in installer_exe_variants if v.get('arch') == 'x64'), None) or (
+        installer_exe_variants[0] if installer_exe_variants else {'available': False}
+    )
     ext_available = _find_extension_source_dir() is not None
     urls = resolve_lan_urls(request_url, trust['san_hosts'] if trust else None)
 
@@ -482,9 +530,20 @@ def build_binding_info(request_url) -> dict[str, Any]:
         'installer_download_path': '/kids/agent-windows.zip' if installer.get('available') else None,
         'installer_exe_available': bool(installer_exe.get('available')),
         'installer_exe_filename': installer_exe.get('filename') if installer_exe.get('available') else None,
+        'installer_exe_arch': installer_exe.get('arch') if installer_exe.get('available') else None,
         'installer_exe_size_bytes': installer_exe.get('size_bytes') if installer_exe.get('available') else None,
         'installer_exe_sha256': installer_exe.get('sha256') if installer_exe.get('available') else None,
         'installer_exe_download_path': '/kids/agent-setup.exe' if installer_exe.get('available') else None,
+        'installer_exe_variants': [
+            {
+                'filename': v['filename'],
+                'arch': v['arch'],
+                'size_bytes': v['size_bytes'],
+                'sha256': v['sha256'],
+                'download_path': v['download_path'],
+            }
+            for v in installer_exe_variants
+        ],
         'extension_available': ext_available,
         'extension_download_path': '/kids/extension.zip' if ext_available else None,
         'checksums_path': '/kids/SHA256SUMS.txt',

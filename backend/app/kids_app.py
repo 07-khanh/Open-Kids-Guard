@@ -37,21 +37,82 @@ def _render_kids_html(info: dict) -> str:
     has_ext = bool(info.get('extension_available'))
 
     if has_exe:
+        variants = list(info.get('installer_exe_variants') or [])
+        by_arch = {v.get('arch'): v for v in variants if v.get('arch')}
+        x64_var = by_arch.get('x64')
+        arm64_var = by_arch.get('arm64')
         exe_size = esc(_format_size(info['installer_exe_size_bytes']))
         exe_name = esc(info['installer_exe_filename'])
         exe_sha = esc(info['installer_exe_sha256'])
-        primary_download = f"""
+        exe_arch = info.get('installer_exe_arch') or binding.detect_installer_arch(info['installer_exe_filename'])
+
+        if x64_var and arm64_var:
+            x64_size = esc(_format_size(x64_var['size_bytes']))
+            x64_name = esc(x64_var['filename'])
+            arm_size = esc(_format_size(arm64_var['size_bytes']))
+            arm_name = esc(arm64_var['filename'])
+            primary_download = f"""
+        <div class="kids-action-row">
+          <a class="kids-download-btn" href="/kids/agent-setup.exe" download="{x64_name}">
+            Tải bản Windows 64-bit (x64 · {x64_size})
+          </a>
+          <a class="kids-download-btn secondary" href="/kids/agent-setup-arm64.exe" download="{arm_name}">
+            Tải bản Windows ARM64 ({arm_size})
+          </a>
+        </div>
+        <p class="muted" style="margin:0 0 8px;">Chọn <strong>Windows 64-bit (x64)</strong> cho hầu hết máy tính dùng chip Intel/AMD. Chỉ chọn <strong>Windows ARM64</strong> cho máy tính hoặc máy ảo dùng chip ARM64 (ví dụ Surface Pro X, UTM trên Apple Silicon).</p>
+        """
+            advanced_installer_rows = []
+            for v in (x64_var, arm64_var):
+                v_name = esc(v['filename'])
+                v_sha = esc(v['sha256'])
+                advanced_installer_rows.append(
+                    f'<p class="kids-hash-line"><strong>SHA-256 ({v_name}):</strong> <code>{v_sha}</code></p>'
+                )
+            advanced_installer_rows.append(
+                f'<pre class="kids-code"><code>(Get-FileHash .\\{x64_name} -Algorithm SHA256).Hash</code></pre>'
+            )
+        elif exe_arch == 'arm64':
+            primary_download = f"""
+        <div class="kids-action-row">
+          <a class="kids-download-btn" href="/kids/agent-setup.exe" download="{exe_name}">
+            Tải trình cài đặt Windows ARM64 ({exe_size})
+          </a>
+        </div>
+        <div class="kids-notice-warn" style="margin:0 0 8px;">
+          <p class="muted" style="margin:0;"><strong>Lưu ý kiến trúc (Windows ARM64):</strong> Tệp <code>{exe_name}</code> chỉ dành cho máy tính hoặc máy ảo Windows dùng chip ARM64 — <strong>không phải</strong> bản phổ thông cho máy tính Windows Intel/AMD (x64). Nhấn đúp tệp vừa tải để cài đặt trên máy Windows ARM64.</p>
+        </div>
+        """
+            advanced_installer_rows = [
+                f'<p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>',
+                f'<pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>',
+            ]
+        elif exe_arch == 'x64':
+            primary_download = f"""
+        <div class="kids-action-row">
+          <a class="kids-download-btn" href="/kids/agent-setup.exe" download="{exe_name}">
+            Tải trình cài đặt Windows 64-bit (x64 · {exe_size})
+          </a>
+        </div>
+        <p class="muted" style="margin:0 0 8px;">Dành cho máy tính Windows 64-bit dùng chip Intel/AMD (phổ biến trên hầu hết máy tính Windows) — nhấn đúp tệp <code>{exe_name}</code> để cài đặt.</p>
+        """
+            advanced_installer_rows = [
+                f'<p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>',
+                f'<pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>',
+            ]
+        else:
+            primary_download = f"""
         <div class="kids-action-row">
           <a class="kids-download-btn" href="/kids/agent-setup.exe" download="{exe_name}">
             Tải trình cài đặt Windows ({exe_size})
           </a>
         </div>
-        <p class="muted" style="margin:0 0 8px;">Khuyên dùng cho hầu hết máy tính Windows — chỉ cần nhấn đúp tệp <code>{exe_name}</code> để cài đặt.</p>
+        <p class="muted" style="margin:0 0 8px;">Nhấn đúp tệp <code>{exe_name}</code> để cài đặt (kiểm tra máy tính dùng kiến trúc x64 hay ARM64 phù hợp với tệp cài đặt).</p>
         """
-        advanced_installer_rows = [
-            f'<p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>',
-            f'<pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>',
-        ]
+            advanced_installer_rows = [
+                f'<p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>',
+                f'<pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>',
+            ]
         if has_zip:
             zip_size = esc(_format_size(info['installer_size_bytes']))
             zip_sha = esc(info['installer_sha256'])
@@ -129,22 +190,22 @@ def _render_kids_html(info: dict) -> str:
         <span class="step-badge step-badge-soft" aria-hidden="true">★</span>
         <div>
           <h2>Tiện ích Trình duyệt (Chrome / Microsoft Edge)</h2>
-          <p class="muted" style="margin:2px 0 0;">Dành cho máy đã cài OpenGuard Kids Agent: bổ sung chặn trang trong bộ nhớ đệm và thông báo chặn thân thiện.</p>
+          <p class="muted" style="margin:2px 0 0;">Đã được đóng gói sẵn cùng OpenGuard Kids Agent — không cần tải hay giải nén lại khi máy con đã cài Agent.</p>
         </div>
       </div>
-      <div class="kids-action-row">
-        <a class="kids-download-btn secondary" href="/kids/extension.zip" download="OGK-Browser-Extension.zip">
-          Tải Tiện ích Trình duyệt (OGK-Browser-Extension.zip)
-        </a>
-        <a class="nav-link" href="/child/">Mở Góc của con để kết nối</a>
-      </div>
       <ol class="kids-simple-list">
-        <li>Giải nén tệp <code>OGK-Browser-Extension.zip</code> (hoặc mở mục <strong>Hướng dẫn Cài đặt Tiện ích Trình duyệt</strong> trong Start Menu của máy con để dùng sẵn thư mục đã đóng gói).</li>
+        <li>Trên máy tính của con, mở <strong>Hướng dẫn Cài đặt Tiện ích Trình duyệt</strong> trong Start Menu và nhấn <strong>Mở thư mục tiện ích</strong> (nằm sẵn tại <code>C:\\Program Files\\OGK-Agent\\extension</code>).</li>
         <li>Mở <code>edge://extensions</code> (Microsoft Edge) hoặc <code>chrome://extensions</code> (Google Chrome) và bật <strong>Developer mode</strong> (Chế độ nhà phát triển).</li>
-        <li>Nhấn <strong>Load unpacked</strong> (Tải tiện ích đã giải nén) và chọn đúng thư mục có chứa tệp <code>manifest.json</code>.</li>
-        <li>Mở <a href="/child/">Góc của con</a> bằng mã PIN thiết bị, nhấn <strong>Tiện ích</strong> và xác nhận biểu tượng chiếc khiên chuyển sang nhãn xanh <strong>Đang bảo vệ</strong>.</li>
+        <li>Nhấn <strong>Load unpacked</strong> (Tải tiện ích đã giải nén) và chọn đúng thư mục có tệp <code>manifest.json</code>.</li>
+        <li>Mở <a href="/child/">Góc của con</a> bằng mã PIN thiết bị, nhấn <strong>Tiện ích</strong> và xác nhận biểu tượng khiên chuyển nhãn xanh <strong>Đang bảo vệ</strong>.</li>
       </ol>
-      <p class="muted" style="margin:6px 0 0;font-size:13px;">Lưu ý: Để tiện ích kết nối HTTPS trên Chrome/Edge, hãy đảm bảo bạn đã hoàn tất bước <strong>Tin cậy chứng chỉ gia đình trên Windows</strong> (trong Trợ lý Thiết lập hoặc Hướng dẫn Tiện ích). Bảo vệ cốt lõi trên máy tính luôn hoạt động độc lập.</p>
+      <div class="kids-action-row" style="margin-top:10px;">
+        <a class="nav-link" href="/child/">Mở Góc của con để kết nối</a>
+        <a class="kids-download-btn secondary" href="/kids/extension.zip" download="OGK-Browser-Extension.zip">
+          Tải tệp ZIP dự phòng (OGK-Browser-Extension.zip)
+        </a>
+      </div>
+      <p class="muted" style="margin:6px 0 0;font-size:13px;">Lưu ý: Tiện ích chỉ kết nối HTTPS khi chứng chỉ gia đình đã được cài đặt tin cậy trên Windows (trong Trợ lý Thiết lập hoặc Hướng dẫn Tiện ích). Bảo vệ cốt lõi của Agent luôn chạy độc lập.</p>
     </section>
         """
 
@@ -175,7 +236,8 @@ def _render_kids_html(info: dict) -> str:
 
   <main class="kids-setup-main">
     <section class="kids-trust-callout" aria-label="Xác thực TLS ban đầu">
-      <p style="margin:0;"><strong>Xác thực TLS ban đầu:</strong> Tải 2 tệp ở Bước 1 và Bước 2 bên dưới, rồi đối chiếu <strong>Mã đối chiếu nhanh</strong> và vân tay <strong>SHA-256</strong> với Bảng điều khiển Phụ huynh để chắc chắn bạn đang kết nối đúng Máy chủ Gia đình.</p>
+      <p style="margin:0 0 6px;"><strong>Vì sao trình duyệt hiện cảnh báo bảo mật ở lần mở đầu tiên?</strong> Máy chủ Gia đình chạy trong mạng nội bộ bằng chứng chỉ HTTPS riêng của gia đình nên trình duyệt chưa biết sẵn máy chủ này.</p>
+      <p style="margin:0;"><strong>Cách xác thực an toàn (Xác thực TLS ban đầu):</strong> Đối chiếu <strong>Mã đối chiếu nhanh</strong> và vân tay <strong>SHA-256</strong> ở Bước 2 với màn hình Bảng điều khiển Phụ huynh trước khi chạy bộ cài. Sau khi hoàn tất bước <em>Tin cậy chứng chỉ gia đình</em> trong Trợ lý Thiết lập, kết nối HTTPS trên máy con sẽ được xác thực tự động.</p>
     </section>
 
     <section class="kids-step-card">
@@ -296,6 +358,25 @@ def download_agent_setup_exe(request: Request):
     )
 
 
+@app.api_route('/agent-setup-{arch}.exe', methods=['GET', 'HEAD'])
+def download_agent_setup_exe_arch(arch: str, request: Request):
+    if arch not in {'x64', 'arm64'}:
+        raise HTTPException(404, 'Unsupported Windows installer architecture')
+    installer_exe = binding.load_installer_exe_package(arch=arch, compute_hash=False)
+    if not installer_exe.get('available'):
+        raise HTTPException(404, f'Windows {arch} installer executable is not staged on this server')
+    return FileResponse(
+        path=installer_exe['path'],
+        media_type='application/vnd.microsoft.portable-executable',
+        filename=installer_exe['filename'],
+        stat_result=installer_exe['stat_result'],
+        headers={
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
+
+
 @app.api_route('/extension.zip', methods=['GET', 'HEAD'])
 def download_extension_zip(request: Request):
     payload = binding.build_extension_zip()
@@ -320,9 +401,18 @@ def download_checksums(request: Request):
     except ValueError as exc:
         raise HTTPException(503, f'Public trust bundle invalid: {exc}') from exc
     installer = binding.load_installer_package()
-    installer_exe = binding.load_installer_exe_package()
+    installer_exe_variants = binding.load_installer_exe_variants()
+    installer_exe = next((v for v in installer_exe_variants if v.get('arch') == 'x64'), None) or (
+        installer_exe_variants[0] if installer_exe_variants else {'available': False}
+    )
     urls = binding.resolve_lan_urls(request.url, trust['san_hosts'] if trust else None)
-    text = binding.build_checksums_text(trust, installer, urls, installer_exe=installer_exe)
+    text = binding.build_checksums_text(
+        trust,
+        installer,
+        urls,
+        installer_exe=installer_exe,
+        installer_exe_variants=installer_exe_variants,
+    )
     encoded = text.encode('utf-8')
     return PlainTextResponse(
         content='' if request.method == 'HEAD' else text,
