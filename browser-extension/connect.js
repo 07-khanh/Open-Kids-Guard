@@ -53,11 +53,11 @@
             return;
         }
         try {
-            const { token, protocol } = event.detail || {};
+            const { token, protocol, expires_in } = event.detail || {};
             const response = await chrome.runtime.sendMessage({
                 type: "connect",
                 origin: location.origin,
-                token, protocol
+                token, protocol, expires_in
             });
             if (response?.connected === true) {
                 delete document.documentElement.dataset.mmtWebTrackingReason;

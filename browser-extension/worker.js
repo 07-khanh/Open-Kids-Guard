@@ -10,6 +10,8 @@ const HOST_CAPTURE = "^https?://([a-z0-9.-]+)(?::[0-9]+)?(?:[/?#].*)?$";
 const MAX_SAMPLE_MS = 35_000;
 const V1_KEEPALIVE_MS = 4_000;
 const V1_KEEPALIVE_MIN_GAP_MS = 2_000;
+const V1_SESSION_KEY = "v1Session";
+const DEFAULT_V1_TOKEN_TTL_MS = 12 * 3600 * 1000;
 let work = Promise.resolve();
 let localWork = Promise.resolve();
 let adultRules;
@@ -125,16 +127,113 @@ async function clearOwnedRulesAndLegacyRuleset() {
     await chrome.storage.session.remove("installedV1Rules");
 }
 
+async function persistV1Session(tracking) {
+    // Persist ONLY the narrowly scoped 12-hour extension credential + cached policy
+    // in extension-private storage so browser/OS restarts resume cleanly without
+    // ever storing agent refresh tokens, device secrets, or PINs.
+    const snapshot = {
+        protocol: "v1",
+        origin: tracking.origin,
+        token: tracking.token,
+        device_id: tracking.device_id || null,
+        token_expires_at: tracking.token_expires_at || (Date.now() + DEFAULT_V1_TOKEN_TTL_MS),
+        policy: tracking.policy || null,
+        policyHash: tracking.policyHash || null,
+        lastSyncAt: tracking.lastSyncAt || null,
+    };
+    await chrome.storage.local.set({ [V1_SESSION_KEY]: snapshot });
+    await chrome.storage.session.set({ tracking });
+}
+
+async function clearPersistedV1Session() {
+    await chrome.storage.session.remove("tracking");
+    if (chrome.storage.local.remove) {
+        await chrome.storage.local.remove(V1_SESSION_KEY);
+    } else {
+        await chrome.storage.local.set({ [V1_SESSION_KEY]: null });
+    }
+}
+
+async function ensureV1Alarm() {
+    try {
+        const existing = chrome.alarms.get ? await chrome.alarms.get(ALARM) : null;
+        if (!existing) {
+            await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+        }
+    } catch {
+        // Ignore alarm creation errors in stripped test harnesses.
+    }
+}
+
+async function loadActiveV1Tracking() {
+    const { tracking: sessionTracking } = await chrome.storage.session.get("tracking");
+    if (sessionTracking?.protocol === "v1") {
+        return sessionTracking;
+    }
+    const stored = await chrome.storage.local.get(["protocol", V1_SESSION_KEY]);
+    if (stored.protocol !== "v1") return null;
+    const saved = stored[V1_SESSION_KEY];
+    if (!saved || saved.protocol !== "v1" || typeof saved.origin !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(saved.token || "")) {
+        return null;
+    }
+    let parsed;
+    try {
+        parsed = new URL(saved.origin);
+    } catch {
+        await clearPersistedV1Session();
+        return null;
+    }
+    if (parsed.protocol !== "https:") {
+        await clearPersistedV1Session();
+        return null;
+    }
+    const managedOrigin = await getManagedTrustedOrigin();
+    const trustedOrigin = managedOrigin || await resolveTrustedV1Origin();
+    if (trustedOrigin && trustedOrigin !== saved.origin) {
+        await clearPersistedV1Session();
+        return null;
+    }
+    const evaluator = policyEval();
+    if (saved.policy && saved.policy.policy_version != null && evaluator?.isPolicyExpired(saved.policy, Date.now())) {
+        await clearPersistedV1Session();
+        await handleV1PolicyExpired(saved);
+        return null;
+    }
+    if (typeof saved.token_expires_at === "number" && Date.now() >= saved.token_expires_at) {
+        await disconnectV1("revoked_or_expired_token", saved.origin);
+        return null;
+    }
+    const restored = {
+        origin: saved.origin,
+        token: saved.token,
+        protocol: "v1",
+        device_id: saved.device_id || null,
+        token_expires_at: typeof saved.token_expires_at === "number"
+            ? saved.token_expires_at
+            : (Date.now() + DEFAULT_V1_TOKEN_TTL_MS),
+        policy: saved.policy || null,
+        policyHash: saved.policyHash || null,
+        lastSyncAt: saved.lastSyncAt || null,
+        offline: false,
+    };
+    await chrome.storage.session.set({ tracking: restored });
+    await ensureV1Alarm();
+    return restored;
+}
+
 async function disconnectV1(reason, lastOrigin = null) {
     stopV1Keepalive();
     const stored = await chrome.storage.local.get("v1Status");
     const origin = lastOrigin || stored?.v1Status?.last_origin || null;
-    await chrome.storage.session.remove("tracking");
+    const lastDeviceId = stored?.v1Status?.device_id || stored?.v1Status?.last_device_id || null;
+    await clearPersistedV1Session();
     await clearOwnedRulesAndLegacyRuleset();
     await persistV1Status({
         state: "disconnected",
         reason,
         device_id: null,
+        last_device_id: lastDeviceId,
         policy_version: null,
         expires_at: null,
         last_sync_at: null,
@@ -311,7 +410,7 @@ async function syncV1Policy(tracking, { sweepTabs = true, emitPulse = true } = {
         tracking.device_id = snapshot.device_id || tracking.device_id || null;
         tracking.lastSyncAt = Date.now();
         tracking.offline = false;
-        await chrome.storage.session.set({ tracking });
+        await persistV1Session(tracking);
 
         if (snapshot.policy_version == null) {
             stopV1Keepalive();
@@ -358,6 +457,7 @@ async function syncV1Policy(tracking, { sweepTabs = true, emitPulse = true } = {
             if (evaluator && evaluator.isPolicyExpired(tracking.policy, Date.now())) {
                 await handleV1PolicyExpired(tracking);
             } else {
+                await installV1Rules(tracking.policy, tracking.origin);
                 await persistV1Status({
                     state: "offline_cached",
                     reason: "network_outage",
@@ -508,19 +608,40 @@ async function reattachOpenChildBridges() {
     return attached;
 }
 
+async function restoreAndSyncV1(tracking, { sweepTabs = true } = {}) {
+    if (!tracking) return false;
+    await ensureV1Alarm();
+    const evaluator = policyEval();
+    if (tracking.policy && tracking.policy.policy_version != null) {
+        if (evaluator && evaluator.isPolicyExpired(tracking.policy, Date.now())) {
+            await handleV1PolicyExpired(tracking);
+        } else {
+            await installV1Rules(tracking.policy, tracking.origin);
+        }
+    }
+    return syncV1Policy(tracking, { sweepTabs, emitPulse: true });
+}
+
 async function reconcileV1OnWorkerWake() {
     const stored = await chrome.storage.local.get(["protocol", "v1Status", "everConnected"]);
     if (stored.protocol === "v1") {
-        const { tracking } = await chrome.storage.session.get("tracking");
-        if (tracking?.protocol !== "v1") {
-            const prevState = stored.v1Status?.state;
-            const prevReason = stored.v1Status?.reason;
-            const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
-            const hadPriorSession = wasActive || Boolean(stored.everConnected && prevReason === "browser_restarted");
-            const nextReason = wasActive
-                ? "browser_restarted"
-                : (prevState === "disconnected" && prevReason ? prevReason : (hadPriorSession ? "browser_restarted" : "not_connected"));
-            await useAgentEnforcement(nextReason);
+        const tracking = await loadActiveV1Tracking();
+        if (tracking?.protocol === "v1") {
+            await restoreAndSyncV1(tracking, { sweepTabs: true });
+        } else {
+            const latest = await chrome.storage.local.get(["v1Status", "everConnected"]);
+            const prevState = latest.v1Status?.state;
+            const prevReason = latest.v1Status?.reason;
+            if (prevState === "disconnected" && prevReason === "revoked_or_expired_token") {
+                await useAgentEnforcement("revoked_or_expired_token");
+            } else {
+                const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
+                const hadPriorSession = wasActive || Boolean(latest.everConnected && prevReason === "browser_restarted");
+                const nextReason = wasActive
+                    ? "browser_restarted"
+                    : (prevState === "disconnected" && prevReason ? prevReason : (hadPriorSession ? "browser_restarted" : "not_connected"));
+                await useAgentEnforcement(nextReason);
+            }
         }
     }
     await reattachOpenChildBridges();
@@ -530,14 +651,18 @@ async function startup(source = "startup") {
     const stored = await chrome.storage.local.get(["protocol", "v1Status", "everConnected"]);
     if (stored.protocol === "v1") {
         await reattachOpenChildBridges();
-        const { tracking } = await chrome.storage.session.get("tracking");
+        const tracking = await loadActiveV1Tracking();
         if (tracking?.protocol === "v1") {
-            return syncV1Policy(tracking, { sweepTabs: true });
+            return restoreAndSyncV1(tracking, { sweepTabs: true });
         }
-        const prevState = stored.v1Status?.state;
-        const prevReason = stored.v1Status?.reason;
+        const latest = await chrome.storage.local.get(["v1Status", "everConnected"]);
+        const prevState = latest.v1Status?.state;
+        const prevReason = latest.v1Status?.reason;
+        if (prevState === "disconnected" && prevReason === "revoked_or_expired_token") {
+            return useAgentEnforcement("revoked_or_expired_token");
+        }
         const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
-        if (source === "startup" && (wasActive || stored.everConnected)) {
+        if (source === "startup" && (wasActive || latest.everConnected)) {
             if (prevState === "disconnected" && prevReason && prevReason !== "browser_restarted") {
                 return useAgentEnforcement(prevReason);
             }
@@ -754,20 +879,21 @@ async function sendPendingUsage(tracking) {
 }
 
 async function enforceV1NavigationEvent(tabId, url) {
-    const { tracking } = await chrome.storage.session.get("tracking");
+    const tracking = await loadActiveV1Tracking();
     if (tracking?.protocol !== "v1") return;
     await enforceV1UrlOnTab(tabId, url, tracking);
 }
 
 async function track({ flush = false, refresh = false } = {}) {
-    const { tracking } = await chrome.storage.session.get("tracking");
-    if (!tracking) return;
-    if (tracking.protocol === "v1") {
+    const v1Tracking = await loadActiveV1Tracking();
+    if (v1Tracking?.protocol === "v1") {
         // Only a hostname; SYSTEM measures all duration from foreground/idle
         // observations. Never submit a URL, page content or claimed seconds.
-        await emitV1Pulse(tracking, { checkSync: true, refresh });
+        await emitV1Pulse(v1Tracking, { checkSync: true, refresh });
         return;
     }
+    const { tracking } = await chrome.storage.session.get("tracking");
+    if (!tracking || tracking.protocol === "v1") return;
     const now = Date.now();
     if (tracking.active) {
         const elapsed = Math.min(MAX_SAMPLE_MS, Math.max(0, now - tracking.since));
@@ -824,6 +950,9 @@ async function connect(message, sender) {
         } else if (!isAllowedHouseholdOrigin(page)) {
             return { connected: false, reason: "invalid_origin" };
         }
+        const ttlMs = typeof message.expires_in === "number" && message.expires_in > 0 && message.expires_in <= 86400
+            ? message.expires_in * 1000
+            : DEFAULT_V1_TOKEN_TTL_MS;
         const tracking = {
             origin: message.origin,
             token: message.token,
@@ -831,6 +960,7 @@ async function connect(message, sender) {
             policy: null,
             policyHash: null,
             device_id: null,
+            token_expires_at: Date.now() + ttlMs,
             lastSyncAt: null,
             offline: false,
         };
@@ -855,7 +985,7 @@ async function connect(message, sender) {
         offlineRetryAfter = 0;
         await clearOwnedRulesAndLegacyRuleset();
         await chrome.storage.local.set({ protocol: "v1", trustedOrigin: message.origin, everConnected: true });
-        await chrome.storage.session.set({ tracking });
+        await persistV1Session(tracking);
         await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
         await syncV1Policy(tracking, { sweepTabs: true });
         return { connected: true, reason: "connected" };
@@ -896,7 +1026,7 @@ async function resetTrustedOrigin(sender) {
         return { reset: false, reason: "managed_origin" };
     }
     stopV1Keepalive();
-    await chrome.storage.session.remove("tracking");
+    await clearPersistedV1Session();
     await clearOwnedRulesAndLegacyRuleset();
     await chrome.storage.local.set({ trustedOrigin: null, everConnected: false });
     await persistV1Status({
@@ -918,7 +1048,7 @@ async function getExtensionStatus() {
     const stored = await chrome.storage.local.get(["protocol", "v1Status", "trustedOrigin"]);
     const managedOrigin = await getManagedTrustedOrigin();
     const trustedOrigin = await resolveTrustedV1Origin();
-    const { tracking } = await chrome.storage.session.get("tracking");
+    const tracking = await loadActiveV1Tracking();
     if (tracking?.protocol === "v1") {
         const evaluator = policyEval();
         if (tracking.policy && tracking.policy.policy_version != null && evaluator?.isPolicyExpired(tracking.policy, Date.now())) {
@@ -996,7 +1126,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.type === "blocked-page" && sender.url?.startsWith(chrome.runtime.getURL("blocked.html") + "?")) {
         // Decoupled from network track() queue so blocked-page context resolves immediately offline.
         enqueueLocal(async () => {
-            const { tracking } = await chrome.storage.session.get("tracking");
+            const v1Tracking = await loadActiveV1Tracking();
+            const tracking = v1Tracking || (await chrome.storage.session.get("tracking")).tracking;
             const evaluator = policyEval();
             if (tracking?.protocol === "v1") {
                 const rawHost = evaluator ? evaluator.normalizeHostname(message.host || "") : hostname("https://" + message.host);
@@ -1038,7 +1169,7 @@ chrome.tabs.onActivated.addListener(activeInfo => {
         if (tab?.url && isChildDashboardUrl(tab.url)) {
             await reattachChildBridgeTab(tab);
         }
-        const { tracking } = await chrome.storage.session.get("tracking");
+        const tracking = await loadActiveV1Tracking();
         if (tracking?.protocol === "v1" && tab?.url) {
             await enforceV1UrlOnTab(tab.id, tab.url, tracking);
         }

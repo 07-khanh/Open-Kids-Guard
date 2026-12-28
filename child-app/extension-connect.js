@@ -59,7 +59,11 @@ export async function connectExtensionBridge({
 
     const result = await api.call('auth/extension-credential', {});
     win.dispatchEvent(new CustomEvent('mmt-web-connect', {
-        detail: {token: result.extension_token, protocol: 'v1'},
+        detail: {
+            token: result.extension_token,
+            protocol: 'v1',
+            expires_in: result.expires_in,
+        },
     }));
     setStatus('Đang kết nối tiện ích trình duyệt…', 'info');
 

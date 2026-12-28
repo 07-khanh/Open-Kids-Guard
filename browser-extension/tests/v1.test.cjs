@@ -34,7 +34,7 @@ function samplePolicy(overrides = {}) {
 }
 
 function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {initialLocal = {}, initialManaged = {}, initialTabs = null} = {}) {
-    const handlers = {}, storage = {}, local = structuredClone(initialLocal), managed = structuredClone(initialManaged), calls = [], ruleUpdates = [], tabUpdates = [], badges = [], injected = [];
+    const handlers = {}, storage = {}, local = structuredClone(initialLocal), managed = structuredClone(initialManaged), calls = [], ruleUpdates = [], tabUpdates = [], badges = [], injected = [], alarmsCreated = [];
     let status = 200;
     let networkError = false;
     let currentPolicy = initialPolicy;
@@ -101,7 +101,12 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
                 setBadgeBackgroundColor: async () => {},
                 setTitle: async () => {},
             },
-            alarms: {create: async () => {}, onAlarm: event('alarm')},
+            alarms: {
+                _items: {},
+                get: async name => null,
+                create: async (name, info) => { alarmsCreated.push({name, info}); },
+                onAlarm: event('alarm'),
+            },
             storage: {
                 managed: {
                     get: async keys => {
@@ -120,6 +125,7 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
                         return structuredClone(local);
                     },
                     set: async value => Object.assign(local, structuredClone(value)),
+                    remove: async key => { delete local[key]; },
                 },
                 session: {
                     get: async key => ({[key]: structuredClone(storage[key])}),
@@ -166,7 +172,7 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
     vm.runInContext(policyEvalSource, context);
     vm.runInContext(workerSource, context);
     return {
-        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui, intervals, injected,
+        handlers, calls, storage, local, ruleUpdates, tabUpdates, badges, ui, intervals, injected, alarmsCreated,
         rules: () => dynamicRules,
         setPolicy: value => {currentPolicy = value;},
         setTabs: value => {openTabs = value;},
@@ -189,13 +195,13 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
             {url: `chrome-extension://fixture/blocked.html?kind=${kind}&host=${host}`},
             resolve,
         )),
-        connect: (origin = 'https://lab.example', pathname = '/child/v1.html') =>
-            new Promise(resolve => handlers.message({type: 'connect', protocol: 'v1', origin, token: 'a'.repeat(43)},
+        connect: (origin = 'https://lab.example', pathname = '/child/v1.html', expires_in = 43200) =>
+            new Promise(resolve => handlers.message({type: 'connect', protocol: 'v1', origin, token: 'a'.repeat(43), expires_in},
                 {url: origin + pathname}, resolve)),
     };
 }
 
-test('manifest permissions stay minimal and scoped token never enters local storage', async () => {
+test('manifest permissions stay minimal and persisted v1Session stores only scoped 12h extension state', async () => {
     const manifest = JSON.parse(readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
     assert.deepEqual([...manifest.permissions].sort(), [
         'alarms', 'declarativeNetRequest', 'idle', 'scripting', 'storage', 'tabs', 'webNavigation',
@@ -203,7 +209,11 @@ test('manifest permissions stay minimal and scoped token never enters local stor
     const app = browser();
     assert.equal((await app.connect()).connected, true);
     assert.equal(app.storage.tracking.token, 'a'.repeat(43));
-    assert.equal(JSON.stringify(app.local).includes('a'.repeat(43)), false);
+    assert.equal(app.local.v1Session.token, 'a'.repeat(43));
+    assert.equal(app.local.v1Session.origin, 'https://lab.example');
+    assert.equal(typeof app.local.v1Session.token_expires_at, 'number');
+    assert.equal('refresh_token' in app.local.v1Session, false);
+    assert.equal('pin' in app.local.v1Session, false);
 });
 
 test('v1 credentials connect only from the HTTPS child PIN page and install priority-tiered rules', async () => {
@@ -348,6 +358,7 @@ test('full browser restart, policy expiry, 401 revocation, and offline outage re
     assert(!app.rules().some(r => r.id >= 10000));
 
     // Reconnect on valid time, then simulate full browser restart (chrome.storage.session cleared).
+    // With MT-08 persisted 12h v1Session, valid token automatically reconnects & syncs without PIN re-entry.
     app.setNetworkError(false);
     app.setNow('2026-12-01T12:00:00Z');
     await app.connect();
@@ -357,18 +368,17 @@ test('full browser restart, policy expiry, 401 revocation, and offline outage re
     app.handlers.startup();
     await app.settle();
     const restarted = await app.getStatus();
-    assert.equal(restarted.state, 'disconnected');
-    assert.equal(restarted.reason, 'browser_restarted');
-    assert.equal(restarted.cached_page_protection, false);
+    assert.equal(restarted.state, 'connected');
+    assert.equal(restarted.cached_page_protection, true);
     assert.equal(restarted.last_origin, 'https://lab.example');
-    assert(!app.rules().some(r => r.id >= 10000));
+    assert(app.rules().some(r => r.id >= 10000));
 
-    // Reconnect, then simulate token revocation (401) -> session cleared, rules removed, no legacy calls.
-    await app.connect();
+    // Simulate token revocation (401) -> both session and persisted v1Session cleared, rules removed, no legacy calls.
     app.status(401);
     app.handlers.alarm({name: 'mmt-web-usage'});
     await app.settle();
     assert.equal(app.storage.tracking, undefined);
+    assert.equal(app.local.v1Session, undefined);
     assert(!app.rules().some(r => r.id >= 10000));
     const revoked = await app.getStatus();
     assert.equal(revoked.state, 'disconnected');
@@ -872,6 +882,64 @@ test('MT-02: pulse.js stops its interval cleanly on synchronous and async Extens
     assert.equal(okCase.sent[0].type, 'pulse');
     assert.equal(okCase.cleared(), 0);
 });
+
+test('MT-08: browser/OS restart auto-reconnects online, restores offline_cached when server down, and wipes on expiry/revocation/origin mismatch', async () => {
+    const app = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}));
+    assert.equal((await app.connect('https://192.168.64.3:8008', '/child/', 43200)).connected, true);
+    const savedLocal = structuredClone(app.local);
+    assert.equal(savedLocal.v1Session.origin, 'https://192.168.64.3:8008');
+
+    // 1. Browser / Windows reboot while server is OFFLINE: restores offline_cached + DNR rules automatically,
+    //    then resumes connected (ON) automatically when server becomes reachable on next alarm.
+    const offlineBoot = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}), {
+        initialLocal: savedLocal,
+    });
+    offlineBoot.setNetworkError(true);
+    await offlineBoot.settle(); // worker wake runs reconcileV1OnWorkerWake()
+    const stOffline = await offlineBoot.getStatus();
+    assert.equal(stOffline.state, 'offline_cached');
+    assert.equal(stOffline.cached_page_protection, true);
+    assert(offlineBoot.rules().some(r => r.condition?.requestDomains?.includes('example.com')),
+        'cached DNR rules must be restored offline after restart');
+    assert(offlineBoot.alarmsCreated.length >= 1, 'sync alarm must be re-registered on restore');
+
+    // Server comes back online -> alarm resumes sync automatically with updated policy v2.
+    offlineBoot.setNetworkError(false);
+    offlineBoot.setPolicy(samplePolicy({server_host: '192.168.64.3', policy_version: 2, policy_hash: 'hash-v2'}));
+    offlineBoot.advanceMs(35_000);
+    offlineBoot.handlers.alarm({name: 'mmt-web-usage'});
+    await offlineBoot.settle();
+    const stOnline = await offlineBoot.getStatus();
+    assert.equal(stOnline.state, 'connected');
+    assert.equal(stOnline.policy_version, 2);
+
+    // 2. Restart AFTER 12-hour token TTL elapsed -> wipes v1Session & DNR rules without trusting expired token.
+    const expiredTokenBoot = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}), {
+        initialLocal: savedLocal,
+    });
+    await expiredTokenBoot.settle();
+    delete expiredTokenBoot.storage.tracking;
+    expiredTokenBoot.advanceMs(12 * 3600 * 1000 + 60_000);
+    expiredTokenBoot.handlers.startup();
+    await expiredTokenBoot.settle();
+    const stExpired = await expiredTokenBoot.getStatus();
+    assert.equal(stExpired.state, 'disconnected');
+    assert.equal(stExpired.reason, 'revoked_or_expired_token');
+    assert.equal(expiredTokenBoot.local.v1Session, undefined);
+    assert(!expiredTokenBoot.rules().some(r => r.id >= 10000));
+
+    // 3. Restart when persisted origin mismatches managedOrigin -> refuses restore and wipes stale v1Session.
+    const managedMismatch = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.9'}), {
+        initialLocal: savedLocal,
+        initialManaged: {serverOrigin: 'https://192.168.64.9:8008'},
+    });
+    await managedMismatch.settle();
+    const stManaged = await managedMismatch.getStatus();
+    assert.equal(stManaged.state, 'disconnected');
+    assert.equal(managedMismatch.local.v1Session, undefined);
+    assert.equal(managedMismatch.calls.length, 0, 'must never transmit token to origin violating managedOrigin');
+});
+
 
 
 
