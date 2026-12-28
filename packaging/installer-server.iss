@@ -31,6 +31,9 @@ ArchitecturesInstallIn64BitMode={#MyArchAllowed}
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=assets\installer-server-wizard.bmp
+WizardSmallImageFile=assets\installer-server-small.bmp
+WizardImageStretch=no
 OutputDir=..\dist
 OutputBaseFilename=OGK-Server-Setup-{#MyArchTag}
 UninstallDisplayName=OpenGuard Kids Server (Máy chủ Gia đình)
@@ -46,32 +49,55 @@ Name: "vietnamese"; MessagesFile: "compiler:Default.isl"
 SetupWindowTitle=Cài đặt %1
 UninstallAppTitle=Gỡ cài đặt
 UninstallAppFullTitle=Gỡ cài đặt %1
-WelcomeLabel1=Chào mừng bạn đến với Trình cài đặt [name]
-WelcomeLabel2=Chương trình sẽ cài đặt [name/ver] lên máy tính của phụ huynh.%n%nBạn KHÔNG cần cài đặt Python hay chạy dòng lệnh. Nếu máy đã có dữ liệu gia đình từ phiên bản trước, trình cài đặt sẽ tự động giữ nguyên tài khoản, chứng chỉ HTTPS và các thiết bị đã ghép đôi.
-ClickNext=Nhấn Tiếp tục để cài đặt, hoặc Hủy để thoát.
-ClickFinish=Nhấn Hoàn tất để thoát trình cài đặt.
+WelcomeLabel1=Cài đặt OpenGuard Kids Server
+WelcomeLabel2=Cài đặt Máy chủ Gia đình [name/ver] lên máy tính của phụ huynh.%n%n• Tự động đóng gói sẵn toàn bộ môi trường chạy (không cần cài Python hay gõ lệnh).%n• Sau khi sao chép tệp xong, Trợ lý Thiết lập sẽ hướng dẫn tạo tài khoản phụ huynh, kích hoạt HTTPS nội bộ và kết nối máy tính của con.%n• Việc thiết lập máy chủ chỉ hoàn tất sau khi bạn hoàn thành Trợ lý Thiết lập ở bước kế tiếp.
+ClickNext=Nhấn Tiếp tục để xem lại và cài đặt.
+ClickFinish=Nhấn Hoàn tất để chuyển sang bước tiếp theo.
+WizardPreparing=Đang chuẩn bị cài đặt
+PreparingDesc=Đang kiểm tra các tệp cần cập nhật cho [name]…
+ApplicationsFound=Các tiến trình sau đang sử dụng tệp cần cập nhật. Nên chọn đóng tự động để tiếp tục:
+ApplicationsFound2=Các tiến trình sau đang sử dụng tệp cần cập nhật. Nên chọn đóng tự động để tiếp tục:
+CloseApplications=&Tự động đóng các ứng dụng đang chạy
+DontCloseApplications=&Không đóng ứng dụng
 WizardReady=Sẵn sàng cài đặt
-ReadyLabel1=Trình cài đặt đã sẵn sàng cài đặt [name] lên máy tính này.
-ReadyLabel2a=Nhấn Cài đặt để sao chép chương trình và tạo lối tắt trong Start Menu.
-ReadyLabel2b=Nhấn Cài đặt để bắt đầu cài đặt OpenGuard Kids Server lên máy tính này.
+ReadyLabel1=Chương trình sẽ sao chép tệp OpenGuard Kids Server vào thư mục ứng dụng của bạn và tạo lối tắt trong Start Menu.
+ReadyLabel2a=Nhấn Cài đặt để bắt đầu.
+ReadyLabel2b=Nhấn Cài đặt để bắt đầu sao chép tệp OpenGuard Kids Server.
 WizardInstalling=Đang cài đặt
-InstallingLabel=Đang cài đặt [name], vui lòng chờ trong giây lát...
-StatusExtractingFiles=Đang giải nén các tệp chương trình...
-StatusCreateIcons=Đang tạo lối tắt trong Start Menu...
-StatusUninstalling=Đang gỡ cài đặt %1...
-FinishedHeadingLabel=Hoàn tất cài đặt [name]
-FinishedLabelNoIcons=Đã cài đặt [name] thành công.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập Máy chủ Gia đình và Khay hệ thống (System Tray).
-FinishedLabel=Đã cài đặt [name] thành công.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập Máy chủ Gia đình và Khay hệ thống (System Tray).
+InstallingLabel=Đang sao chép tệp chương trình OpenGuard Kids Server lên máy tính…
+StatusExtractFiles=Đang giải nén các tệp chương trình…
+StatusCreateDirs=Đang tạo thư mục cài đặt…
+StatusCreateIcons=Đang tạo lối tắt trong Start Menu…
+StatusCreateIniEntries=Đang ghi cấu hình khởi chạy…
+StatusCreateRegistryEntries=Đang đăng ký ứng dụng với Windows…
+StatusSavingUninstall=Đang lưu thông tin gỡ cài đặt…
+StatusRunProgram=Đang hoàn tất bước cài đặt…
+StatusRollback=Đang hoàn tác thay đổi…
+StatusUninstalling=Đang gỡ cài đặt %1…
+FinishedHeadingLabel=Đã cài đặt tệp [name]
+FinishedLabelNoIcons=Đã sao chép xong tệp OpenGuard Kids Server.%n%nTiếp theo: Giữ ô bên dưới được chọn và nhấn Hoàn tất để mở Trợ lý Thiết lập Máy chủ Gia đình.
+FinishedLabel=Đã sao chép xong tệp OpenGuard Kids Server.%n%nTiếp theo: Giữ ô bên dưới được chọn và nhấn Hoàn tất để mở Trợ lý Thiết lập Máy chủ Gia đình.
 ButtonNext=&Tiếp tục >
 ButtonBack=< &Quay lại
 ButtonInstall=&Cài đặt
 ButtonFinish=&Hoàn tất
 ButtonCancel=&Hủy
-ConfirmUninstall=Bạn có chắc chắn muốn gỡ cài đặt %1 khỏi máy tính này?%n%nDữ liệu gia đình (tài khoản, chính sách, chứng chỉ HTTPS) sẽ được hỏi riêng trước khi xóa.
+ButtonYes=&Có
+ButtonNo=&Không
+ButtonOK=Đồng ý
+ExitSetupTitle=Thoát trình cài đặt
+ExitSetupMessage=Quá trình cài đặt chưa hoàn tất. Nếu thoát bây giờ, OpenGuard Kids Server sẽ chưa được cài đặt.%n%nBạn có chắc chắn muốn thoát?
+ConfirmUninstall=Bạn có chắc chắn muốn gỡ cài đặt %1 khỏi máy tính này?%n%nDữ liệu gia đình (tài khoản, quy tắc, chứng chỉ HTTPS) sẽ được hỏi riêng trước khi xóa.
 UninstalledAll=Đã gỡ cài đặt %1 thành công khỏi máy tính.
 
 [CustomMessages]
+UpgradeWelcomeTitle=Nâng cấp OpenGuard Kids Server
+UpgradeWelcomeBody=Phát hiện OpenGuard Kids Server đã được cài đặt trên máy tính này.%n%n• Quá trình nâng cấp sẽ cập nhật tệp chương trình lên phiên bản mới nhất.%n• Tài khoản phụ huynh, hồ sơ trẻ, thiết bị đã ghép đôi, quy tắc bảo vệ và chứng chỉ HTTPS hiện tại sẽ được GIỮ NGUYÊN an toàn.%n%nNhấn Tiếp tục để tiến hành nâng cấp.
+UpgradeReadyBody=Chương trình sẽ nâng cấp OpenGuard Kids Server và giữ nguyên toàn bộ dữ liệu gia đình hiện có. Nhấn Cài đặt để bắt đầu.
+UpgradeFinishTitle=Đã nâng cấp OpenGuard Kids Server
+UpgradeFinishBody=Đã cập nhật tệp OpenGuard Kids Server thành công và giữ nguyên dữ liệu gia đình của bạn.%n%nNhấn Hoàn tất để khởi chạy lại Máy chủ Gia đình trong Khay hệ thống.
 LaunchServerApp=Mở Trợ lý Thiết lập && Khởi chạy OpenGuard Kids Server ngay bây giờ
+LaunchServerUpgrade=Khởi chạy lại OpenGuard Kids Server ngay bây giờ
 ShortcutServer=OpenGuard Kids Server
 ShortcutWizard=Thiết lập lại Máy chủ Gia đình
 ShortcutUninstall=Gỡ cài đặt OpenGuard Kids Server
@@ -86,11 +112,42 @@ Name: "{autoprograms}\OpenGuard Kids\{cm:ShortcutWizard}"; Filename: "{app}\OGK-
 Name: "{autoprograms}\OpenGuard Kids\{cm:ShortcutUninstall}"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{app}\OGK-Server.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchServerApp}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\OGK-Server.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchServerApp}"; Flags: postinstall nowait skipifsilent; Check: IsFreshServerInstall
+Filename: "{app}\OGK-Server.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchServerUpgrade}"; Flags: postinstall nowait skipifsilent; Check: IsUpgradeServerInstall
 
 [Code]
 var
   RemoveServerDataOnUninstall: Boolean;
+  HasExistingServerState: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  HasExistingServerState := FileExists(ExpandConstant('{localappdata}\OGK-Server\ogk.db'))
+    or FileExists(ExpandConstant('{localappdata}\Programs\OGK-Server\OGK-Server.exe'));
+  Result := True;
+end;
+
+function IsFreshServerInstall(): Boolean;
+begin
+  Result := not HasExistingServerState;
+end;
+
+function IsUpgradeServerInstall(): Boolean;
+begin
+  Result := HasExistingServerState;
+end;
+
+procedure InitializeWizard();
+begin
+  if HasExistingServerState then
+  begin
+    WizardForm.WelcomeLabel1.Caption := ExpandConstant('{cm:UpgradeWelcomeTitle}');
+    WizardForm.WelcomeLabel2.Caption := ExpandConstant('{cm:UpgradeWelcomeBody}');
+    WizardForm.ReadyLabel1.Caption := ExpandConstant('{cm:UpgradeReadyBody}');
+    WizardForm.FinishedHeadingLabel.Caption := ExpandConstant('{cm:UpgradeFinishTitle}');
+    WizardForm.FinishedLabel.Caption := ExpandConstant('{cm:UpgradeFinishBody}');
+  end;
+end;
 
 function InitializeUninstall(): Boolean;
 var

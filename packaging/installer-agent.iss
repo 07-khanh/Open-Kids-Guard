@@ -32,6 +32,9 @@ ArchitecturesInstallIn64BitMode={#MyArchAllowed}
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=assets\installer-agent-wizard.bmp
+WizardSmallImageFile=assets\installer-agent-small.bmp
+WizardImageStretch=no
 OutputDir=..\dist
 OutputBaseFilename=OGK-Agent-Setup-{#MyArchTag}
 UninstallDisplayName=OpenGuard Kids Agent (Bảo vệ máy con)
@@ -47,32 +50,50 @@ Name: "vietnamese"; MessagesFile: "compiler:Default.isl"
 SetupWindowTitle=Cài đặt %1
 UninstallAppTitle=Gỡ cài đặt
 UninstallAppFullTitle=Gỡ cài đặt %1
-WelcomeLabel1=Chào mừng bạn đến với Trình cài đặt [name]
-WelcomeLabel2=Chương trình sẽ cài đặt [name/ver] vào máy tính của con tại thư mục được bảo vệ (Program Files) với quyền bảo mật Windows chuẩn.%n%nNếu máy đã cài phiên bản cũ, trình cài đặt sẽ tự động nâng cấp an toàn mà không làm mất dữ liệu ghép đôi hay chính sách gia đình.
-ClickNext=Nhấn Tiếp tục để cài đặt, hoặc Hủy để thoát.
-ClickFinish=Nhấn Hoàn tất để thoát trình cài đặt.
+WelcomeLabel1=Cài đặt OpenGuard Kids Agent
+WelcomeLabel2=Cài đặt ứng dụng bảo vệ [name/ver] lên máy tính Windows của con.%n%n• Sao chép tệp vào thư mục được bảo vệ C:\Program Files\OGK-Agent với quyền bảo mật Windows chuẩn.%n• Sau khi cài đặt tệp xong, Trợ lý Thiết lập sẽ mở để bạn kết nối Máy chủ Gia đình, đối chiếu chứng chỉ HTTPS và ghép đôi thiết bị.%n• Lưu ý: Việc bảo vệ chỉ bắt đầu sau khi bạn hoàn tất ghép đôi và áp dụng quy tắc bảo vệ đầu tiên.
+ClickNext=Nhấn Tiếp tục để xem lại và cài đặt.
+ClickFinish=Nhấn Hoàn tất để chuyển sang bước tiếp theo.
+WizardPreparing=Đang chuẩn bị cài đặt
+PreparingDesc=Đang kiểm tra các tệp cần cài đặt cho [name]…
 WizardReady=Sẵn sàng cài đặt
-ReadyLabel1=Trình cài đặt đã sẵn sàng cài đặt [name] lên máy tính này.
-ReadyLabel2a=Nhấn Cài đặt để sao chép tập tin, thiết lập quyền bảo vệ thư mục và kiểm tra tính toàn vẹn gói cài đặt.
-ReadyLabel2b=Nhấn Cài đặt để bắt đầu cài đặt vào thư mục bảo vệ C:\Program Files\OGK-Agent.
+ReadyLabel1=Chương trình sẽ cài đặt OpenGuard Kids Agent vào C:\Program Files\OGK-Agent, áp dụng quyền bảo mật thư mục và kiểm tra tính toàn vẹn gói cài đặt.
+ReadyLabel2a=Nhấn Cài đặt để bắt đầu.
+ReadyLabel2b=Nhấn Cài đặt để bắt đầu cài đặt vào C:\Program Files\OGK-Agent.
 WizardInstalling=Đang cài đặt
-InstallingLabel=Đang cài đặt và kiểm tra an toàn [name], vui lòng chờ trong giây lát...
-StatusExtractingFiles=Đang giải nén các tệp chương trình...
-StatusCreateIcons=Đang tạo lối tắt trong Start Menu...
-StatusUninstalling=Đang gỡ cài đặt %1...
-FinishedHeadingLabel=Hoàn tất cài đặt [name]
-FinishedLabelNoIcons=Đã cài đặt [name] thành công vào thư mục bảo vệ.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập & Ghép đôi máy con với Máy chủ Gia đình.
-FinishedLabel=Đã cài đặt [name] thành công vào thư mục bảo vệ.%n%nNhấn Hoàn tất để mở Trợ lý Thiết lập & Ghép đôi máy con với Máy chủ Gia đình.
+InstallingLabel=Đang sao chép tệp và kiểm tra an toàn OpenGuard Kids Agent…
+StatusExtractFiles=Đang giải nén các tệp chương trình…
+StatusCreateDirs=Đang tạo thư mục cài đặt…
+StatusCreateIcons=Đang tạo lối tắt trong Start Menu…
+StatusCreateIniEntries=Đang ghi cấu hình khởi chạy…
+StatusCreateRegistryEntries=Đang đăng ký ứng dụng với Windows…
+StatusSavingUninstall=Đang lưu thông tin gỡ cài đặt…
+StatusRunProgram=Đang áp dụng quyền bảo mật và hoàn tất cài đặt…
+StatusRollback=Đang hoàn tác thay đổi…
+StatusUninstalling=Đang gỡ cài đặt %1…
+FinishedHeadingLabel=Đã cài đặt tệp [name]
+FinishedLabelNoIcons=Đã cài đặt xong tệp OpenGuard Kids Agent vào thư mục bảo vệ.%n%nTiếp theo: Giữ ô bên dưới được chọn và nhấn Hoàn tất để mở Trợ lý Thiết lập & Ghép đôi máy con (việc bảo vệ sẽ chỉ kích hoạt sau khi ghép đôi thành công).
+FinishedLabel=Đã cài đặt xong tệp OpenGuard Kids Agent vào thư mục bảo vệ.%n%nTiếp theo: Giữ ô bên dưới được chọn và nhấn Hoàn tất để mở Trợ lý Thiết lập & Ghép đôi máy con (việc bảo vệ sẽ chỉ kích hoạt sau khi ghép đôi thành công).
 ButtonNext=&Tiếp tục >
 ButtonBack=< &Quay lại
 ButtonInstall=&Cài đặt
 ButtonFinish=&Hoàn tất
 ButtonCancel=&Hủy
+ButtonYes=&Có
+ButtonNo=&Không
+ButtonOK=Đồng ý
+ExitSetupTitle=Thoát trình cài đặt
+ExitSetupMessage=Quá trình cài đặt chưa hoàn tất. Nếu thoát bây giờ, OpenGuard Kids Agent sẽ chưa được cài đặt.%n%nBạn có chắc chắn muốn thoát?
 ConfirmUninstall=Bạn có chắc chắn muốn gỡ cài đặt %1 khỏi máy tính này?%n%nHệ thống sẽ khôi phục DNS trình duyệt và mạng Windows về trạng thái ban đầu trước khi xóa tệp chương trình.
 UninstalledAll=Đã gỡ cài đặt %1 thành công khỏi máy tính.
 
 [CustomMessages]
-InstallingHardened=Đang áp dụng quyền bảo mật NTFS, kiểm tra chữ ký gói và cập nhật dịch vụ an toàn...
+UpgradeWelcomeTitle=Nâng cấp OpenGuard Kids Agent
+UpgradeWelcomeBody=Phát hiện máy tính này đã cài đặt và ghép đôi OpenGuard Kids Agent.%n%n• Trình cài đặt sẽ cập nhật tệp ứng dụng an toàn (tự xử lý tệp đang khóa) và khởi động lại dịch vụ bảo vệ.%n• Khóa ghép đôi, chứng chỉ tin cậy và quy tắc bảo vệ hiện tại trong ProgramData\OGK-Agent sẽ được GIỮ NGUYÊN — không cần ghép đôi lại.%n%nNhấn Tiếp tục để tiến hành nâng cấp.
+UpgradeReadyBody=Chương trình sẽ nâng cấp OpenGuard Kids Agent, giữ nguyên trạng thái ghép đôi hiện có và khởi động lại dịch vụ bảo vệ. Nhấn Cài đặt để bắt đầu.
+UpgradeFinishTitle=Đã nâng cấp OpenGuard Kids Agent
+UpgradeFinishBody=Đã cập nhật OpenGuard Kids Agent và giữ nguyên cấu hình ghép đôi hiện có.%n%nNhấn Hoàn tất để đóng trình cài đặt. Bạn có thể mở "Kiểm tra, Sửa chữa & Gỡ cài đặt" trong Start Menu nếu muốn kiểm tra sức khỏe dịch vụ.
+InstallingHardened=Đang áp dụng quyền bảo mật NTFS, kiểm tra toàn vẹn gói và cập nhật dịch vụ an toàn…
 LaunchSetupWizard=Mở Trợ lý Thiết lập && Ghép đôi máy con ngay bây giờ
 ShortcutSetup=Thiết lập & Ghép đôi máy con
 ShortcutMaintenance=Kiểm tra, Sửa chữa & Gỡ cài đặt
@@ -112,6 +133,18 @@ begin
   HardenedInstallSucceeded := False;
   IsFreshInstall := not FileExists(ExpandConstant('{commonappdata}\OGK-Agent\service.json'));
   Result := True;
+end;
+
+procedure InitializeWizard();
+begin
+  if not IsFreshInstall then
+  begin
+    WizardForm.WelcomeLabel1.Caption := ExpandConstant('{cm:UpgradeWelcomeTitle}');
+    WizardForm.WelcomeLabel2.Caption := ExpandConstant('{cm:UpgradeWelcomeBody}');
+    WizardForm.ReadyLabel1.Caption := ExpandConstant('{cm:UpgradeReadyBody}');
+    WizardForm.FinishedHeadingLabel.Caption := ExpandConstant('{cm:UpgradeFinishTitle}');
+    WizardForm.FinishedLabel.Caption := ExpandConstant('{cm:UpgradeFinishBody}');
+  end;
 end;
 
 function ShouldLaunchSetupWizard(): Boolean;

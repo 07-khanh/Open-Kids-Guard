@@ -41,6 +41,8 @@ BRAND_SVGS = (
 )
 
 EXTENSION_ICON_SIZES = (16, 32, 48, 128)
+INSTALLER_WIZARD_SIZE = (164, 314)
+INSTALLER_SMALL_SIZE = (55, 58)
 
 
 def _lookup(data: dict[str, Any], dotted_path: str) -> Any:
@@ -574,6 +576,213 @@ def render_shield_png(size: int, tokens: dict[str, Any]) -> bytes:
     )
 
 
+def _encode_bmp_24(width: int, height: int, rgb_rows_top_down: list[bytearray]) -> bytes:
+    """Encode an uncompressed 24-bit Windows BMP (bottom-up BGR, 4-byte padded rows)."""
+    row_stride = (width * 3 + 3) & ~3
+    pad = b"\x00" * (row_stride - width * 3)
+    pixel_data = bytearray()
+    for y in range(height - 1, -1, -1):
+        row = rgb_rows_top_down[y]
+        for x in range(0, width * 3, 3):
+            # Convert RGB -> BGR
+            pixel_data.append(row[x + 2])
+            pixel_data.append(row[x + 1])
+            pixel_data.append(row[x])
+        pixel_data.extend(pad)
+    file_header_size = 14
+    dib_header_size = 40
+    offset = file_header_size + dib_header_size
+    file_size = offset + len(pixel_data)
+    file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, offset)
+    dib_header = struct.pack(
+        "<IiiHHIIiiII",
+        dib_header_size,
+        width,
+        height,
+        1,
+        24,
+        0,
+        len(pixel_data),
+        2835,
+        2835,
+        0,
+        0,
+    )
+    return file_header + dib_header + bytes(pixel_data)
+
+
+def _blend_rgb(bg: tuple[int, int, int], fg: tuple[int, int, int], alpha: float) -> tuple[int, int, int]:
+    a = max(0.0, min(1.0, alpha))
+    return (
+        int(round(bg[0] * (1.0 - a) + fg[0] * a)),
+        int(round(bg[1] * (1.0 - a) + fg[1] * a)),
+        int(round(bg[2] * (1.0 - a) + fg[2] * a)),
+    )
+
+
+def render_installer_wizard_bmp(variant: str, tokens: dict[str, Any]) -> bytes:
+    """Render a crisp 164x314 OpenGuard Kids branded Inno Setup sidebar BMP."""
+    width, height = INSTALLER_WIZARD_SIZE
+    c = tokens["color"]
+    b = c["brand"]
+    sem = c["semantic"]
+    rgb_palette = {
+        "primary": _hex_to_rgb(b["primary"]),
+        "primarySoft": _hex_to_rgb(b["primarySoft"]),
+        "accent": _hex_to_rgb(b["accent"]),
+    }
+    if variant == "server":
+        top_bg = (24, 42, 108)
+        bot_bg = _hex_to_rgb(b["primary"])
+        accent_bar = _hex_to_rgb(b["accent"])
+        motif_accent = (199, 210, 254)
+    else:
+        top_bg = (22, 48, 112)
+        bot_bg = (28, 92, 168)
+        accent_bar = _hex_to_rgb(sem["success"]["base"])
+        motif_accent = (167, 243, 208)
+
+    # Shield placement in upper center
+    shield_size = 92
+    sh_x0 = (width - shield_size) // 2
+    sh_y0 = 42
+
+    rows: list[bytearray] = []
+    for y in range(height):
+        row = bytearray(width * 3)
+        t = y / max(1, height - 1)
+        base_r = int(round(top_bg[0] * (1.0 - t) + bot_bg[0] * t))
+        base_g = int(round(top_bg[1] * (1.0 - t) + bot_bg[1] * t))
+        base_b = int(round(top_bg[2] * (1.0 - t) + bot_bg[2] * t))
+        for x in range(width):
+            rgb = (base_r, base_g, base_b)
+
+            # Subtle concentric protective arcs in lower background
+            dx_arc = x - width * 0.5
+            dy_arc = y - height * 0.84
+            dist_arc = (dx_arc * dx_arc + dy_arc * dy_arc) ** 0.5
+            for rad in (58.0, 86.0, 114.0):
+                if abs(dist_arc - rad) < 1.1:
+                    rgb = _blend_rgb(rgb, (255, 255, 255), 0.10)
+
+            # Soft luminous disc behind the OGK shield
+            dx_c = x - (sh_x0 + shield_size * 0.5)
+            dy_c = y - (sh_y0 + shield_size * 0.5)
+            dist_c = (dx_c * dx_c + dy_c * dy_c) ** 0.5
+            if dist_c <= 54.0:
+                rgb = _blend_rgb(rgb, (255, 255, 255), 0.14 if dist_c <= 50.0 else 0.06)
+
+            # Thin horizontal accent divider below shield
+            if 158 <= y <= 161 and 44 <= x <= width - 45:
+                rgb = accent_bar
+
+            # Clean minimalist role glyph (Server: stacked family-server racks; Agent: protected laptop/screen)
+            if variant == "server":
+                # Three crisp server/home-hub bars with status LED dots
+                for idx, by in enumerate((186, 206, 226)):
+                    if by <= y <= by + 13 and 46 <= x <= 118:
+                        border = (y in (by, by + 13) or x in (46, 118))
+                        rgb = _blend_rgb(rgb, (255, 255, 255), 0.28 if border else 0.12)
+                    if (x - 56) ** 2 + (y - (by + 6.5)) ** 2 <= 9.0:
+                        rgb = accent_bar if idx == 0 else motif_accent
+                    if by + 5 <= y <= by + 8 and 66 <= x <= 108:
+                        rgb = _blend_rgb(rgb, (255, 255, 255), 0.35)
+            else:
+                # Protected child-computer display + stand + checkmark badge
+                if 184 <= y <= 230 and 42 <= x <= 122:
+                    border = (y in (184, 185, 229, 230) or x in (42, 43, 121, 122))
+                    rgb = _blend_rgb(rgb, (255, 255, 255), 0.36 if border else 0.12)
+                if 231 <= y <= 239 and 74 <= x <= 90:
+                    rgb = _blend_rgb(rgb, (255, 255, 255), 0.30)
+                if 239 <= y <= 243 and 58 <= x <= 106:
+                    rgb = _blend_rgb(rgb, (255, 255, 255), 0.36)
+                # Green protection indicator dot on monitor screen
+                if (x - 82) ** 2 + (y - 207) ** 2 <= 121.0:
+                    rgb = _blend_rgb(rgb, accent_bar, 0.85)
+                if (x - 82) ** 2 + (y - 207) ** 2 <= 25.0:
+                    rgb = (255, 255, 255)
+
+            # Bottom subtle brand footer stripe
+            if y >= height - 6:
+                rgb = accent_bar
+
+            # Composite anti-aliased OpenGuard Kids shield in upper third
+            if sh_x0 <= x < sh_x0 + shield_size and sh_y0 <= y < sh_y0 + shield_size:
+                ar = ag = ab = aa = 0
+                sub = 2
+                for sy in range(sub):
+                    ny = ((y - sh_y0) + (sy + 0.5) / sub) / shield_size
+                    for sx in range(sub):
+                        nx = ((x - sh_x0) + (sx + 0.5) / sub) / shield_size
+                        sr, sg, sb, sa = _shield_sample(nx, ny, rgb_palette)
+                        ar += sr * sa
+                        ag += sg * sa
+                        ab += sb * sa
+                        aa += sa
+                alpha = (aa / (sub * sub)) / 255.0
+                if alpha > 0.0 and aa > 0:
+                    fg = (min(255, ar // aa), min(255, ag // aa), min(255, ab // aa))
+                    rgb = _blend_rgb(rgb, fg, alpha)
+
+            idx3 = x * 3
+            row[idx3] = rgb[0]
+            row[idx3 + 1] = rgb[1]
+            row[idx3 + 2] = rgb[2]
+        rows.append(row)
+    return _encode_bmp_24(width, height, rows)
+
+
+def render_installer_small_bmp(variant: str, tokens: dict[str, Any]) -> bytes:
+    """Render a crisp 55x58 OpenGuard Kids branded Inno Setup header BMP."""
+    width, height = INSTALLER_SMALL_SIZE
+    c = tokens["color"]
+    b = c["brand"]
+    sem = c["semantic"]
+    rgb_palette = {
+        "primary": _hex_to_rgb(b["primary"]),
+        "primarySoft": _hex_to_rgb(b["primarySoft"]),
+        "accent": _hex_to_rgb(b["accent"]),
+    }
+    bg_rgb = _hex_to_rgb(c["surface"]["card"])
+    dot_rgb = _hex_to_rgb(b["accent"]) if variant == "server" else _hex_to_rgb(sem["success"]["base"])
+    shield_size = 44
+    sh_x0 = (width - shield_size) // 2
+    sh_y0 = (height - shield_size) // 2
+
+    rows: list[bytearray] = []
+    for y in range(height):
+        row = bytearray(width * 3)
+        for x in range(width):
+            rgb = bg_rgb
+            if sh_x0 <= x < sh_x0 + shield_size and sh_y0 <= y < sh_y0 + shield_size:
+                ar = ag = ab = aa = 0
+                sub = 2
+                for sy in range(sub):
+                    ny = ((y - sh_y0) + (sy + 0.5) / sub) / shield_size
+                    for sx in range(sub):
+                        nx = ((x - sh_x0) + (sx + 0.5) / sub) / shield_size
+                        sr, sg, sb, sa = _shield_sample(nx, ny, rgb_palette)
+                        ar += sr * sa
+                        ag += sg * sa
+                        ab += sb * sa
+                        aa += sa
+                alpha = (aa / (sub * sub)) / 255.0
+                if alpha > 0.0 and aa > 0:
+                    fg = (min(255, ar // aa), min(255, ag // aa), min(255, ab // aa))
+                    rgb = _blend_rgb(rgb, fg, alpha)
+            # Subtle role dot in bottom-right corner
+            dx_d = x - (width - 10)
+            dy_d = y - (height - 10)
+            if dx_d * dx_d + dy_d * dy_d <= 25:
+                rgb = bg_rgb if dx_d * dx_d + dy_d * dy_d > 14 else dot_rgb
+            idx3 = x * 3
+            row[idx3] = rgb[0]
+            row[idx3 + 1] = rgb[1]
+            row[idx3 + 2] = rgb[2]
+        rows.append(row)
+    return _encode_bmp_24(width, height, rows)
+
+
 def render_agent_design_tokens_py(tokens: dict[str, Any], terminology: dict[str, Any]) -> bytes:
     c = tokens["color"]
     b = c["brand"]
@@ -660,6 +869,10 @@ def build_outputs(root: Path) -> dict[Path, bytes]:
     for size in EXTENSION_ICON_SIZES:
         outputs[root / "browser-extension/icons" / f"icon-{size}.png"] = render_shield_png(size, tokens)
 
+    for variant in ("server", "agent"):
+        outputs[root / "packaging/assets" / f"installer-{variant}-wizard.bmp"] = render_installer_wizard_bmp(variant, tokens)
+        outputs[root / "packaging/assets" / f"installer-{variant}-small.bmp"] = render_installer_small_bmp(variant, tokens)
+
     return outputs
 
 
@@ -677,7 +890,7 @@ def sync_design_system(root: Path = REPO_ROOT, check: bool = False) -> list[Path
                 stale.append(path)
                 continue
             actual = path.read_bytes()
-            if path.suffix.lower() != ".png":
+            if path.suffix.lower() not in {".png", ".bmp"}:
                 actual = actual.replace(b"\r\n", b"\n")
             if actual != expected:
                 stale.append(path)

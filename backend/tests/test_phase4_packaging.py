@@ -366,3 +366,23 @@ def test_install_windows_ps1_and_build_scripts_and_specs_preserve_phase4_invaria
 
     server_spec = (ROOT / 'packaging' / 'windows-server.spec').read_text(encoding='utf-8')
     assert 'browser-extension' in server_spec
+
+
+def test_phase8b1_inno_installers_use_branded_artwork_valid_vi_messages_and_upgrade_copy():
+    """Phase 8B.1 regression: both Inno Setup installers bind original OGK BMP artwork,
+    use valid Inno Setup 6 Vietnamese message keys (no StatusExtractingFiles), and
+    distinguish fresh installation from in-place upgrades."""
+    for filename, variant in (
+        ('installer-server.iss', 'server'),
+        ('installer-agent.iss', 'agent'),
+    ):
+        txt = (ROOT / 'packaging' / filename).read_text(encoding='utf-8')
+        assert f'WizardImageFile=assets\\installer-{variant}-wizard.bmp' in txt
+        assert f'WizardSmallImageFile=assets\\installer-{variant}-small.bmp' in txt
+        assert 'StatusExtractFiles=' in txt
+        assert 'StatusExtractingFiles=' not in txt
+        assert 'UpgradeWelcomeTitle=' in txt
+        assert 'procedure InitializeWizard();' in txt
+        assert (ROOT / 'packaging/assets' / f'installer-{variant}-wizard.bmp').is_file()
+        assert (ROOT / 'packaging/assets' / f'installer-{variant}-small.bmp').is_file()
+

@@ -59,8 +59,21 @@ def test_staleness_check_detects_modified_generated_file_and_token_propagates_ac
 
     gen = _load_generator()
     written = gen.sync_design_system(root=tmp_path, check=False)
-    assert len(written) == 13
+    assert len(written) == 17
     assert gen.sync_design_system(root=tmp_path, check=True) == []
+
+    # Verify generated Inno Setup installer BMP headers and exact dimensions (164x314 / 55x58).
+    import struct
+    for name, exp_w, exp_h in (
+        ("installer-server-wizard.bmp", 164, 314),
+        ("installer-agent-wizard.bmp", 164, 314),
+        ("installer-server-small.bmp", 55, 58),
+        ("installer-agent-small.bmp", 55, 58),
+    ):
+        raw = (tmp_path / "packaging/assets" / name).read_bytes()
+        assert raw[:2] == b"BM"
+        w, h = struct.unpack("<ii", raw[18:26])
+        assert (w, h) == (exp_w, exp_h), f"{name}: got {(w, h)}"
 
     # 0. Windows CRLF line endings on generated text assets must still pass --check.
     web_tokens = tmp_path / "backend/app/assets/tokens.css"
