@@ -4,8 +4,8 @@ Overall usage comes only from cumulative device counters. DNS query counts are
 never duration; blocked events are counted independently. Report timezone is the
 household timezone, not a caller-controlled query parameter.
 """
-from bisect import bisect_right
-from collections import Counter
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta, timezone
 from uuid import uuid5, NAMESPACE_URL
 from zoneinfo import ZoneInfo
@@ -16,6 +16,8 @@ from agent.domain_filter import DomainTable, suffixes
 from shared.contracts.policy import SignedPolicyEnvelope
 from .. import core_models as m
 from . import core
+
+DNS_BLOCK_DEDUP_WINDOW_SECONDS = 30.0
 
 
 def _today_quota_summary(db, child, zone, today, today_period, today_used_seconds,
@@ -84,6 +86,7 @@ def report(db, child, start, days, device_id=None):
                   for day in dates + [dates[-1] + timedelta(days=1)]]
     daily = {day: dict(day=day.isoformat(), overall_seconds=0, attributed_seconds=0,
                       app_seconds=0, domain_seconds=0, blocked_apps=0, blocked_domains=0,
+                      blocked_web_navigations=0, blocked_dns_requests=0, raw_blocked_dns_requests=0,
                       has_telemetry=False) for day in dates}
     # Recover date from deterministic period IDs without mutating quota/reset state.
     periods = {str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{day.isoformat()}')): day for day in dates}
@@ -96,6 +99,7 @@ def report(db, child, start, days, device_id=None):
         daily[periods[row.period_id]]['has_telemetry'] = True
     apps, domains, categories = Counter(), Counter(), Counter()
     blocked_apps_counts, blocked_domains_counts, domain_queries_counts = Counter(), Counter(), Counter()
+    blocked_navigations_counts, blocked_dns_counts = Counter(), Counter()
     from .extension_policy import _domain_table
     table, policy_cache = _domain_table(), {}
     attr_query = db.query(m.DomainAttribution.delivery_id, m.DomainAttribution.category).join(
@@ -105,24 +109,47 @@ def report(db, child, start, days, device_id=None):
     if device_filter is not None:
         attr_query = attr_query.filter(m.Activity.device_id == device_filter)
     attributions = dict(attr_query.all())
+    meta_query = db.query(
+        m.ActivityMetadata.delivery_id, m.ActivityMetadata.source, m.ActivityMetadata.app_sha256
+    ).join(
+        m.Activity, m.Activity.delivery_id == m.ActivityMetadata.delivery_id
+    ).filter(
+        m.Activity.child_id == child.id, m.Activity.ts >= boundaries[0],
+        m.Activity.ts-m.Activity.duration_sec < boundaries[-1]
+    )
+    if device_filter is not None:
+        meta_query = meta_query.filter(m.Activity.device_id == device_filter)
+    activity_metadata = {delivery_id: (source, app_sha256) for delivery_id, source, app_sha256 in meta_query.all()}
     # End-stamped intervals may overlap the requested range even if they finish
     # after it; only their overlap is charged. Zero-duration points are half-open.
     act_query = db.query(m.Activity).filter(m.Activity.child_id == child.id,
             m.Activity.ts >= boundaries[0], m.Activity.ts-m.Activity.duration_sec < boundaries[-1])
     if device_filter is not None:
         act_query = act_query.filter(m.Activity.device_id == device_filter)
+    act_query = act_query.order_by(m.Activity.ts, m.Activity.delivery_id)
+    blocked_nav_events = []
+    blocked_dns_events = []
+    latest_activity_ts = None
     for row in act_query:
+        if latest_activity_ts is None or row.ts > latest_activity_ts:
+            latest_activity_ts = row.ts
         end_idx = bisect_right(boundaries, row.ts) - 1
         if 0 <= end_idx < len(dates):
             daily[dates[end_idx]]['has_telemetry'] = True
-        if row.type in {'blocked_app', 'blocked_domain'}:
+        if row.type == 'blocked_app':
             i = end_idx
             if 0 <= i < len(dates):
-                daily[dates[i]]['blocked_apps' if row.type == 'blocked_app' else 'blocked_domains'] += 1
-                if row.type == 'blocked_app':
-                    blocked_apps_counts[row.subject] += 1
+                daily[dates[i]]['blocked_apps'] += 1
+                blocked_apps_counts[row.subject] += 1
+        elif row.type == 'blocked_domain':
+            i = end_idx
+            if 0 <= i < len(dates):
+                meta = activity_metadata.get(row.delivery_id)
+                source = meta[0] if meta else None
+                if source == 'browser_navigation':
+                    blocked_nav_events.append((i, row.device_id, row.subject, row.ts))
                 else:
-                    blocked_domains_counts[row.subject] += 1
+                    blocked_dns_events.append((i, row.device_id, row.subject, row.ts))
         if row.type == 'domain_query':
             i = end_idx
             if 0 <= i < len(dates):
@@ -150,6 +177,47 @@ def report(db, child, start, days, device_id=None):
                 rules = {r.domain: r for r in policy_cache[row.policy_id].domain_rules}
                 rule = next((rules[s] for s in suffixes(row.subject) if s in rules), None)
                 categories[attributions.get(row.delivery_id) or (rule.category if rule else table.category(row.subject)).value] += seconds
+
+    # Aggregate website blocks with documented separation & deduplication:
+    # 1. Confirmed browser navigation blocks (extension) count directly.
+    # 2. Raw DNS REFUSED events preserve technical counts (raw_blocked_dns_requests)
+    #    and coalesce per (device, domain) into 30s episodes (blocked_dns_requests).
+    # 3. Cross-layer dedup: DNS episodes within +/-30s of a confirmed browser
+    #    navigation block for the same (device, domain) are not double-counted in
+    #    the combined blocked_domains total.
+    nav_times = defaultdict(list)
+    for i, dev_id, subject, ts_val in blocked_nav_events:
+        day = dates[i]
+        daily[day]['blocked_web_navigations'] += 1
+        daily[day]['blocked_domains'] += 1
+        blocked_navigations_counts[subject] += 1
+        blocked_domains_counts[subject] += 1
+        nav_times[(dev_id, subject)].append(ts_val)
+    for ts_list in nav_times.values():
+        ts_list.sort()
+
+    last_dns_episode = {}
+    for i, dev_id, subject, ts_val in blocked_dns_events:
+        day = dates[i]
+        daily[day]['raw_blocked_dns_requests'] += 1
+        key = (dev_id, subject)
+        prev_ts = last_dns_episode.get(key)
+        if prev_ts is not None and (ts_val - prev_ts) < DNS_BLOCK_DEDUP_WINDOW_SECONDS:
+            continue
+        last_dns_episode[key] = ts_val
+        daily[day]['blocked_dns_requests'] += 1
+        blocked_dns_counts[subject] += 1
+        # Check whether a confirmed browser navigation block already covers this episode.
+        matching_navs = nav_times.get(key)
+        covered_by_nav = False
+        if matching_navs:
+            pos = bisect_left(matching_navs, ts_val - DNS_BLOCK_DEDUP_WINDOW_SECONDS)
+            if pos < len(matching_navs) and matching_navs[pos] <= ts_val + DNS_BLOCK_DEDUP_WINDOW_SECONDS:
+                covered_by_nav = True
+        if not covered_by_nav:
+            daily[day]['blocked_domains'] += 1
+            blocked_domains_counts[subject] += 1
+
     weekly = {}
     for day, value in daily.items():
         week = (day - timedelta(days=day.weekday())).isoformat()
@@ -158,7 +226,9 @@ def report(db, child, start, days, device_id=None):
             dict(
                 week_start=week,
                 overall_seconds=0, attributed_seconds=0, app_seconds=0,
-                domain_seconds=0, blocked_apps=0, blocked_domains=0, has_telemetry=False,
+                domain_seconds=0, blocked_apps=0, blocked_domains=0,
+                blocked_web_navigations=0, blocked_dns_requests=0, raw_blocked_dns_requests=0,
+                has_telemetry=False,
             ),
         )
         for key, count in value.items():
@@ -183,12 +253,26 @@ def report(db, child, start, days, device_id=None):
         db, child, zone, today, today_period, today_used, today_has_telemetry, best_policy=active_policy,
     )
     has_telemetry = any(v['has_telemetry'] for v in daily.values())
+    dev_seen_q = db.query(func.max(m.Device.last_seen)).filter(
+        m.Device.child_id == child.id, m.Device.revoked == 0
+    )
+    if device_filter is not None:
+        dev_seen_q = dev_seen_q.filter(m.Device.id == device_filter)
+    max_last_seen = dev_seen_q.scalar()
+    sync_candidates = [ts for ts in (max_last_seen, latest_activity_ts) if ts is not None]
+    last_synced_at = max(sync_candidates) if sync_candidates else None
     return dict(child_id=child.id, device_id=device_filter, timezone=zone.key, start=start.isoformat(), days=days,
                 has_telemetry=has_telemetry,
+                last_synced_at=last_synced_at,
                 daily=list(daily.values()), weekly=list(weekly.values()), top_apps=ranked(apps),
                 top_domains=ranked(domains), category_seconds=dict(sorted(categories.items())),
                 blocked_attempts=sum(v['blocked_apps']+v['blocked_domains'] for v in daily.values()),
+                blocked_web_navigations_total=sum(v['blocked_web_navigations'] for v in daily.values()),
+                blocked_dns_requests_total=sum(v['blocked_dns_requests'] for v in daily.values()),
+                raw_blocked_dns_requests_total=sum(v['raw_blocked_dns_requests'] for v in daily.values()),
                 blocked_apps_top=ranked_counts(blocked_apps_counts),
                 blocked_domains_top=ranked_counts(blocked_domains_counts),
+                blocked_navigations_top=ranked_counts(blocked_navigations_counts),
+                blocked_dns_top=ranked_counts(blocked_dns_counts),
                 domain_queries_top=ranked_counts(domain_queries_counts),
                 today_quota=today_quota)

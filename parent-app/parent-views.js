@@ -617,9 +617,13 @@ export function renderActivityReports(container, {
     const avgSec = telemetryDaysCount ? Math.round(totalSec / telemetryDaysCount) : 0;
     const totalBlockedApps = daily.reduce((s, r) => s + (r.blocked_apps || 0), 0);
     const totalBlockedDomains = daily.reduce((s, r) => s + (r.blocked_domains || 0), 0);
+    const totalBlockedNavs = report.blocked_web_navigations_total ?? daily.reduce((s, r) => s + (r.blocked_web_navigations || 0), 0);
+    const totalBlockedDns = report.blocked_dns_requests_total ?? daily.reduce((s, r) => s + (r.blocked_dns_requests || 0), 0);
+    const totalRawDns = report.raw_blocked_dns_requests_total ?? daily.reduce((s, r) => s + (r.raw_blocked_dns_requests || 0), 0);
     const pendingReqs = (requests || []).filter(r => r.status === 'pending').length;
 
     const conn = deviceConnectionState(selectedDevice);
+    const syncedAt = report.last_synced_at || selectedDevice?.last_seen || null;
     if (conn.state === 'offline' && selectedDevice?.last_seen) {
         const staleNote = node('div', undefined, {class: 'info-callout warn'});
         staleNote.append(
@@ -627,6 +631,8 @@ export function renderActivityReports(container, {
             node('p', `Thiết bị hiện đang ngoại tuyến. Số liệu mới nhất được đồng bộ vào ${formatTimestamp(selectedDevice.last_seen)}; hoạt động phát sinh khi mất mạng sẽ được cập nhật khi máy kết nối lại.`),
         );
         container.append(staleNote);
+    } else if (telemetryAvailable && syncedAt) {
+        container.append(node('p', `Đồng bộ gần nhất: ${formatTimestamp(syncedAt)}`, {class: 'muted', style: 'margin:0 0 10px;'}));
     }
 
     if (subtab === 'usage') {
@@ -803,6 +809,8 @@ export function renderActivityReports(container, {
     if (subtab === 'blocked') {
         const bApps = report.blocked_apps_top || [];
         const bDomains = report.blocked_domains_top || [];
+        const bNavs = report.blocked_navigations_top || [];
+        const bDns = report.blocked_dns_top || [];
 
         const headCard = node('section');
         const head = node('div', undefined, {class: 'section-head'});
@@ -828,11 +836,19 @@ export function renderActivityReports(container, {
                 ariaLabel: 'Biểu đồ số lượt chặn theo ngày',
                 height: 200,
             }));
-            headCard.append(node('p', `Tổng cộng: ${totalBlockedApps} lượt chặn ứng dụng · ${totalBlockedDomains} lượt chặn trang web.`, {class: 'muted', style: 'margin-top:6px;'}));
+            const breakdownParts = [`${totalBlockedApps} lượt chặn ứng dụng`, `${totalBlockedDomains} lượt chặn trang web (đã gộp trùng)`];
+            if (totalBlockedNavs > 0 || totalBlockedDns > 0) {
+                breakdownParts.push(`trình duyệt: ${totalBlockedNavs} điều hướng bị chặn`);
+                breakdownParts.push(`DNS: ${totalBlockedDns} đợt chặn${totalRawDns > totalBlockedDns ? ` (${totalRawDns} truy vấn thô)` : ''}`);
+            }
+            headCard.append(node('p', `Tổng cộng: ${breakdownParts.join(' · ')}.`, {class: 'muted', style: 'margin-top:6px;'}));
+            if (totalBlockedDns > 0) {
+                headCard.append(node('p', 'Lưu ý: Lượt chặn DNS phản ánh yêu cầu phân giải tên miền ở mức mạng (có thể gồm gợi ý tự động hoặc kết nối nền của trình duyệt) và được gộp theo chu kỳ 30 giây, không đồng nghĩa từng lượt mở trang chủ động.', {class: 'muted', style: 'margin-top:4px;'}));
+            }
         }
         container.append(headCard);
 
-        if (telemetryAvailable && (bApps.length || bDomains.length)) {
+        if (telemetryAvailable && (bApps.length || bDomains.length || bNavs.length || bDns.length)) {
             const grid = node('div', undefined, {class: 'charts'});
             const appBlkSec = node('section');
             appBlkSec.append(node('h2', 'Ứng dụng bị chặn nhiều nhất'));
@@ -840,12 +856,20 @@ export function renderActivityReports(container, {
                 valueFn: r => r.count,
                 formatFn: c => `${c} lần`,
                 labelFn: r => friendlyAppName(r.subject),
-                subLabelFn: r => r.subject,
+                subLabelFn: r => {
+                    const aliases = Array.isArray(r.observed_subjects)
+                        ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
+                        : [];
+                    return aliases.length ? `${r.subject} · cũng chạy dưới tên: ${aliases.join(', ')}` : r.subject;
+                },
                 tone: 'danger',
                 emptyText: 'Không có ứng dụng nào bị chặn trong khoảng thời gian này.',
             }));
             const domBlkSec = node('section');
             domBlkSec.append(node('h2', 'Trang web bị chặn nhiều nhất'));
+            if (bNavs.length && bDns.length) {
+                domBlkSec.append(node('p', 'Đã gộp trùng giữa chặn điều hướng trên trình duyệt và chặn tên miền DNS trong cùng 30 giây.', {class: 'muted'}));
+            }
             domBlkSec.append(buildRankList(bDomains, {
                 valueFn: r => r.count,
                 formatFn: c => `${c} lần`,
@@ -854,6 +878,39 @@ export function renderActivityReports(container, {
             }));
             grid.append(appBlkSec, domBlkSec);
             container.append(grid);
+
+            if (bNavs.length || bDns.length) {
+                const detailGrid = node('div', undefined, {class: 'charts'});
+                if (bNavs.length) {
+                    const navSec = node('section');
+                    navSec.append(
+                        node('h3', 'Điều hướng trình duyệt bị chặn (xác nhận)'),
+                        node('p', 'Ghi nhận trực tiếp khi tiện ích trình duyệt chặn trang web đang mở.', {class: 'muted'}),
+                        buildRankList(bNavs, {
+                            valueFn: r => r.count,
+                            formatFn: c => `${c} lượt mở`,
+                            tone: 'danger',
+                            emptyText: 'Chưa có lượt chặn điều hướng trình duyệt.',
+                        }),
+                    );
+                    detailGrid.append(navSec);
+                }
+                if (bDns.length) {
+                    const dnsSec = node('section');
+                    dnsSec.append(
+                        node('h3', 'Yêu cầu DNS bị chặn (mức mạng)'),
+                        node('p', 'Gộp theo từng đợt 30 giây mỗi tên miền; bao gồm cả truy vấn nền và gợi ý trước của trình duyệt.', {class: 'muted'}),
+                        buildRankList(bDns, {
+                            valueFn: r => r.count,
+                            formatFn: c => `${c} đợt`,
+                            tone: 'amber',
+                            emptyText: 'Chưa có yêu cầu DNS bị chặn.',
+                        }),
+                    );
+                    detailGrid.append(dnsSec);
+                }
+                container.append(detailGrid);
+            }
         }
     }
 }

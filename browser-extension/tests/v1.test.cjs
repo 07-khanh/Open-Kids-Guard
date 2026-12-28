@@ -940,6 +940,33 @@ test('MT-08: browser/OS restart auto-reconnects online, restores offline_cached 
     assert.equal(managedMismatch.calls.length, 0, 'must never transmit token to origin violating managedOrigin');
 });
 
+test('MT-04 & MT-05: blocked-page reports confirmed navigation block non-blockingly (domain-only, deduplicated)', async () => {
+    const app = browser('Chrome/100 Edg/100');
+    assert.equal((await app.connect()).connected, true);
+    app.calls.length = 0;
+
+    // 1. Opening blocked.html for a blocked host returns context immediately AND reports domain-only block.
+    const ctx = await app.blockedPage('blocked', 'sub.example.com');
+    assert.equal(ctx.protocol, 'v1');
+    assert.equal(ctx.still_blocked, true);
+    await app.settle();
+    const navCalls = app.calls.filter(c => c.url.endsWith('/api/v1/extension/blocked-navigation'));
+    assert.equal(navCalls.length, 1);
+    assert.deepEqual(JSON.parse(navCalls[0].options.body), {domain: 'sub.example.com', kind: 'blocked'});
+
+    // 2. Immediate reload of blocked.html within 10s cooldown does NOT send a duplicate report.
+    await app.blockedPage('blocked', 'sub.example.com');
+    await app.settle();
+    assert.equal(app.calls.filter(c => c.url.endsWith('/api/v1/extension/blocked-navigation')).length, 1);
+
+    // 3. Offline network failure never blocks blocked-page resolution.
+    app.setNetworkError(true);
+    app.advanceMs(15_000);
+    const offlineCtx = await app.blockedPage('blocked', 'example.com');
+    assert.equal(offlineCtx.protocol, 'v1');
+    assert.equal(offlineCtx.still_blocked, true);
+});
+
 
 
 

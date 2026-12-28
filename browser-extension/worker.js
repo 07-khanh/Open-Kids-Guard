@@ -21,6 +21,8 @@ let trackInFlight = false;
 let trackPendingOpts = null;
 let offlineFailures = 0;
 let offlineRetryAfter = 0;
+const recentBlockedNavReports = new Map();
+const BLOCKED_NAV_REPORT_COOLDOWN_MS = 10_000;
 
 function detectedBrowser() {
     if (typeof navigator !== "undefined") {
@@ -916,6 +918,31 @@ async function track({ flush = false, refresh = false } = {}) {
     await enforceActivePage(page, tracking);
 }
 
+async function reportV1BlockedNavigation(tracking, host, kind) {
+    if (!tracking || tracking.protocol !== "v1" || !host) return;
+    const now = Date.now();
+    const key = `${tracking.origin}|${host}|${kind || "blocked"}`;
+    const prev = recentBlockedNavReports.get(key);
+    if (prev != null && now - prev < BLOCKED_NAV_REPORT_COOLDOWN_MS) return;
+    recentBlockedNavReports.set(key, now);
+    if (recentBlockedNavReports.size > 128) {
+        const oldest = recentBlockedNavReports.keys().next().value;
+        if (oldest !== undefined) recentBlockedNavReports.delete(oldest);
+    }
+    try {
+        const response = await backendRequest(tracking, "/api/v1/extension/blocked-navigation", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ domain: host, kind: kind || "blocked" }),
+        });
+        if (response.status === 401) {
+            await disconnectV1("revoked_or_expired_token", tracking.origin);
+        }
+    } catch {
+        // Offline/network errors never block local blocked.html rendering.
+    }
+}
+
 async function reportBlockedAdultHost(tracking, host) {
     try {
         await backendRequest(tracking, "/web-tracking/alert", {
@@ -1136,6 +1163,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
                         nowMs: Date.now(), serverOrigin: tracking.origin,
                     })
                     : null;
+                if (rawHost && decision?.blocked !== false) {
+                    // Non-blocking confirmed main-frame navigation block report (domain-only).
+                    enqueue(() => reportV1BlockedNavigation(tracking, rawHost, message.kind));
+                }
                 return {
                     protocol: "v1",
                     origin: tracking.origin,
@@ -1194,6 +1225,13 @@ chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === ALARM) scheduleTrack({ flush: true, refresh: true });
 });
 
+if (chrome.webNavigation?.onBeforeNavigate) {
+    chrome.webNavigation.onBeforeNavigate.addListener(details => {
+        if (details && details.frameId === 0) {
+            scheduleTrack();
+        }
+    });
+}
 if (chrome.webNavigation?.onCommitted) {
     chrome.webNavigation.onCommitted.addListener(details => {
         if (details && details.frameId === 0 && details.tabId != null && details.url) {

@@ -58,6 +58,17 @@ _IPV6_UNAVAILABLE_ERRNOS = frozenset({
     10049,  # WSAEADDRNOTAVAIL
     10051,  # WSAENETUNREACH
 })
+# Metadata-only DNS RR types (e.g. Chromium/Edge HTTPS/SVCB omnibox prefetch)
+# are always REFUSED when blocked, without popping up a floating native dialog.
+_SPECULATIVE_NON_ADDRESS_RDTYPES = frozenset(
+    t for t in (
+        getattr(dns.rdatatype, "HTTPS", None),
+        getattr(dns.rdatatype, "SVCB", None),
+        getattr(dns.rdatatype, "TXT", None),
+        getattr(dns.rdatatype, "SRV", None),
+        getattr(dns.rdatatype, "CAA", None),
+    ) if t is not None
+)
 SIO_UDP_CONNRESET = 0x9800000C  # _WSAIOW(IOC_VENDOR, 12)
 WSAECONNRESET = 10054
 
@@ -127,6 +138,7 @@ class DNSProxy:
                  monotonic=time.monotonic, max_inflight=100, restrictions_active=lambda: True,
                  visibility_recovery_seconds=0, notice_cooldown_seconds=5.0,
                  query_event_cooldown_seconds=60.0,
+                 blocked_event_cooldown_seconds=30.0,
                  extension_notice_active=lambda: False, diagnostic_log=None):
         self.filter, self.upstream = domain_filter, upstream
         self.activity_sink, self.tray = activity_sink, tray
@@ -155,10 +167,12 @@ class DNSProxy:
         self.visibility_recovery_seconds = visibility_recovery_seconds
         self.notice_cooldown_seconds = notice_cooldown_seconds
         self.query_event_cooldown_seconds = max(0.0, float(query_event_cooldown_seconds))
+        self.blocked_event_cooldown_seconds = max(0.0, float(blocked_event_cooldown_seconds))
         self.extension_notice_active = extension_notice_active
         self.diagnostic_log = diagnostic_log
         self._recent_notices = {}
         self._recent_query_events = OrderedDict()
+        self._recent_blocked_events = OrderedDict()
         self._notice_inflight = {}
         self._recent_fault_notices = {}
         self._fault_notice_inflight = {}
@@ -177,6 +191,7 @@ class DNSProxy:
         self.cache.clear()
         self._recent_notices.clear()
         self._recent_query_events.clear()
+        self._recent_blocked_events.clear()
         self._recent_fault_notices.clear()
         new_policy = getattr(domain_filter, "policy", None)
         if new_policy is None or self.trusted_now() < new_policy.expires_at:
@@ -229,6 +244,16 @@ class DNSProxy:
                 self._recent_query_events.move_to_end(key)
                 while len(self._recent_query_events) > 2048:
                     self._recent_query_events.popitem(last=False)
+            elif kind == "blocked_domain" and self.blocked_event_cooldown_seconds > 0:
+                now = self.monotonic()
+                key = (subject, str(policy.policy_id))
+                last = self._recent_blocked_events.get(key)
+                if last is not None and now - last < self.blocked_event_cooldown_seconds:
+                    return
+                self._recent_blocked_events[key] = now
+                self._recent_blocked_events.move_to_end(key)
+                while len(self._recent_blocked_events) > 2048:
+                    self._recent_blocked_events.popitem(last=False)
             await self.activity_sink(ActivityEvent(ts=self.trusted_now(),
                 device_id=policy.device_id, child_id=policy.child_id,
                 type=kind, subject=subject, duration_sec=0, policy_id=policy.policy_id))
@@ -272,7 +297,14 @@ class DNSProxy:
 
     async def refuse(self, query, name, decision):
         await self.emit("blocked_domain", name)
-        await self._notify_block(self.filter.table.registrable(name) or "mmt-agent.exe", decision)
+        rdtype = query.question[0].rdtype if query.question else None
+        if rdtype in _SPECULATIVE_NON_ADDRESS_RDTYPES:
+            # Always enforce REFUSED and verify companion visibility, but never
+            # trigger a floating native popup solely for HTTPS/SVCB prefetch probes.
+            if not await asyncio.to_thread(self.tray.visible):
+                raise RuntimeError("visible companion required while refusing DNS query")
+        else:
+            await self._notify_block(self.filter.table.registrable(name) or "mmt-agent.exe", decision)
         response = dns.message.make_response(query)
         response.set_rcode(dns.rcode.REFUSED)
         return response

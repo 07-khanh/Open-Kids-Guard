@@ -240,7 +240,11 @@ class AgentService:
             raise QueuePressure('Appeal not stored; reconnect and retry')
 
     async def activity(self, event):
-        self.collect('activity', event.model_dump(mode='json'))
+        payload = event.model_dump(mode='json')
+        if event.type.value == 'blocked_domain':
+            self.collect('activity', {'event': payload, 'block_source': 'dns_filter'})
+        else:
+            self.collect('activity', payload)
 
     def _build_domain_filter(self, policy):
         return DomainFilter(
@@ -266,6 +270,8 @@ class AgentService:
             port=self.dns_port,
             restrictions_active=self.active,
             visibility_recovery_seconds=self.recovery_seconds,
+            notice_cooldown_seconds=30.0,
+            blocked_event_cooldown_seconds=30.0,
             extension_notice_active=self.engine.check_extension_handles_notice,
             diagnostic_log=self._log_dns_event,
         )

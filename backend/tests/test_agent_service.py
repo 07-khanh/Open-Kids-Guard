@@ -927,7 +927,8 @@ def test_speculative_dns_refreshes_extension_status_and_preserves_inprivate_fall
         assert r_aaaa.rcode() == dns.rcode.REFUSED
         assert len(poll_calls) == 1
         assert len(notices) == 0
-        assert sum(1 for e in events if e.type == 'blocked_domain') == 2
+        # Concurrent A + AAAA burst coalesces to 1 DNS blocked_domain episode (MT-04).
+        assert sum(1 for e in events if e.type == 'blocked_domain') == 1
 
         # 3. User switches to unprotected InPrivate (extension sends navigation_enforcing: false):
         #    even 0.3s later (well within old 5s cache), check_extension_handles_notice refreshes
@@ -965,6 +966,70 @@ def test_speculative_dns_refreshes_extension_status_and_preserves_inprivate_fall
         assert len(notices) == 1
 
     asyncio.run(exercise())
+
+
+def test_mt05_browser_timing_enforcing_liveness_outlasts_10s_domain_ttl(server, monkeypatch):
+    from app import core_models as m
+    from app.services import browser_timing
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    publish(client, ids, tokens, parent)
+    assert client.put(
+        f"/api/v1/devices/{tokens['device_id']}/child-pin",
+        headers=parent,
+        json={'pin': '123456'},
+    ).status_code == 204
+    child_res = client.post('/api/v1/auth/child-login', json={'device_id': tokens['device_id'], 'pin': '123456'})
+    assert child_res.status_code == 200
+    ext_token = client.post(
+        '/api/v1/auth/extension-credential',
+        json={},
+        headers={'X-CSRF-Token': child_res.json()['csrf_token']},
+    ).json()['extension_token']
+
+    fake_wall = [1_700_000_000.0]
+    fake_mono = [1000.0]
+    monkeypatch.setattr(browser_timing.time, 'monotonic', lambda: fake_mono[0])
+
+    with sessions() as db:
+        cred = db.query(m.ExtensionCredential).filter_by(device_id=tokens['device_id']).first()
+        cred_digest = cred.digest
+        # Record active pulse on a regular webpage at t=0.
+        browser_timing.record(
+            cred, 'news.example', 'msedge.exe', fake_wall[0],
+            navigation_enforcing=True, policy_version=1,
+        )
+        # Immediately fresh: both domain and navigation_enforcing are active.
+        s0 = browser_timing.current_state(db, tokens['device_id'], 'msedge.exe', fake_wall[0] + 2.0)
+        assert s0 == {'domain': 'news.example', 'navigation_enforcing': True, 'policy_version': 1}
+
+        # At +12s (> 10s domain TTL, < 45s enforcing TTL — e.g. MV3 worker idle on edge://newtab):
+        # domain attribution expires cleanly to None, while navigation_enforcing stays True so
+        # omnibox autocomplete prefetch does NOT trigger a premature native popup!
+        fake_mono[0] = 1012.0
+        s12 = browser_timing.current_state(db, tokens['device_id'], 'msedge.exe', fake_wall[0] + 12.0)
+        assert s12 == {'domain': None, 'navigation_enforcing': True, 'policy_version': 1}
+
+        # Explicit navigation_enforcing=False (InPrivate / unfocused) clears immediately.
+        browser_timing.record(
+            cred, None, 'msedge.exe', fake_wall[0] + 13.0,
+            navigation_enforcing=False, policy_version=None,
+        )
+        s13 = browser_timing.current_state(db, tokens['device_id'], 'msedge.exe', fake_wall[0] + 13.5)
+        assert s13 == {'domain': None, 'navigation_enforcing': False, 'policy_version': None}
+
+        # Re-activate and verify full expiry at +46s (> 45s enforcing TTL).
+        fake_mono[0] = 1020.0
+        browser_timing.record(
+            cred, None, 'msedge.exe', fake_wall[0] + 20.0,
+            navigation_enforcing=True, policy_version=1,
+        )
+        fake_mono[0] = 1066.0
+        s66 = browser_timing.current_state(db, tokens['device_id'], 'msedge.exe', fake_wall[0] + 66.0)
+        assert s66 == {'domain': None, 'navigation_enforcing': False, 'policy_version': None}
+        assert cred_digest not in browser_timing._pulses
+        assert ext_token  # keep lint/unused clear
 
 
 def test_existing_installation_upgrades_from_legacy_hotline_policy_without_reset_or_repairing(server, cache):

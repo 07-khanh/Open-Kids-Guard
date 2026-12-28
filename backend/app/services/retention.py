@@ -15,6 +15,7 @@ def cleanup(db, instant=None):
     cutoff = instant - 90 * DAY
     old_events = db.query(m.Activity.delivery_id).filter(m.Activity.ts < cutoff)
     db.query(m.DomainAttribution).filter(m.DomainAttribution.delivery_id.in_(old_events)).delete(synchronize_session=False)
+    db.query(m.ActivityMetadata).filter(m.ActivityMetadata.delivery_id.in_(old_events)).delete(synchronize_session=False)
     counts = {}
     for model in (m.Activity, m.SecurityRecord, m.AuditRecord):
         boundary = instant - 30 * DAY if model is m.SecurityRecord else cutoff

@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import Field, IPvAnyAddress, TypeAdapter, model_validator
 
-from .base import Code, Contract, Domain, ProcessName, Seconds, Timestamp
+from .base import Code, Contract, Domain, ProcessName, SHA256, Seconds, Timestamp
 from .identity import Principal, Role
 from .policy import AnyPolicy, Policy, DomainCategory
 
@@ -48,14 +48,24 @@ class ActivityEvent(Contract):
 class DeliveredEvent(Contract):
     idempotency_key: UUID
     event: ActivityEvent
-    # Optional v1 envelope extension: classification made before PSL minimization.
-    # The seven F3 fields remain unchanged; never retain the full observed host.
+    # Optional v1 envelope extensions alongside the closed seven F3 fields:
+    # - attribution_category: classification made before PSL minimization (no full host).
+    # - block_source: distinguishes DNS-level blocks from confirmed browser navigations.
+    # - app_sha256: verified executable SHA-256 for renamed-binary identity grouping (no path).
     attribution_category: DomainCategory | None = None
+    block_source: Literal["dns_filter", "browser_navigation"] | None = None
+    app_sha256: SHA256 | None = None
 
     @model_validator(mode='after')
     def domain_interval_only(self):
         if self.attribution_category is not None and (self.event.type != ActivityType.DOMAIN_QUERY or not self.event.duration_sec):
             raise ValueError('category attribution requires a measured domain interval')
+        if self.block_source is not None and self.event.type != ActivityType.BLOCKED_DOMAIN:
+            raise ValueError('block source metadata requires a blocked_domain event')
+        if self.app_sha256 is not None and self.event.type not in {
+            ActivityType.APP_START, ActivityType.APP_STOP, ActivityType.BLOCKED_APP
+        }:
+            raise ValueError('executable identity metadata requires an application event')
         return self
 
 

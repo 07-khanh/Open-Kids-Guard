@@ -64,6 +64,7 @@ def delete_child(db, child, *, account=None, ip='127.0.0.1'):
     # Explicit dependency order keeps foreign keys enabled throughout erasure.
     event_ids = db.query(m.Activity.delivery_id).filter_by(child_id=child.id)
     db.query(m.DomainAttribution).filter(m.DomainAttribution.delivery_id.in_(event_ids)).delete(synchronize_session=False)
+    db.query(m.ActivityMetadata).filter(m.ActivityMetadata.delivery_id.in_(event_ids)).delete(synchronize_session=False)
     for model in (m.Activity, m.SecurityRecord, m.AuditRecord, m.QuotaGrant, m.QuotaPeriodState):
         db.query(model).filter_by(child_id=child.id).delete(synchronize_session=False)
     db.query(m.RequestState).filter(m.RequestState.request_id.in_(request_ids)).delete(synchronize_session=False)

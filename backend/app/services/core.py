@@ -165,6 +165,10 @@ def upload(db, device, batch):
         row.delivery_id: row.category
         for row in db.query(m.DomainAttribution).filter(m.DomainAttribution.delivery_id.in_(delivery_ids))
     } if delivery_ids else {}
+    existing_metadata = {
+        row.delivery_id: (row.source, row.app_sha256)
+        for row in db.query(m.ActivityMetadata).filter(m.ActivityMetadata.delivery_id.in_(delivery_ids))
+    } if delivery_ids else {}
 
     receipts = []
     for item in batch.events:
@@ -193,22 +197,95 @@ def upload(db, device, batch):
         key = str(item.idempotency_key)
         existing = existing_activities.get(key)
         category = item.attribution_category.value if item.attribution_category else None
+        meta_pair = (item.block_source, item.app_sha256) if (item.block_source is not None or item.app_sha256 is not None) else None
         status = 'accepted'
         if existing:
-            status = 'duplicate' if (existing.canonical == canonical and existing.device_id == device.id and
-                existing_attributions.get(key) == category) else 'conflict'
+            status = 'duplicate' if (
+                existing.canonical == canonical
+                and existing.device_id == device.id
+                and existing_attributions.get(key) == category
+                and existing_metadata.get(key) == meta_pair
+            ) else 'conflict'
         else:
             row = m.Activity(delivery_id=key, device_id=device.id, child_id=device.child_id,
                              ts=event.ts.timestamp(), type=event.type.value, subject=event.subject,
                              duration_sec=event.duration_sec, policy_id=str(event.policy_id), canonical=canonical)
             db.add(row)
             existing_activities[key] = row
-            if category is not None:
+            if category is not None or meta_pair is not None:
                 db.flush()  # Parent F3 row precedes its narrow envelope metadata.
+            if category is not None:
                 db.add(m.DomainAttribution(delivery_id=key, category=category))
                 existing_attributions[key] = category
+            if meta_pair is not None:
+                db.add(m.ActivityMetadata(delivery_id=key, source=item.block_source, app_sha256=item.app_sha256))
+                existing_metadata[key] = meta_pair
         receipts.append({'idempotency_key': item.idempotency_key, 'status': status})
     return {'batch_id': batch.batch_id, 'receipts': receipts}
+
+
+def record_blocked_navigation(db, device, payload):
+    """Record a confirmed browser main-frame navigation block (domain-only, deduplicated)."""
+    from shared.contracts.events import ActivityEvent
+    from .extension_policy import _domain_table
+    pol_rec = latest_policy(db, device.id)
+    if pol_rec is None:
+        return False
+    policy = SignedPolicyEnvelope.model_validate_json(pol_rec.envelope).policy
+    table = _domain_table()
+    raw = str(payload.domain).strip().lower().rstrip('.')
+    rule_domains = {r.domain for r in policy.domain_rules}
+    if raw in rule_domains:
+        subject = raw
+    else:
+        try:
+            subject = table.registrable(raw)
+        except ValueError as exc:
+            raise HTTPException(422, 'Invalid domain subject') from exc
+        if subject is None:
+            raise HTTPException(422, 'Invalid registrable domain subject')
+    instant = stamp()
+    ts_val = instant.timestamp()
+    # Deduplicate rapid blocked.html refreshes for the same device + domain within 15s.
+    recent = (
+        db.query(m.Activity.delivery_id)
+        .join(m.ActivityMetadata, m.ActivityMetadata.delivery_id == m.Activity.delivery_id)
+        .filter(
+            m.Activity.device_id == device.id,
+            m.Activity.type == 'blocked_domain',
+            m.Activity.subject == subject,
+            m.ActivityMetadata.source == 'browser_navigation',
+            m.Activity.ts >= ts_val - 15.0,
+        )
+        .first()
+    )
+    if recent is not None:
+        return False
+    event = ActivityEvent(
+        ts=instant,
+        device_id=device.id,
+        child_id=device.child_id,
+        type='blocked_domain',
+        subject=subject,
+        duration_sec=0,
+        policy_id=policy.policy_id,
+    )
+    canonical = json.dumps(event.model_dump(mode='json'), sort_keys=True, separators=(',', ':'))
+    delivery_id = str(uuid4())
+    db.add(m.Activity(
+        delivery_id=delivery_id,
+        device_id=device.id,
+        child_id=device.child_id,
+        ts=ts_val,
+        type=event.type.value,
+        subject=subject,
+        duration_sec=0,
+        policy_id=str(policy.policy_id),
+        canonical=canonical,
+    ))
+    db.flush()
+    db.add(m.ActivityMetadata(delivery_id=delivery_id, source='browser_navigation', app_sha256=None))
+    return True
 
 
 def quota_period(child_id, timezone_name, db=None):

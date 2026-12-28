@@ -177,6 +177,13 @@ def extension_notices(device=Depends(auth.read_extension), db=Depends(auth.read_
         m.Activity.ts.desc()).limit(20)]
 
 
+@router.post('/extension/blocked-navigation', status_code=204)
+def extension_blocked_navigation(payload: s.BlockedNavigationReport, response: Response,
+                                 device=Depends(auth.extension), db=Depends(auth.transaction)):
+    service.record_blocked_navigation(db, device, payload)
+    response.headers['Cache-Control'] = 'no-store'
+
+
 @router.post('/auth/logout', status_code=204)
 def logout(request: Request, response: Response, account=Depends(auth.principal), db=Depends(auth.transaction)):
     db.delete(request.state.core_session)

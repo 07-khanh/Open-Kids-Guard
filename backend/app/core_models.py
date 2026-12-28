@@ -143,6 +143,14 @@ class DomainAttribution(Base):
     category = Column(String, nullable=False)
 
 
+class ActivityMetadata(Base):
+    """Narrow additive metadata alongside closed F3 v1_activity rows (zero paths/URLs)."""
+    __tablename__ = 'v1_activity_metadata'
+    delivery_id = Column(String, ForeignKey('v1_activity.delivery_id'), primary_key=True)
+    source = Column(String)
+    app_sha256 = Column(String)
+
+
 class HeartbeatUsage(Base):
     __tablename__ = 'v1_heartbeat_usage'
     device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)

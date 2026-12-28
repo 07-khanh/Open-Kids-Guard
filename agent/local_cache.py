@@ -113,7 +113,9 @@ class LocalCache:
                     raise ValueError('delivery ID conflict')
                 return delivery_id
             size = self.db.execute('SELECT bytes FROM queue_size WHERE id=1').fetchone()[0]
-            critical = kind in {'security', 'appeal', 'ack'} or value.get('type') in {
+            event_payload = value.get('event') if isinstance(value, dict) and isinstance(value.get('event'), dict) else value
+            event_type = event_payload.get('type') if isinstance(event_payload, dict) else None
+            critical = kind in {'security', 'appeal', 'ack'} or event_type in {
                 'blocked_app', 'blocked_domain', 'locked', 'quota_warning'}
             # Reserve 10% for critical events. Never evict existing records to
             # admit another query; counters live outside this admission limit.
@@ -123,7 +125,7 @@ class LocalCache:
                 # silently evict critical events to make space for another query.
                 self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
                                 ('queue_pressure', self.seal('queue_pressure', True)))
-                self._loss(kind, 'admission', 1, value.get('type'))
+                self._loss(kind, 'admission', 1, event_type)
                 self.db.commit()
                 raise QueuePressure('local queue full; collection must stop visibly')
             self.db.execute('INSERT INTO outbox VALUES (?,?,?)', (delivery_id, kind, data))
@@ -171,7 +173,9 @@ class LocalCache:
             rows = self.db.execute('SELECT o.id,o.kind,o.value FROM outbox o JOIN outbox_age a ON a.id=o.id '
                 "WHERE a.added<=? AND o.kind!='ack'", (high - 30 * 86400,)).fetchall()
             for key, kind, data in rows:
-                self._loss(kind, 'retention', 1, self.open(key, data).get('type'))
+                opened = self.open(key, data)
+                ev_type = (opened.get('event') if isinstance(opened, dict) and isinstance(opened.get('event'), dict) else opened).get('type') if isinstance(opened, dict) else None
+                self._loss(kind, 'retention', 1, ev_type)
                 self.db.execute('DELETE FROM outbox WHERE id=?', (key,))
             if high - self.get('transparency_time', 0) >= 3600:
                 for kind in ('events', 'audit', 'requests'):

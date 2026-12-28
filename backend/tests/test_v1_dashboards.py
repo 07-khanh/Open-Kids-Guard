@@ -650,5 +650,109 @@ def test_security_headers_api_docs_disabled_z_command_expiry_and_request_orderin
     assert [row['request_id'] for row in trans] == [r2]
 
 
+def test_mt04_reports_separate_browser_navigations_from_dns_and_deduplicate_bursts(server):
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    pol = publish(client, ids, tokens, parent)['policy']
+
+    # Issue scoped child extension token for confirmed browser navigation block reporting.
+    child_csrf = client.post(
+        '/api/v1/auth/child-login',
+        json={'device_id': tokens['device_id'], 'pin': '123456'},
+    )
+    assert child_csrf.status_code == 200
+    ext_token = client.post(
+        '/api/v1/auth/extension-credential',
+        json={},
+        headers={'X-CSRF-Token': child_csrf.json()['csrf_token']},
+    ).json()['extension_token']
+    ext_headers = {'Authorization': 'Bearer ' + ext_token}
+
+    # Re-login parent session for report queries.
+    parent = login(client)
+    now = core.stamp()
+
+    # 1. Simulate a 25-packet raw DNS REFUSED burst for example.com within 8 seconds
+    #    (as observed in MT-04 from A/AAAA/HTTPS/retry traffic) plus a separate DNS-only
+    #    block on wikipedia.org.
+    burst_events = []
+    for idx in range(25):
+        burst_events.append({
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': (now - timedelta(seconds=10) + timedelta(milliseconds=idx * 250)).isoformat(),
+                'device_id': tokens['device_id'],
+                'child_id': ids['child'],
+                'type': 'blocked_domain',
+                'subject': 'example.com',
+                'duration_sec': 0,
+                'policy_id': pol['policy_id'],
+            },
+            'block_source': 'dns_filter',
+        })
+    burst_events.append({
+        'idempotency_key': str(uuid4()),
+        'event': {
+            'ts': (now - timedelta(seconds=5)).isoformat(),
+            'device_id': tokens['device_id'],
+            'child_id': ids['child'],
+            'type': 'blocked_domain',
+            'subject': 'wikipedia.org',
+            'duration_sec': 0,
+            'policy_id': pol['policy_id'],
+        },
+        'block_source': 'dns_filter',
+    })
+    res_batch = client.post(
+        '/api/v1/events/batch',
+        headers=bearer(tokens),
+        json={
+            'batch_id': str(uuid4()),
+            'device_id': tokens['device_id'],
+            'child_id': ids['child'],
+            'events': burst_events,
+        },
+    )
+    assert res_batch.status_code == 200
+
+    # 2. Extension reports a confirmed browser navigation block for www.example.com
+    #    (minimized to registrable example.com); immediate second call within 15s deduplicates.
+    assert client.post('/api/v1/extension/blocked-navigation', json={'domain': 'example.com'}).status_code == 401
+    assert client.post(
+        '/api/v1/extension/blocked-navigation', headers=ext_headers,
+        json={'domain': 'https://example.com/secret/path', 'kind': 'blocked'},
+    ).status_code == 422
+    assert client.post(
+        '/api/v1/extension/blocked-navigation', headers=ext_headers,
+        json={'domain': 'www.example.com', 'kind': 'blocked'},
+    ).status_code == 204
+    assert client.post(
+        '/api/v1/extension/blocked-navigation', headers=ext_headers,
+        json={'domain': 'example.com', 'kind': 'blocked'},
+    ).status_code == 204
+
+    rep = client.get(f'/api/v1/children/{ids["child"]}/reports?days=1').json()
+    # Raw DNS counter preserves all 26 raw DNS packets (25 example.com + 1 wikipedia.org).
+    assert rep['raw_blocked_dns_requests_total'] == 26
+    # Deduplicated DNS episodes coalesce the 25-packet burst into 1 episode (+ 1 wikipedia.org = 2).
+    assert rep['blocked_dns_requests_total'] == 2
+    # Confirmed browser navigation blocks recorded exactly 1 (deduplicated second call).
+    assert rep['blocked_web_navigations_total'] == 1
+    assert rep['blocked_navigations_top'] == [{'subject': 'example.com', 'count': 1}]
+    # Cross-layer dedup: example.com DNS episode within +/-30s of confirmed browser navigation
+    # is NOT double-counted in combined blocked_domains (1 example.com + 1 wikipedia.org = 2).
+    assert rep['blocked_attempts'] == 2
+    assert rep['daily'][-1]['blocked_domains'] == 2
+    assert rep['daily'][-1]['blocked_web_navigations'] == 1
+    assert rep['daily'][-1]['blocked_dns_requests'] == 2
+    assert rep['daily'][-1]['raw_blocked_dns_requests'] == 26
+    assert rep['blocked_domains_top'] == [
+        {'subject': 'example.com', 'count': 1},
+        {'subject': 'wikipedia.org', 'count': 1},
+    ]
+    assert rep['last_synced_at'] is not None
+
+
 
 

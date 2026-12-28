@@ -83,6 +83,12 @@ class TimingPulse(Contract):
     policy_version: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
+class BlockedNavigationReport(Contract):
+    # Confirmed browser main-frame navigation block only (registrable domain, never URL/path).
+    domain: Domain
+    kind: Literal['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'] = 'blocked'
+
+
 class CollectionHealth(Contract):
     gaps: Annotated[dict[str, Annotated[int, Field(strict=True, ge=0)]], Field(max_length=40)]
 

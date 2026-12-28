@@ -248,7 +248,11 @@ def test_events_minimize_subject_with_exact_f3_fields():
 def test_dns_query_event_coalescing_reduces_duplicates_without_suppressing_blocked_domain():
     async def check():
         clock = [100.0]
-        proxy = make_proxy(monotonic=lambda: clock[0], query_event_cooldown_seconds=60.0)
+        proxy = make_proxy(
+            monotonic=lambda: clock[0],
+            query_event_cooldown_seconds=60.0,
+            blocked_event_cooldown_seconds=30.0,
+        )
         # Repeated A/AAAA queries for the same allowed domain within 60s emit one domain_query.
         for kind in ("A", "AAAA", "A", "AAAA"):
             await proxy.resolve(query("www.school-education.example", kind))
@@ -260,18 +264,47 @@ def test_dns_query_event_coalescing_reduces_duplicates_without_suppressing_block
         clock[0] = 161.0
         await proxy.resolve(query("www.school-education.example", "A"))
         assert len([e for e in proxy.events if e.type == "domain_query"]) == 3
-        # Blocked attempts are NEVER suppressed even while redundant domain_query is coalesced.
+        # MT-04: Repeated A/AAAA/retry DNS queries for the same blocked domain within 30s
+        # MUST all return REFUSED, while coalescing redundant blocked_domain telemetry bursts.
         proxy.events.clear()
         blocked_name = CORPUS["blocked_50"][0]
         for kind in ("A", "AAAA", "A"):
             res = await proxy.resolve(query(blocked_name, kind))
             assert res.rcode() == dns.rcode.REFUSED
         assert len([e for e in proxy.events if e.type == "domain_query"]) == 1
-        assert len([e for e in proxy.events if e.type == "blocked_domain"]) == 3
-        # In-place filter reload clears query cooldown cleanly.
+        assert len([e for e in proxy.events if e.type == "blocked_domain"]) == 1
+        # After 30s cooldown, a new blocked DNS episode emits again.
+        clock[0] = 192.0
+        res2 = await proxy.resolve(query(blocked_name, "A"))
+        assert res2.rcode() == dns.rcode.REFUSED
+        assert len([e for e in proxy.events if e.type == "blocked_domain"]) == 2
+        # In-place filter reload clears query & blocked cooldowns cleanly.
         proxy.replace_filter(proxy.filter)
         await proxy.resolve(query("www.school-education.example", "A"))
         assert len([e for e in proxy.events if e.type == "domain_query"]) == 2
+        assert (await proxy.resolve(query(blocked_name, "A"))).rcode() == dns.rcode.REFUSED
+        assert len([e for e in proxy.events if e.type == "blocked_domain"]) == 3
+    asyncio.run(check())
+
+
+def test_mt05_speculative_https_svcb_queries_refused_without_native_popup():
+    async def check():
+        proxy = make_proxy(notice_cooldown_seconds=30.0)
+        target = CORPUS["games"][0]
+        # HTTPS/SVCB omnibox prefetch queries MUST still be REFUSED, without spawning a floating popup.
+        for rrtype in ("HTTPS", "SVCB"):
+            res = await proxy.resolve(query(target, rrtype))
+            assert res.rcode() == dns.rcode.REFUSED
+        assert len(proxy.tray.notices) == 0
+        # Companion visibility safeguard still applies to HTTPS/SVCB refusals.
+        proxy.tray.alive = False
+        with pytest.raises(RuntimeError, match="visible companion required"):
+            await proxy.resolve(query(target, "HTTPS"))
+        # Standard A query without active extension still shows the DNS-only fallback notice.
+        proxy.tray.alive = True
+        res_a = await proxy.resolve(query(target, "A"))
+        assert res_a.rcode() == dns.rcode.REFUSED
+        assert len(proxy.tray.notices) == 1
     asyncio.run(check())
 
 
@@ -1515,12 +1548,13 @@ def test_dns_proxy_suppresses_duplicate_companion_notice_when_extension_handles_
         with pytest.raises(RuntimeError, match="visible companion required"):
             await proxy._notify_block(target, proxy.filter.decision(target))
 
-        # 3. Extension unavailable/disabled -> companion popup resumes immediately.
+        # 3. Extension unavailable/disabled -> companion popup resumes immediately
+        #    (and DNS blocked_domain burst within 30s remains coalesced to 1 episode).
         proxy.tray.alive = True
         active[0] = False
         reply2 = await proxy.resolve(query(target, "A"))
         assert reply2.rcode() == dns.rcode.REFUSED
-        assert sum(1 for e in proxy.events if e.type == "blocked_domain") == 2
+        assert sum(1 for e in proxy.events if e.type == "blocked_domain") == 1
         assert len(proxy.tray.notices) == 1
 
     asyncio.run(check())
