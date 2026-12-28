@@ -1530,6 +1530,117 @@ test('Phase 4A Workstream 1 (UX-07): PolicyEditor creates SHA-256 app rules dire
     assert.equal(editor.validateBeforePublish().ok, true);
 });
 
+test('Phase 4A Workstream 3 (UX-05): structured website appeals submit domain context and pre-fill parent review', async () => {
+    dom();
+    const {submitChildRequest} = await moduleAt('child-app/request-submit.js');
+    const calls = [];
+    let cleared = false;
+    const api = {
+        async call(path, body) {
+            calls.push({path, body});
+            return {request_id: 'r-ux05', status: 'pending', domain: body.domain};
+        },
+    };
+    const reasonInput = {value: ''};
+    const submitButton = {disabled: false};
+    const feedbackEl = new Element('p');
+    const reauthButton = {hidden: true};
+    const res = await submitChildRequest({
+        api,
+        childId: 'child-1',
+        form: {reset() {}},
+        reasonInput,
+        submitButton,
+        feedbackEl,
+        reauthButton,
+        setStatus() {},
+        refresh: async () => {},
+        requestContext: {targetType: 'domain', domain: 'Wikipedia.ORG.', blockKind: 'blocked'},
+        onSubmitted: () => { cleared = true; },
+    });
+    assert.equal(res.submitted, true);
+    assert.equal(cleared, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.target_type, 'domain');
+    assert.equal(calls[0].body.domain, 'wikipedia.org');
+    assert.equal(calls[0].body.block_kind, 'blocked');
+    assert.match(calls[0].body.reason, /wikipedia\.org/);
+
+    const {renderUnifiedRequestsInbox} = await moduleAt('parent-app/parent-views.js');
+    const holder = new Element('div');
+    let submittedReview = null;
+    renderUnifiedRequestsInbox(holder, {
+        requests: [{
+            request_id: 'r-ux05',
+            status: 'pending',
+            reason: 'Con cần tra cứu bài học.',
+            domain: 'wikipedia.org',
+            target_type: 'domain',
+            block_kind: 'blocked',
+            created_at: 1700000000,
+        }],
+        filter: 'pending',
+        childName: 'Minh',
+        devices: [{id: 'd1', name: 'PC'}],
+        selectedDeviceId: 'd1',
+        onSubmitReview: payload => { submittedReview = payload; },
+    });
+    const walk = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walk(n) : [])];
+    const all = walk(holder);
+    assert.match(holder.textContent, /Trang web: wikipedia\.org/);
+    const selectEl = all.find(el => el.tag === 'select' && el.attributes?.['aria-label'] === 'Chọn cách xử lý yêu cầu');
+    assert.equal(selectEl.value, 'allow_domain');
+    const domainInput = all.find(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Tên miền được duyệt');
+    assert.equal(domainInput.value, 'wikipedia.org');
+    assert.equal(domainInput.hidden, false);
+    const formEl = all.find(el => el.tag === 'form');
+    const feedbackInput = all.find(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Phản hồi gửi con');
+    feedbackInput.value = 'Đồng ý mở cho con học';
+    formEl.onsubmit({preventDefault() {}});
+    assert.equal(submittedReview.action, 'allow_domain');
+    assert.equal(submittedReview.domain, 'wikipedia.org');
+});
+
+test('Phase 4A Workstream 3 (UX-06): detectDomainRuleConflicts warns clearly on overlapping subdomain overrides, redundancies, and duplicates', async () => {
+    const elements = dom();
+    const {PolicyEditor, detectDomainRuleConflicts} = await moduleAt('parent-app/policy-editor.js');
+    const conflicts = detectDomainRuleConflicts([
+        {domain: 'wikipedia.org', action: 'block', daily_limit_seconds: null},
+        {domain: 'www.wikipedia.org', action: 'allow', daily_limit_seconds: null},
+        {domain: 'youtube.com', action: 'block', daily_limit_seconds: null},
+        {domain: 'm.youtube.com', action: 'block', daily_limit_seconds: null},
+        {domain: 'reddit.com', action: 'block', daily_limit_seconds: null},
+        {domain: 'reddit.com', action: 'allow', daily_limit_seconds: null},
+    ]);
+    assert.equal(conflicts.length, 3);
+    assert.ok(conflicts.some(c => c.kind === 'override' && /www\.wikipedia\.org/.test(c.message) && /wikipedia\.org/.test(c.message)));
+    assert.ok(conflicts.some(c => c.kind === 'redundant' && /m\.youtube\.com/.test(c.message)));
+    assert.ok(conflicts.some(c => c.kind === 'duplicate' && /reddit\.com/.test(c.message)));
+
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const cats = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'p1', parent_id: 'p', child_id: 'c', device_id: 'd1', policy_version: 1,
+            key_id: 'k1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+            weekly_schedule: '1'.repeat(336), app_rules: [], app_group_rules: [],
+            domain_rules: [
+                {domain: 'wikipedia.org', category: 'education', action: 'block', daily_limit_seconds: null},
+                {domain: 'www.wikipedia.org', category: 'education', action: 'allow', daily_limit_seconds: null},
+            ],
+            category_rules: cats.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [],
+        },
+    });
+    const domainHolder = elements.get('#domain-rules');
+    assert.match(domainHolder.textContent, /quy tắc tên miền chồng chéo/i);
+    assert.match(domainHolder.textContent, /www\.wikipedia\.org/);
+});
+
 
 
 

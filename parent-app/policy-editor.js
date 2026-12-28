@@ -106,6 +106,76 @@ export function schedulePresetBit(preset, index) {
     throw Error(`Mẫu lịch tuần không hợp lệ: ${preset}`);
 }
 
+export function detectDomainRuleConflicts(rules) {
+    const normalized = (rules || []).map((rule, index) => ({
+        index,
+        domain: String(rule?.domain || '').trim().toLowerCase().replace(/\.+$/, ''),
+        action: String(rule?.action || 'block'),
+        daily_limit_seconds: rule?.daily_limit_seconds ?? null,
+    })).filter(item => item.domain.length > 0);
+
+    const conflicts = [];
+    const seenPairs = new Set();
+    const actionLabel = act => OPTION_LABELS[act] || act;
+
+    for (let i = 0; i < normalized.length; i++) {
+        for (let j = i + 1; j < normalized.length; j++) {
+            const a = normalized[i];
+            const b = normalized[j];
+            if (a.domain === b.domain) {
+                const key = `dup:${a.domain}`;
+                if (!seenPairs.has(key)) {
+                    seenPairs.add(key);
+                    conflicts.push({
+                        severity: 'error',
+                        kind: 'duplicate',
+                        domainA: a.domain,
+                        domainB: b.domain,
+                        message: `Tên miền "${a.domain}" bị nhập trùng lặp — hãy xóa bớt để tránh nhầm lẫn trước khi lưu.`,
+                    });
+                }
+                continue;
+            }
+            let parent = null;
+            let child = null;
+            if (a.domain.endsWith(`.${b.domain}`)) {
+                parent = b;
+                child = a;
+            } else if (b.domain.endsWith(`.${a.domain}`)) {
+                parent = a;
+                child = b;
+            }
+            if (!parent || !child) continue;
+            const key = `overlap:${parent.domain}>${child.domain}`;
+            if (seenPairs.has(key)) continue;
+            seenPairs.add(key);
+
+            if (child.action !== parent.action) {
+                conflicts.push({
+                    severity: 'warning',
+                    kind: 'override',
+                    parentDomain: parent.domain,
+                    parentAction: parent.action,
+                    childDomain: child.domain,
+                    childAction: child.action,
+                    message: `Quy tắc chồng chéo: "${child.domain}" (${actionLabel(child.action)}) nằm trong "${parent.domain}" (${actionLabel(parent.action)}). Hệ thống sẽ ưu tiên "${actionLabel(child.action)}" riêng cho "${child.domain}", còn các địa chỉ khác thuộc "${parent.domain}" vẫn áp dụng "${actionLabel(parent.action)}".`,
+                });
+            } else if (child.daily_limit_seconds === parent.daily_limit_seconds) {
+                conflicts.push({
+                    severity: 'info',
+                    kind: 'redundant',
+                    parentDomain: parent.domain,
+                    parentAction: parent.action,
+                    childDomain: child.domain,
+                    childAction: child.action,
+                    message: `Quy tắc trùng phạm vi: "${child.domain}" đã nằm trong quy tắc "${parent.domain}" (cùng chọn "${actionLabel(parent.action)}"). Bạn chỉ cần giữ dòng riêng nếu muốn đặt giới hạn thời gian khác.`,
+                });
+            }
+        }
+    }
+    return conflicts;
+}
+
 function appBadgeGlyph(processName) {
     const name = friendlyAppName(processName);
     const letter = name.slice(0, 1).toUpperCase();
@@ -753,6 +823,44 @@ export class PolicyEditor {
             if (!allowsLimit) row.daily_limit_seconds.value = '';
         };
 
+        const renderDomainConflictsBanner = () => {
+            if (kind !== 'domain') return;
+            const currentRules = rows.map(r => ({
+                domain: r.domain.value,
+                action: r.action.value,
+                daily_limit_seconds: r.action.value === 'allow' && r.daily_limit_seconds.value !== ''
+                    ? Math.round(Number(r.daily_limit_seconds.value) * 60)
+                    : null,
+            }));
+            const conflicts = detectDomainRuleConflicts(currentRules);
+            let box = holder.querySelector ? holder.querySelector('#domain-rule-conflicts') : null;
+            if (!conflicts.length) {
+                if (box && typeof box.remove === 'function') box.remove();
+                else if (box && box.parentNode) box.parentNode.removeChild(box);
+                return;
+            }
+            if (!box) {
+                box = node('div', undefined, {
+                    id: 'domain-rule-conflicts',
+                    class: 'warning-callout',
+                    role: 'status',
+                    style: 'margin-bottom:12px;',
+                });
+                if (holder.firstChild && typeof holder.insertBefore === 'function') {
+                    holder.insertBefore(box, holder.firstChild);
+                } else {
+                    holder.prepend ? holder.prepend(box) : holder.append(box);
+                }
+            }
+            box.replaceChildren();
+            box.append(node('strong', `Phát hiện ${conflicts.length} quy tắc tên miền chồng chéo hoặc trùng lặp:`));
+            const ul = node('ul', undefined, {style: 'margin:6px 0 0 18px;padding:0;'});
+            for (const item of conflicts) {
+                ul.append(node('li', item.message, {style: 'margin-top:4px;'}));
+            }
+            box.append(ul);
+        };
+
         const redraw = () => {
             holder.replaceChildren();
             const visibleRows = rows.filter(matchesFilter);
@@ -871,6 +979,7 @@ export class PolicyEditor {
             }
 
             if (kind === 'app') this.renderDetectedApps();
+            if (kind === 'domain') renderDomainConflictsBanner();
         };
 
         const append = value => {
@@ -909,6 +1018,9 @@ export class PolicyEditor {
                     redraw();
                     if (wasFocused && typeof row.action.focus === 'function') row.action.focus();
                 });
+            }
+            if (kind === 'domain' && row.domain && typeof row.domain.addEventListener === 'function') {
+                row.domain.addEventListener('input', () => renderDomainConflictsBanner());
             }
             row.remove = kind === 'category' ? node('span', '') : node('button', 'Xóa', {type: 'button', class: 'btn-secondary'});
             row.remove.onclick = () => { rows.splice(rows.indexOf(row), 1); this.setDirty(true); redraw(); };

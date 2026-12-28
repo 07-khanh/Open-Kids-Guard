@@ -25,6 +25,7 @@ def cleanup(db, instant=None):
     old_requests = db.query(m.ChildRequest.id).outerjoin(m.RequestState).filter(
         (m.RequestState.created_at < cutoff) | (m.RequestState.created_at.is_(None)))
     ids = [row[0] for row in old_requests]
+    db.query(m.RequestContext).filter(m.RequestContext.request_id.in_(ids)).delete(synchronize_session=False)
     db.query(m.RequestState).filter(m.RequestState.request_id.in_(ids)).delete(synchronize_session=False)
     counts['requests'] = db.query(m.ChildRequest).filter(m.ChildRequest.id.in_(ids)).delete(synchronize_session=False)
     for model, field in ((legacy.MinimalTelemetryLog, legacy.MinimalTelemetryLog.timestamp),

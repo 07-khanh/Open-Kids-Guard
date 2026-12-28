@@ -375,7 +375,11 @@ export function buildRequestCardList(rows) {
             node('span', label, {class: `badge ${cls}`}),
             node('span', fmtWhen(row.created_at), {class: 'child-req-time'}),
         );
-        card.append(top, node('p', row.reason || '', {class: 'child-req-text'}));
+        card.append(top);
+        if (row.domain) {
+            card.append(node('div', `Trang web: ${row.domain}`, {class: 'badge badge-neutral', style: 'margin:4px 0;align-self:flex-start;'}));
+        }
+        card.append(node('p', row.reason || '', {class: 'child-req-text'}));
         if (row.feedback) {
             const reply = node('div', undefined, {class: 'child-reply-bubble'});
             reply.append(

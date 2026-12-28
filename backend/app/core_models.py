@@ -169,6 +169,15 @@ class RequestState(Base):
     command_id = Column(String)
 
 
+class RequestContext(Base):
+    """Structured appeal metadata (registrable domain or process name; zero URLs/paths)."""
+    __tablename__ = 'v1_request_contexts'
+    request_id = Column(String, ForeignKey('v1_requests.id'), primary_key=True)
+    target_type = Column(String)
+    subject = Column(String)
+    block_kind = Column(String)
+
+
 class PendingCommand(Base):
     __tablename__ = 'v1_commands'
     __table_args__ = (

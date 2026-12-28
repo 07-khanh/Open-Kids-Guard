@@ -31,6 +31,10 @@ const requestForm = document.querySelector('#request');
 const reasonInput = requestForm.elements.reason;
 const requestSubmit = requestForm.querySelector('button[type="submit"], button:not([type="button"])');
 const requestFeedback = document.querySelector('#request-feedback');
+const requestContextChip = document.querySelector('#request-context-chip');
+const requestContextTitle = document.querySelector('#request-context-title');
+const requestContextDomain = document.querySelector('#request-context-domain');
+const requestContextClear = document.querySelector('#request-context-clear');
 const reauthButton = document.querySelector('#reauth');
 const deviceReadyBar = document.querySelector('#device-id-ready-bar');
 const deviceIdField = document.querySelector('#device-id-field');
@@ -55,6 +59,32 @@ let polling = false;
 let lastSig = '';
 let statusTimer = null;
 let extensionConnected = false;
+let activeRequestContext = null;
+
+function setRequestContext(ctx) {
+    const domain = String(ctx?.domain || '').trim().toLowerCase().replace(/\.+$/, '');
+    if (!domain || !/^[a-z0-9.-]{1,253}$/.test(domain)) {
+        activeRequestContext = null;
+        if (requestContextChip) requestContextChip.hidden = true;
+        if (requestContextDomain) requestContextDomain.textContent = '';
+        return;
+    }
+    const blockKind = String(ctx?.blockKind || ctx?.kind || '').trim();
+    activeRequestContext = {
+        targetType: 'domain',
+        domain,
+        blockKind: ['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'].includes(blockKind) ? blockKind : '',
+    };
+    if (requestContextTitle) {
+        requestContextTitle.textContent = ['expired', 'daily'].includes(activeRequestContext.blockKind)
+            ? 'Đang xin thêm thời gian cho trang web'
+            : 'Trang web đang báo chặn nhầm / xin phép mở';
+    }
+    if (requestContextDomain) requestContextDomain.textContent = domain;
+    if (requestContextChip) requestContextChip.hidden = false;
+}
+
+requestContextClear?.addEventListener('click', () => setRequestContext(null));
 
 function syncDeviceIdVisibility({forceShow = false} = {}) {
     const val = String(loginForm.elements.device_id.value || '').trim();
@@ -178,9 +208,21 @@ function captureLaunchParams() {
     const host = (params.get('host') || '').trim().toLowerCase().replace(/\.$/, '');
     if (kind || host) {
         const validHost = /^[a-z0-9.-]{1,253}$/.test(host) ? host : '';
-        const prefix = kind === 'expired' || kind === 'daily' ? 'Xin thêm giờ' : 'Con nghĩ trang này bị chặn nhầm';
-        const prefill = validHost ? `${prefix}: ${validHost} — ` : `${prefix}: `;
-        try { sessionStorage.setItem('mmt_pending_appeal', prefill); } catch {}
+        if (validHost) {
+            try {
+                sessionStorage.setItem('mmt_pending_appeal_ctx', JSON.stringify({
+                    domain: validHost,
+                    blockKind: kind || 'blocked',
+                }));
+            } catch {}
+            const defaultNote = (kind === 'expired' || kind === 'daily')
+                ? 'Bố mẹ cho con thêm thời gian để tiếp tục dùng trang này nhé.'
+                : 'Con cần mở trang web này để học tập hoặc tra cứu.';
+            try { sessionStorage.setItem('mmt_pending_appeal', defaultNote); } catch {}
+        } else {
+            const prefix = kind === 'expired' || kind === 'daily' ? 'Xin thêm giờ: ' : 'Con nghĩ trang này bị chặn nhầm: ';
+            try { sessionStorage.setItem('mmt_pending_appeal', prefix); } catch {}
+        }
     }
     if ((devId || kind || host) && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
         try { history.replaceState(null, '', location.pathname); } catch {}
@@ -189,9 +231,18 @@ function captureLaunchParams() {
 
 function applyPendingAppeal() {
     let saved = '';
+    let savedCtx = null;
     try { saved = sessionStorage.getItem('mmt_pending_appeal') || ''; } catch {}
-    if (saved) {
-        if (!reasonInput.value.trim()) reasonInput.value = saved;
+    try {
+        const raw = sessionStorage.getItem('mmt_pending_appeal_ctx');
+        if (raw) savedCtx = JSON.parse(raw);
+    } catch {}
+    if (savedCtx?.domain) {
+        setRequestContext(savedCtx);
+        try { sessionStorage.removeItem('mmt_pending_appeal_ctx'); } catch {}
+    }
+    if (saved || savedCtx?.domain) {
+        if (saved && !reasonInput.value.trim()) reasonInput.value = saved;
         try { sessionStorage.removeItem('mmt_pending_appeal'); } catch {}
         activateTab('requests');
     }
@@ -301,11 +352,14 @@ extConnectBtn?.addEventListener('click', () => run(triggerExtensionConnect));
 document.querySelector('#home-ask-time')?.addEventListener('click', () => openRequestComposer('Xin thêm giờ: '));
 document.querySelector('#home-report-block')?.addEventListener('click', () => openRequestComposer('Con nghĩ trang này bị chặn nhầm: '));
 document.querySelector('#preset-time')?.addEventListener('click', () => {
+    setRequestContext(null);
     reasonInput.value = 'Xin thêm giờ: ';
     reasonInput.focus();
 });
 document.querySelector('#preset-appeal')?.addEventListener('click', () => {
-    reasonInput.value = 'Con nghĩ trang này bị chặn nhầm: ';
+    reasonInput.value = activeRequestContext?.domain
+        ? 'Con cần mở trang web này để học tập hoặc tra cứu.'
+        : 'Con nghĩ trang này bị chặn nhầm: ';
     reasonInput.focus();
 });
 
@@ -320,6 +374,9 @@ reauthButton?.addEventListener('click', () => {
     const draft = reasonInput.value;
     if (draft.trim()) {
         try { sessionStorage.setItem('mmt_pending_appeal', draft); } catch {}
+    }
+    if (activeRequestContext?.domain) {
+        try { sessionStorage.setItem('mmt_pending_appeal_ctx', JSON.stringify(activeRequestContext)); } catch {}
     }
     api.csrf = null;
     child = null;
@@ -345,6 +402,7 @@ document.querySelector('#logout').onclick = () => run(async () => {
     if (extCard) extCard.hidden = true;
     if (extGuideDrawer) extGuideDrawer.hidden = true;
     requestForm.reset();
+    setRequestContext(null);
     if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
     if (reauthButton) reauthButton.hidden = true;
     workspace.hidden = true;
@@ -368,6 +426,8 @@ requestForm.onsubmit = event => {
         reauthButton,
         setStatus,
         refresh,
+        requestContext: activeRequestContext,
+        onSubmitted: () => setRequestContext(null),
     });
 };
 

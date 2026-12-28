@@ -28,10 +28,24 @@ def policy_view(db, device):
     return {'published': False, 'policy': policy.model_dump(mode='json')}
 
 
-def track_request(db, record, device_id=None, *, target_type=None, appeal_subject=None):
+def track_request(db, record, device_id=None, *, target_type=None, appeal_subject=None, block_kind=None):
     db.flush()
     instant = core.stamp()
     db.add(m.RequestState(request_id=record.id, device_id=device_id, created_at=instant.timestamp(), status='pending'))
+    norm_subject = None
+    if appeal_subject:
+        cleaned = str(appeal_subject).strip()
+        if target_type == 'domain':
+            cleaned = cleaned.lower().rstrip('.')
+        if cleaned:
+            norm_subject = cleaned
+    if target_type or norm_subject or block_kind:
+        db.add(m.RequestContext(
+            request_id=record.id,
+            target_type=target_type or ('domain' if norm_subject else None),
+            subject=norm_subject,
+            block_kind=block_kind,
+        ))
     if device_id is not None:
         policy_record = core.latest_policy(db, str(device_id))
         if policy_record is not None:
@@ -61,14 +75,25 @@ def track_request(db, record, device_id=None, *, target_type=None, appeal_subjec
     db.flush()
 
 
-def request_view(db, record, *, state=None):
-    if state is None:
+_UNSET = object()
+
+
+def request_view(db, record, *, state=_UNSET, context=_UNSET):
+    if state is _UNSET:
         state = db.get(m.RequestState, record.id)
+    if context is _UNSET:
+        context = db.get(m.RequestContext, record.id)
+    target_type = context.target_type if context else None
+    subject = context.subject if context else None
     return dict(request_id=record.id, reason=record.reason, feedback=record.feedback,
                 status=state.status if state else ('answered' if record.feedback else 'pending'),
                 device_id=state.device_id if state else None,
                 created_at=state.created_at if state else None, decided_at=state.decided_at if state else None,
-                command_id=state.command_id if state else None)
+                command_id=state.command_id if state else None,
+                target_type=target_type,
+                domain=subject if target_type == 'domain' else None,
+                subject=subject,
+                block_kind=context.block_kind if context else None)
 
 
 def review(db, child, record, account, payload, ip):

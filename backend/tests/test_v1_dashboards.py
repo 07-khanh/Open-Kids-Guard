@@ -941,5 +941,100 @@ def test_ux07_device_app_inventory_api_hash_change_disambiguation_and_report_dis
     assert sibling_dev['device_id'] != tokens['device_id']
 
 
+def test_ux05_structured_blocked_website_appeals_roundtrip_and_erasure(server):
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+
+    from test_server_core import policy_data
+    pol = client.put(
+        f'/api/v1/devices/{tokens["device_id"]}/policy',
+        json=policy_data(ids, tokens, 1),
+        headers=parent,
+    )
+    assert pol.status_code == 200
+
+    # Set Child PIN and sign in as child-view session.
+    assert client.put(
+        f'/api/v1/devices/{tokens["device_id"]}/child-pin',
+        json={'pin': '123456'},
+        headers=parent,
+    ).status_code == 204
+
+    from fastapi.testclient import TestClient
+    child_client = TestClient(client.app, base_url='https://testserver')
+    child_login = child_client.post(
+        '/api/v1/auth/child-login',
+        json={'device_id': tokens['device_id'], 'pin': '123456'},
+    )
+    assert child_login.status_code == 200
+    child_hdr = {'x-csrf-token': child_login.json()['csrf_token']}
+
+    # Reject full URL/path in structured domain field (privacy + Domain contract).
+    bad = child_client.post(
+        f'/api/v1/children/{ids["child"]}/requests',
+        json={'reason': 'Can mo trang nay', 'target_type': 'domain', 'domain': 'https://wikipedia.org/wiki/Secret'},
+        headers=child_hdr,
+    )
+    assert bad.status_code == 422
+
+    # Submit structured web appeal without manually retyping the domain in reason.
+    web_req = child_client.post(
+        f'/api/v1/children/{ids["child"]}/requests',
+        json={'reason': 'Con cần tra cứu bài học.', 'domain': 'wikipedia.org', 'block_kind': 'blocked'},
+        headers=child_hdr,
+    )
+    assert web_req.status_code == 201
+    web_body = web_req.json()
+    assert web_body['target_type'] == 'domain'
+    assert web_body['domain'] == 'wikipedia.org'
+    assert web_body['block_kind'] == 'blocked'
+
+    # Also verify Agent native appeal persists structured domain context.
+    tray_req_id = str(uuid4())
+    tray_res = client.post(
+        '/api/v1/agent/appeals',
+        headers=bearer(tokens),
+        json={
+            'request_id': tray_req_id,
+            'session_id': str(uuid4()),
+            'kind': 'appeal_block',
+            'target_type': 'domain',
+            'subject': 'khanacademy.org',
+        },
+    )
+    assert tray_res.status_code == 200
+
+    # Parent sees both structured domains in requests inbox.
+    listed = client.get(f'/api/v1/children/{ids["child"]}/requests').json()
+    by_id = {row['request_id']: row for row in listed}
+    assert by_id[web_body['request_id']]['domain'] == 'wikipedia.org'
+    assert by_id[web_body['request_id']]['block_kind'] == 'blocked'
+    assert by_id[tray_req_id]['domain'] == 'khanacademy.org'
+    assert by_id[tray_req_id]['target_type'] == 'domain'
+
+    # Parent approves structured web appeal via allow_domain -> updates signed policy cleanly.
+    rev = client.post(
+        f'/api/v1/children/{ids["child"]}/requests/{web_body["request_id"]}/review',
+        json={
+            'action': 'allow_domain',
+            'domain': 'wikipedia.org',
+            'feedback': 'Bố mẹ đã mở Wikipedia cho con học.',
+        },
+        headers=parent,
+    )
+    assert rev.status_code == 200
+    assert rev.json()['status'] == 'approved'
+    assert rev.json()['domain'] == 'wikipedia.org'
+    latest = client.get('/api/v1/policy', headers=bearer(tokens)).json()['policy']
+    assert any(r['domain'] == 'wikipedia.org' and r['action'] == 'allow' for r in latest['domain_rules'])
+
+    # Child deletion cleanly erases RequestContext rows (FK-safe).
+    assert client.delete(f'/api/v1/children/{ids["child"]}', headers=parent).status_code == 200
+    with sessions() as db:
+        assert db.query(m.RequestContext).count() == 0
+
+
+
 
 

@@ -26,6 +26,15 @@ class Refresh(Contract):
 
 class RequestReason(Contract):
     reason: Annotated[str, Field(min_length=1, max_length=2000)]
+    target_type: Literal['domain', 'app'] | None = None
+    domain: Domain | None = None
+    block_kind: Literal['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'] | None = None
+
+    @model_validator(mode='after')
+    def consistent_context(self):
+        if self.domain is not None and self.target_type not in (None, 'domain'):
+            raise ValueError('domain context requires target_type="domain"')
+        return self
 
 
 class NewCommand(Contract):

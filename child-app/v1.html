@@ -180,6 +180,15 @@
             <button type="button" id="preset-appeal" class="btn-soft">Báo chặn nhầm</button>
           </div>
           <form id="request" method="post" action="">
+            <div id="request-context-chip" class="info-callout" hidden>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong id="request-context-title">Trang web đang báo chặn nhầm</strong>
+                  <div class="muted" style="margin-top:2px;">Trang web: <code id="request-context-domain"></code></div>
+                </div>
+                <button type="button" id="request-context-clear" class="btn-secondary">Bỏ chọn trang</button>
+              </div>
+            </div>
             <label class="field-full">Lời nhắn của em<textarea name="reason" required maxlength="2000" placeholder="Ví dụ: Bố mẹ cho con thêm 15 phút để làm xong bài tập nhé…"></textarea></label>
             <div class="action-bar">
               <button type="submit">Gửi yêu cầu</button>

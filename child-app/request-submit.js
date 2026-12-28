@@ -26,6 +26,8 @@ export async function submitChildRequest({
     reauthButton,
     setStatus,
     refresh,
+    requestContext = null,
+    onSubmitted = null,
 }) {
     if (submitButton?.disabled) {
         return {submitted: false, refreshed: false, staleSession: false, busy: true};
@@ -43,7 +45,15 @@ export async function submitChildRequest({
         }
     };
 
-    const reason = (reasonInput?.value ?? '').trim();
+    const domain = String(requestContext?.domain || '').trim().toLowerCase().replace(/\.+$/, '');
+    const blockKind = String(requestContext?.blockKind || requestContext?.kind || '').trim();
+    const targetType = requestContext?.targetType || (domain ? 'domain' : null);
+    let reason = (reasonInput?.value ?? '').trim();
+    if (!reason && domain) {
+        reason = ['expired', 'daily'].includes(blockKind)
+            ? `Xin thêm thời gian cho trang ${domain}`
+            : `Báo chặn nhầm trang ${domain}`;
+    }
     if (!reason) {
         setFeedback('Hãy nhập lý do yêu cầu trước khi gửi nhé.', 'error');
         return {submitted: false, refreshed: false, staleSession: false};
@@ -55,9 +65,17 @@ export async function submitChildRequest({
 
     if (submitButton) submitButton.disabled = true;
     setFeedback('Đang gửi yêu cầu đến bố mẹ…', 'info', {showReauth: false});
+    const payload = {reason};
+    if (domain) {
+        payload.target_type = targetType || 'domain';
+        payload.domain = domain;
+    }
+    if (blockKind && ['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'].includes(blockKind)) {
+        payload.block_kind = blockKind;
+    }
     let record;
     try {
-        record = await api.call(`children/${encodeURIComponent(childId)}/requests`, {reason});
+        record = await api.call(`children/${encodeURIComponent(childId)}/requests`, payload);
     } catch (error) {
         const stale = isStaleSession(error);
         const detail = error?.message || 'Không thể gửi yêu cầu.';
@@ -73,6 +91,7 @@ export async function submitChildRequest({
     // a refresh failure never looks like the request failed to submit.
     try { form?.reset?.(); } catch {}
     if (reasonInput) reasonInput.value = '';
+    try { onSubmitted?.(); } catch {}
     try {
         await refresh();
         setFeedback('Đã gửi yêu cầu đến bố mẹ và lưu vào lịch sử bên dưới.', 'success', {showReauth: false});

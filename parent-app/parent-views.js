@@ -95,7 +95,13 @@ export function responsiveTable(headers, rows) {
     return wrap;
 }
 
-export function classifyRequestKind(reason) {
+export function classifyRequestKind(reason, row = null) {
+    if (row?.domain) {
+        if (row.block_kind === 'expired' || row.block_kind === 'daily') {
+            return {kind: 'time', label: 'Xin thêm thời gian', cls: 'badge-pending'};
+        }
+        return {kind: 'appeal', label: 'Báo chặn nhầm / Xin mở web', cls: 'badge-warning'};
+    }
     const text = String(reason || '').toLowerCase();
     if (/chặn nhầm|bị chặn|mở trang|mở web|tên miền|website|blocked|unblock|appeal/.test(text)) {
         return {kind: 'appeal', label: 'Báo chặn nhầm', cls: 'badge-neutral'};
@@ -121,7 +127,7 @@ export function requestEffectPreview(action, {domain = '', processName = ''} = {
         case 'allow_domain':
             return {
                 tone: 'info',
-                text: `Khi xác nhận: Cập nhật quy tắc để cho phép trang "${domain || '(chưa nhập)'}" và tên miền con (vẫn tuân theo giới hạn thời gian chung).`,
+                text: `Khi xác nhận: Sẽ cho phép truy cập tên miền "${domain || '(chưa nhập)'}" và toàn bộ tên miền con trên thiết bị này (vẫn tuân theo giới hạn thời gian chung).`,
             };
         case 'allow_app':
             return {
@@ -965,7 +971,7 @@ export function renderUnifiedRequestsInbox(container, {
     const list = node('div', undefined, {class: 'audit-list'});
     for (const row of filtered) {
         const [statusLabel, statusCls] = REQUEST_STATUS[row.status] || [row.status, 'badge-neutral'];
-        const kind = classifyRequestKind(row.reason);
+        const kind = classifyRequestKind(row.reason, row);
         const devLabel = deviceLabelFor(row.device_id);
 
         if (row.status === 'pending' && typeof onSubmitReview === 'function') {
@@ -976,6 +982,9 @@ export function renderUnifiedRequestsInbox(container, {
                 node('span', statusLabel, {class: `badge ${statusCls}`}),
                 node('span', kind.label, {class: `badge ${kind.cls}`}),
             );
+            if (row.domain) {
+                badges.append(node('span', `Trang web: ${row.domain}`, {class: 'badge badge-applied'}));
+            }
             if (childName) badges.append(node('span', childName, {class: 'badge badge-neutral'}));
             if (devLabel) badges.append(node('span', devLabel, {class: 'muted'}));
             metaRow.append(badges, node('span', formatTimestamp(row.created_at), {class: 'muted'}));
@@ -994,6 +1003,7 @@ export function renderUnifiedRequestsInbox(container, {
 
             const extra = node('div', undefined, {class: 'request-extra'});
             const domain = node('input', undefined, {placeholder: 'Tên miền cho phép, vd: chess.com', 'aria-label': 'Tên miền được duyệt', hidden: ''});
+            if (row.domain) domain.value = row.domain;
             const appPicker = node('select', undefined, {'aria-label': 'Chọn ứng dụng phát hiện trên thiết bị', hidden: ''});
             appPicker.append(node('option', '— Chọn ứng dụng phát hiện trên thiết bị —', {value: ''}));
             for (const appItem of (deviceApps || [])) {
@@ -1029,9 +1039,9 @@ export function renderUnifiedRequestsInbox(container, {
                 preview.setAttribute('data-tone', info.tone);
                 preview.textContent = info.text;
             };
-            action.addEventListener('change', updatePreview);
-            domain.addEventListener('input', updatePreview);
-            process.addEventListener('input', updatePreview);
+            action.addEventListener?.('change', updatePreview);
+            domain.addEventListener?.('input', updatePreview);
+            process.addEventListener?.('input', updatePreview);
             updatePreview();
 
             const ctrlRow = node('div', undefined, {class: 'form-row'});
@@ -1062,6 +1072,7 @@ export function renderUnifiedRequestsInbox(container, {
                 node('span', statusLabel, {class: `badge ${statusCls}`}),
                 node('span', kind.label, {class: `badge ${kind.cls}`}),
             );
+            if (row.domain) left.append(node('span', `Trang web: ${row.domain}`, {class: 'badge badge-neutral'}));
             if (childName) left.append(node('span', childName, {class: 'muted'}));
             if (devLabel) left.append(node('span', `· ${devLabel}`, {class: 'muted'}));
             head.append(left, node('span', formatTimestamp(row.created_at), {class: 'muted'}));

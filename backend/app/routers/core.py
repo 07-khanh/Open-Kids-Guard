@@ -271,7 +271,14 @@ def dashboard_request(child_id: UUID, payload: s.RequestReason, request: Request
         raise HTTPException(403, 'Child session required')
     record = m.ChildRequest(child_id=child.id, reason=payload.reason)
     db.add(record)
-    track_request(db, record, request.state.core_session.device_id)
+    track_request(
+        db,
+        record,
+        request.state.core_session.device_id,
+        target_type=payload.target_type or ('domain' if payload.domain else None),
+        appeal_subject=payload.domain,
+        block_kind=payload.block_kind,
+    )
     return request_view(db, record)
 
 
@@ -767,14 +774,15 @@ def agent_transparency(kind: str, offset: int = 0, limit: int = 100, since_ts: f
             m.AuditRecord.ts, m.AuditRecord.id).offset(offset).limit(limit)]
     from ..services.dashboard import request_view
     req_query = (
-        db.query(m.ChildRequest, m.RequestState)
+        db.query(m.ChildRequest, m.RequestState, m.RequestContext)
         .outerjoin(m.RequestState, m.RequestState.request_id == m.ChildRequest.id)
+        .outerjoin(m.RequestContext, m.RequestContext.request_id == m.ChildRequest.id)
         .filter(m.ChildRequest.child_id == device.child_id)
     )
     if since_ts is not None:
         req_query = req_query.filter(m.RequestState.created_at >= since_ts)
     rows = req_query.order_by(m.RequestState.created_at.desc(), m.ChildRequest.id).offset(offset).limit(limit).all()
-    return [request_view(db, req, state=st) for req, st in rows]
+    return [request_view(db, req, state=st, context=ctx) for req, st, ctx in rows]
 
 
 @router.post('/agent/appeals')
@@ -799,15 +807,16 @@ def child_requests(child_id: UUID, offset: int = 0, account=Depends(auth.read_pr
     if offset < 0:
         raise HTTPException(422, 'Invalid pagination')
     rows = (
-        db.query(m.ChildRequest, m.RequestState)
+        db.query(m.ChildRequest, m.RequestState, m.RequestContext)
         .outerjoin(m.RequestState, m.RequestState.request_id == m.ChildRequest.id)
+        .outerjoin(m.RequestContext, m.RequestContext.request_id == m.ChildRequest.id)
         .filter(m.ChildRequest.child_id == child.id)
         .order_by(m.RequestState.created_at.desc(), m.ChildRequest.id)
         .offset(offset)
         .limit(100)
         .all()
     )
-    return [request_view(db, req, state=st) for req, st in rows]
+    return [request_view(db, req, state=st, context=ctx) for req, st, ctx in rows]
 
 
 @router.patch('/children/{child_id}/requests/{request_id}')
