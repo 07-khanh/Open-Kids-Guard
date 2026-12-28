@@ -317,5 +317,41 @@ def test_phase8a_binding_info_exposes_san_validated_primary_origin_and_child_url
     assert forged['primary_origin'].startswith('https://192.168.50.25')
 
 
+def test_phase8b1_kids_page_simplifies_primary_flow_and_exposes_extension_section(server, tmp_path, monkeypatch):
+    """Phase 8B.1 regression: /kids/ prioritizes the recommended Windows installer &
+    public-trust.zip, exposes a dedicated #extension section with Chrome/Edge manifest.json
+    steps, and tucks technical fallback ZIP/PowerShell/SPKI metadata in <details>."""
+    client, _sessions, _ids = server
+    pub_dir = _stage_public_trust(tmp_path, 'E' * 43 + '=', ['localhost', '127.0.0.1', '192.168.50.25'])
+    exe_file = tmp_path / 'OGK-Agent-Setup-x64.exe'
+    exe_file.write_bytes(b'MZ' + b'\x00' * 128)
+    zip_file = tmp_path / 'OGK-Agent-Windows.zip'
+    zip_file.write_bytes(b'PK\x05\x06' + b'\x00' * 18)
+    monkeypatch.setenv('MMT_PUBLIC_TRUST_DIR', str(pub_dir))
+    monkeypatch.setenv('MMT_AGENT_INSTALLER_EXE_PATH', str(exe_file))
+    monkeypatch.setenv('MMT_AGENT_PACKAGE_PATH', str(zip_file))
+
+    resp = client.get('/kids/')
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'href="/kids/agent-setup.exe"' in body
+    assert 'href="/kids/public-trust.zip"' in body
+    assert 'id="extension"' in body
+    assert 'manifest.json' in body
+    assert 'edge://extensions' in body and 'chrome://extensions' in body
+    assert '<details class="tech-details">' in body
+    # Fallback ZIP & PowerShell hash check live inside the collapsed advanced section
+    details_idx = body.index('<details class="tech-details">')
+    assert body.index('href="/kids/agent-windows.zip"') > details_idx
+    assert body.index('Get-FileHash') > details_idx
+    # Download endpoints remain intact (HTTP 200)
+    assert client.get('/kids/agent-setup.exe').status_code == 200
+    assert client.get('/kids/agent-windows.zip').status_code == 200
+    assert client.get('/kids/public-trust.zip').status_code == 200
+    assert client.get('/kids/SHA256SUMS.txt').status_code == 200
+    assert client.get('/kids/extension.zip').status_code == 200
+
+
+
 
 

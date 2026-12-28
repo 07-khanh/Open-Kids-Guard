@@ -81,10 +81,14 @@
       </form>
 
       <form id="pin-modal-form" class="pin-form">
-        <div class="form-row">
+        <div id="pin-modal-device-row" class="form-row">
           <label>Thiết bị áp dụng
             <select id="pin-modal-device" name="device_id" aria-label="Chọn thiết bị đặt mã PIN"></select>
           </label>
+        </div>
+        <div id="pin-modal-device-readonly" class="pin-device-readonly" hidden>
+          <span class="muted">Thiết bị áp dụng</span>
+          <strong id="pin-modal-device-name"></strong>
         </div>
         <div id="pin-modal-summary" class="info-callout" hidden></div>
         <div class="form-row">
@@ -102,12 +106,16 @@
         </div>
       </form>
 
-      <div id="pin-modal-child-card" class="pin-child-card" hidden>
-        <strong>Liên kết đăng nhập nhanh Góc của con</strong>
-        <p class="muted">Mở liên kết này trên máy tính của con để điền sẵn thiết bị — con chỉ cần nhập mã PIN vừa đặt.</p>
+      <div id="pin-modal-child-card" class="pin-child-card" hidden role="status" aria-live="polite">
+        <strong id="pin-modal-success-title">✓ Đã lưu mã PIN cho Góc của con</strong>
+        <p id="pin-modal-success-desc" class="muted" style="margin-bottom:10px;">Mở liên kết dưới đây trên máy tính của con để điền sẵn thiết bị — con chỉ cần nhập mã PIN vừa đặt. Các phiên Góc của con cũ đã được thu hồi an toàn.</p>
         <div class="binding-url-pill" style="margin-top:8px;">
           <code id="pin-modal-child-url" class="binding-url-text"></code>
           <button type="button" id="pin-modal-copy-url" class="btn-secondary binding-copy-btn">Sao chép liên kết</button>
+        </div>
+        <div class="action-bar" style="margin-top:12px;margin-bottom:0;">
+          <button type="button" id="pin-modal-done">Xong</button>
+          <button type="button" id="pin-modal-edit-again" class="btn-secondary">Đổi lại mã PIN</button>
         </div>
       </div>
     </div>

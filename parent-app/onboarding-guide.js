@@ -267,10 +267,16 @@ export function renderOnboardingGuide(container, input = {}) {
         const summaryText = summary.extensionConnected
             ? '✓ Thiết lập ban đầu đã hoàn tất — Bảo vệ cốt lõi, Góc của con & Tiện ích trình duyệt sẵn sàng'
             : '✓ Thiết lập ban đầu đã hoàn tất — Bảo vệ cốt lõi & Góc của con sẵn sàng (Tiện ích trình duyệt tùy chọn)';
+        const extEntry = node('p', undefined, {class: 'muted', style: 'margin:8px 0 0;font-size:13px;'});
+        extEntry.append(
+            'Tiện ích trình duyệt trên Chrome/Edge: ',
+            node('a', 'Xem hướng dẫn cài đặt & kết nối (/kids/#extension) →', {href: '/kids/#extension', target: '_blank', rel: 'noopener'}),
+        );
         details.append(
             node('summary', summaryText),
             renderCompletionLevels(summary.levels),
             list,
+            extEntry,
         );
         container.append(details);
     } else {

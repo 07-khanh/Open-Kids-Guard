@@ -73,17 +73,24 @@ const profileModalBackdrop = document.querySelector('#profile-modal-backdrop');
 const profileModalClose = document.querySelector('#profile-modal-close');
 const profileListEl = document.querySelector('#profile-list');
 const pinModalBackdrop = document.querySelector('#pin-modal-backdrop');
+const pinModalTitle = document.querySelector('#pin-modal-title');
 const pinModalClose = document.querySelector('#pin-modal-close');
 const pinModalCancel = document.querySelector('#pin-modal-cancel');
 const pinModalReauth = document.querySelector('#pin-modal-reauth');
 const pinModalForm = document.querySelector('#pin-modal-form');
+const pinModalDeviceRow = document.querySelector('#pin-modal-device-row');
+const pinModalDeviceReadonly = document.querySelector('#pin-modal-device-readonly');
+const pinModalDeviceName = document.querySelector('#pin-modal-device-name');
 const pinModalDevice = document.querySelector('#pin-modal-device');
 const pinModalSummary = document.querySelector('#pin-modal-summary');
 const pinModalFeedback = document.querySelector('#pin-modal-feedback');
 const pinModalSubmit = document.querySelector('#pin-modal-submit');
 const pinModalChildCard = document.querySelector('#pin-modal-child-card');
+const pinModalSuccessTitle = document.querySelector('#pin-modal-success-title');
 const pinModalChildUrl = document.querySelector('#pin-modal-child-url');
 const pinModalCopyUrl = document.querySelector('#pin-modal-copy-url');
+const pinModalDone = document.querySelector('#pin-modal-done');
+const pinModalEditAgain = document.querySelector('#pin-modal-edit-again');
 const toggleExceptionBtn = document.querySelector('#toggle-exception-btn');
 const exceptionDrawer = document.querySelector('#exception-drawer');
 const status = document.querySelector('#status');
@@ -442,6 +449,20 @@ function openPinModal(targetDeviceId = '') {
             : (device.value || latestDevices[0].id);
         pinModalDevice.value = preferred;
     }
+    const singleDevice = latestDevices.length === 1;
+    if (pinModalDeviceRow) pinModalDeviceRow.hidden = singleDevice;
+    if (pinModalDeviceReadonly) pinModalDeviceReadonly.hidden = !singleDevice;
+    if (singleDevice && pinModalDeviceName) {
+        const onlyDev = latestDevices[0];
+        pinModalDeviceName.textContent = formatDeviceName(onlyDev, latestDevices, selectedChildName());
+    }
+    const chosenDev = latestDevices.find(d => d.id === pinModalDevice.value) || null;
+    if (pinModalTitle) {
+        pinModalTitle.textContent = chosenDev?.has_pin ? 'Đổi mã PIN cho Góc của con' : 'Đặt mã PIN cho Góc của con';
+    }
+    if (pinModalSubmit) {
+        pinModalSubmit.textContent = chosenDev?.has_pin ? 'Cập nhật mã PIN' : 'Tạo mã PIN';
+    }
     updatePinModalSummary();
     setPinModalFeedback('', 'info');
     if (pinModalChildCard) pinModalChildCard.hidden = true;
@@ -453,9 +474,25 @@ function openPinModal(targetDeviceId = '') {
     else pinModalForm?.elements?.pin?.focus?.();
 }
 
-pinModalDevice?.addEventListener('change', updatePinModalSummary);
+pinModalDevice?.addEventListener('change', () => {
+    updatePinModalSummary();
+    const chosenDev = latestDevices.find(d => d.id === pinModalDevice.value) || null;
+    if (pinModalTitle) {
+        pinModalTitle.textContent = chosenDev?.has_pin ? 'Đổi mã PIN cho Góc của con' : 'Đặt mã PIN cho Góc của con';
+    }
+    if (pinModalSubmit) {
+        pinModalSubmit.textContent = chosenDev?.has_pin ? 'Cập nhật mã PIN' : 'Tạo mã PIN';
+    }
+});
 pinModalClose?.addEventListener('click', closePinModal);
 pinModalCancel?.addEventListener('click', closePinModal);
+pinModalDone?.addEventListener('click', closePinModal);
+pinModalEditAgain?.addEventListener('click', () => {
+    if (pinModalChildCard) pinModalChildCard.hidden = true;
+    if (pinModalForm) pinModalForm.hidden = false;
+    setPinModalFeedback('', 'info');
+    pinModalForm?.elements?.pin?.focus?.();
+});
 pinModalBackdrop?.addEventListener('click', event => {
     if (event.target === pinModalBackdrop) closePinModal();
 });
@@ -503,17 +540,27 @@ pinModalForm?.addEventListener('submit', event => {
         if (pinModalSubmit) pinModalSubmit.disabled = true;
         setPinModalFeedback('Đang lưu mã PIN mới…', 'info');
         try {
+            const devObj = latestDevices.find(d => d.id === devId);
+            const devDisplayName = devObj ? formatDeviceName(devObj, latestDevices, selectedChildName()) : 'thiết bị đã chọn';
+            const wasUpdate = Boolean(devObj?.has_pin);
             await api.call(`devices/${encodeURIComponent(devId)}/child-pin`, {pin: pinVal}, 'PUT');
             pinModalForm.elements.pin.value = '';
             pinModalForm.elements.pin_confirm.value = '';
             await syncDevices({loadOnSelectionChange: false});
             updatePinModalSummary();
             renderAllOverviewAndReports();
-            setPinModalFeedback('Đã lưu mã PIN thành công. Các phiên Góc của con cũ đã được thu hồi; việc bảo vệ trên máy vẫn tiếp tục bình thường.', 'success');
+            setPinModalFeedback('', 'info');
+            if (pinModalSuccessTitle) {
+                pinModalSuccessTitle.textContent = wasUpdate
+                    ? `✓ Đã cập nhật mã PIN cho ${devDisplayName}`
+                    : `✓ Đã tạo mã PIN cho ${devDisplayName}`;
+            }
             if (pinModalChildCard && pinModalChildUrl) {
                 const remoteOrigin = await resolveRemoteChildOrigin();
                 pinModalChildUrl.textContent = buildChildPortalUrl(devId, remoteOrigin);
+                pinModalForm.hidden = true;
                 pinModalChildCard.hidden = false;
+                pinModalCopyUrl?.focus?.();
             }
             message('Đã cập nhật mã PIN cho Góc của con.', 'success');
         } catch (err) {

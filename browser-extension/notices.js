@@ -116,18 +116,18 @@
 
         if (state === "disconnected") {
             if (info?.reason === "browser_restarted") {
-                status.textContent = "Tiện ích trình duyệt cần kết nối lại sau khi trình duyệt khởi động lại.";
+                status.textContent = "Cần kết nối lại tiện ích sau khi trình duyệt khởi động lại.";
                 detail.textContent = pinnedOrigin
-                    ? `Đang gắn với máy chủ ${pinnedOrigin}. Mở ${childPortal} và nhập mã PIN để đồng bộ lại tiện ích (hoặc chọn "Đổi địa chỉ máy chủ đã lưu" nếu IP máy chủ đã đổi). Bảo vệ cốt lõi của OpenGuard Kids Agent trên máy tính vẫn hoạt động độc lập.`
-                    : `Mở ${childPortal} và nhập mã PIN thiết bị để kết nối lại tiện ích. Bảo vệ cốt lõi của OpenGuard Kids Agent trên máy tính vẫn hoạt động độc lập.`;
+                    ? `Đang gắn với ${pinnedOrigin}. Mở ${childPortal} và nhập mã PIN để đồng bộ lại (hoặc chọn "Đổi địa chỉ máy chủ đã lưu" nếu IP máy chủ đã đổi).`
+                    : `Mở ${childPortal} và nhập mã PIN thiết bị để kết nối lại tiện ích.`;
             } else if (info?.reason === "revoked_or_expired_token" || info?.reason === "auth_rejected") {
-                status.textContent = "Phiên kết nối tiện ích đã hết hạn hoặc bị thu hồi (có thể do đổi mã PIN).";
-                detail.textContent = `Mở ${childPortal} và đăng nhập lại bằng mã PIN mới. Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập.`;
+                status.textContent = "Phiên tiện ích đã hết hạn hoặc bị thu hồi (có thể do đổi mã PIN).";
+                detail.textContent = `Mở ${childPortal} và đăng nhập lại bằng mã PIN mới rồi nhấn "Tiện ích".`;
             } else {
                 status.textContent = `Tiện ích trình duyệt chưa được kết nối với ${childPortal}.`;
                 detail.textContent = pinnedOrigin
-                    ? `Đang lưu địa chỉ máy chủ ${pinnedOrigin}. Mở ${childPortal} trên đúng máy chủ gia đình (HTTPS) và nhấn "Tiện ích", hoặc nhấn "Đổi địa chỉ máy chủ đã lưu" nếu muốn chuyển máy chủ. Lưu ý: Bảo vệ cốt lõi của OpenGuard Kids Agent trên máy tính hoạt động độc lập với tiện ích này.`
-                    : `Mở trang ${childPortal} bằng địa chỉ HTTPS của máy chủ gia đình, đăng nhập bằng mã PIN thiết bị rồi nhấn "Tiện ích". Lưu ý: Bảo vệ cốt lõi của OpenGuard Kids Agent trên máy tính hoạt động độc lập với tiện ích này.`;
+                    ? `Đang lưu máy chủ ${pinnedOrigin}. Mở ${childPortal} trên máy chủ gia đình (HTTPS) và nhấn "Tiện ích", hoặc chọn "Đổi địa chỉ máy chủ đã lưu". Lưu ý: OpenGuard Kids Agent trên máy tính hoạt động độc lập.`
+                    : `Mở trang ${childPortal} bằng địa chỉ HTTPS của máy chủ gia đình, đăng nhập bằng mã PIN thiết bị rồi nhấn "Tiện ích". Lưu ý: OpenGuard Kids Agent trên máy tính hoạt động độc lập.`;
             }
             return;
         }

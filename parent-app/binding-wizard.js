@@ -475,9 +475,10 @@ export class BindingViewController {
                 actions.append(publishBtn, customizeBtn);
                 successBox.append(actions);
             } else {
+                const devShort = boundDevice.name ? `${boundDevice.name} (${String(boundDevice.id || '').slice(0, 8)}…)` : `Thiết bị (${String(boundDevice.id || '').slice(0, 8)}…)`;
                 successBox.append(
-                    node('h3', `✓ Đã kết nối thành công thiết bị của ${childName}`),
-                    node('p', 'Quy tắc bảo vệ ban đầu đã được áp dụng. Bước khuyến nghị tiếp theo: đặt mã PIN cho Góc của con hoặc quay lại Tổng quan.'),
+                    node('h3', `✓ Đã hoàn tất ghép đôi & bảo vệ cốt lõi cho ${childName}`),
+                    node('p', `${devShort} đã nhận bộ quy tắc bảo vệ ban đầu và sẵn sàng hoạt động. Bước tiếp theo khuyên dùng: đặt mã PIN để mở Góc của con và kết nối Tiện ích Trình duyệt.`),
                 );
                 const actions = node('div', undefined, {class: 'binding-success-actions'});
                 if (typeof this.onOpenPin === 'function') {
@@ -500,8 +501,28 @@ export class BindingViewController {
                 doneBtn.onclick = () => this.onClose?.();
                 actions.append(policyBtn, doneBtn);
                 successBox.append(actions);
+                const extHintUrl = info?.kids_url ? `${info.kids_url.replace(/\/+$/, '')}/#extension` : '/kids/#extension';
+                const extNote = node('p', undefined, {class: 'muted', style: 'margin:10px 0 0;font-size:13px;'});
+                extNote.append(
+                    'Muốn bật bảo vệ trình duyệt trên Chrome/Edge? ',
+                    node('a', 'Xem hướng dẫn cài đặt Tiện ích Trình duyệt →', {href: extHintUrl, target: '_blank', rel: 'noopener'}),
+                );
+                successBox.append(extNote);
             }
             card.append(successBox);
+        }
+
+        // Collapse completed pairing/install instructions once device is paired and initial policy is published
+        const pairingFinished = Boolean(boundDevice && policyPublished);
+        let stepsHost = card;
+        if (pairingFinished) {
+            const completedDisclosure = node('details', undefined, {
+                class: 'tech-details binding-completed-review',
+                id: 'binding-completed-steps',
+            });
+            completedDisclosure.append(node('summary', 'Xem lại hướng dẫn tải cài đặt & thông tin ghép đôi đã hoàn tất'));
+            card.append(completedDisclosure);
+            stepsHost = completedDisclosure;
         }
 
         // STEP 1: Desktop-to-desktop LAN download & out-of-band TLS trust verification
@@ -594,7 +615,7 @@ export class BindingViewController {
         }
         qrDetails.append(qrFrame);
         step1.append(qrDetails);
-        card.append(step1);
+        stepsHost.append(step1);
 
         // STEP 2: One-time 10-minute binding code
         const step2 = node('section', undefined, {class: 'binding-step', 'aria-label': 'Bước 2: Nhập mã ghép đôi trên máy con'});
@@ -641,42 +662,44 @@ export class BindingViewController {
         this._regenBtn = regenBtn;
         regenWrap.append(regenBtn);
         step2.append(regenWrap);
-        card.append(step2);
+        stepsHost.append(step2);
 
-        // Footer: Live auto-polling indicator + manual Check binding status
-        const footer = node('div', undefined, {class: 'binding-footer'});
-        const checkBtn = node('button', 'Kiểm tra trạng thái ghép đôi ngay', {
-            type: 'button',
-            id: 'binding-check-status',
-            class: 'binding-check-link',
-        });
-        const statusHint = node('p',
-            boundDevice
-                ? (policyPublished ? 'Đã kết nối và áp dụng quy tắc bảo vệ.' : 'Đã kết nối thiết bị mới — đang chờ bạn xác nhận quy tắc ban đầu ở trên.')
-                : (this.pollIntervalMs > 0 ? 'Đang tự động kiểm tra kết nối từ máy con mỗi 3 giây…' : ''),
-            {class: 'muted binding-status-hint', role: 'status', 'aria-live': 'polite'},
-        );
-        this._statusWrap = statusHint;
-        checkBtn.onclick = async () => {
-            if (!this.active) return;
-            checkBtn.disabled = true;
-            statusHint.textContent = 'Đang kiểm tra kết nối từ máy con…';
-            try {
-                const devices = await this.onCheckStatus?.();
-                const found = this.updateDevices(devices || []);
-                if (!found && this.active && this._statusWrap) {
-                    this._statusWrap.textContent = 'Chưa thấy thiết bị mới. Đảm bảo máy con đã hoàn tất OGK-Agent Setup và thử lại.';
+        // Footer: Live auto-polling indicator + manual Check binding status (hidden once pairing & policy are complete)
+        if (!pairingFinished) {
+            const footer = node('div', undefined, {class: 'binding-footer'});
+            const checkBtn = node('button', 'Kiểm tra trạng thái ghép đôi ngay', {
+                type: 'button',
+                id: 'binding-check-status',
+                class: 'binding-check-link',
+            });
+            const statusHint = node('p',
+                boundDevice
+                    ? 'Đã kết nối thiết bị mới — đang chờ bạn xác nhận quy tắc ban đầu ở trên.'
+                    : (this.pollIntervalMs > 0 ? 'Đang tự động kiểm tra kết nối từ máy con mỗi 3 giây…' : ''),
+                {class: 'muted binding-status-hint', role: 'status', 'aria-live': 'polite'},
+            );
+            this._statusWrap = statusHint;
+            checkBtn.onclick = async () => {
+                if (!this.active) return;
+                checkBtn.disabled = true;
+                statusHint.textContent = 'Đang kiểm tra kết nối từ máy con…';
+                try {
+                    const devices = await this.onCheckStatus?.();
+                    const found = this.updateDevices(devices || []);
+                    if (!found && this.active && this._statusWrap) {
+                        this._statusWrap.textContent = 'Chưa thấy thiết bị mới. Đảm bảo máy con đã hoàn tất OGK-Agent Setup và thử lại.';
+                    }
+                } catch (err) {
+                    if (this.active && this._statusWrap) {
+                        this._statusWrap.textContent = err.message || 'Không kiểm tra được trạng thái thiết bị.';
+                    }
+                } finally {
+                    checkBtn.disabled = false;
                 }
-            } catch (err) {
-                if (this.active && this._statusWrap) {
-                    this._statusWrap.textContent = err.message || 'Không kiểm tra được trạng thái thiết bị.';
-                }
-            } finally {
-                checkBtn.disabled = false;
-            }
-        };
-        footer.append(checkBtn, statusHint);
-        card.append(footer);
+            };
+            footer.append(checkBtn, statusHint);
+            card.append(footer);
+        }
 
         shell.append(nav, card);
         this.container.replaceChildren(shell);

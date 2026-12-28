@@ -24,9 +24,14 @@
 
     <form id="login" method="post" action="" class="auth-card">
       <h2>Chào em! Đăng nhập nhé</h2>
-      <label>Mã thiết bị<input name="device_id" required autocomplete="off" placeholder="Do bố mẹ cung cấp"></label>
-      <label>Mã PIN<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off" placeholder="6–12 chữ số"></label>
+      <div id="device-id-ready-bar" class="child-device-ready" hidden>
+        <span class="child-device-ready-label">✓ Đã nhận diện sẵn máy tính này</span>
+        <button type="button" id="toggle-device-id" class="child-link-btn">Đổi mã thiết bị</button>
+      </div>
+      <label id="device-id-field">Mã thiết bị<input name="device_id" required autocomplete="off" placeholder="Do bố mẹ cung cấp hoặc mở từ liên kết của bố mẹ"></label>
+      <label>Mã PIN<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off" placeholder="Nhập 6–12 chữ số"></label>
       <button type="submit" disabled>Đăng nhập</button>
+      <p class="child-pin-help">Quên mã PIN? Hãy nhờ bố mẹ đặt lại trong <strong>Bảng điều khiển Phụ huynh</strong>.</p>
     </form>
   </div>
 
@@ -83,6 +88,39 @@
       <!-- 1. TRANG CHỦ -->
       <div id="panel-home" class="child-panel" role="tabpanel" aria-labelledby="child-tab-home" data-panel="home">
         <section id="child-hero" class="child-hero-card" aria-label="Thời gian còn lại hôm nay"></section>
+
+        <section id="child-ext-card" class="child-card child-ext-card" aria-label="Tiện ích trình duyệt" hidden>
+          <div class="child-ext-head">
+            <div>
+              <h3 id="child-ext-title">Tiện ích trình duyệt chưa kết nối</h3>
+              <p id="child-ext-desc" class="muted">Bảo vệ cốt lõi trên máy tính vẫn đang hoạt động độc lập. Kết nối tiện ích trình duyệt để hiển thị lý do chặn rõ ràng trên Chrome/Edge.</p>
+            </div>
+            <div class="child-ext-actions">
+              <button type="button" id="child-ext-connect-btn">Kết nối tiện ích</button>
+              <button type="button" id="child-ext-guide-toggle" class="btn-secondary" aria-expanded="false">Hướng dẫn cài đặt</button>
+            </div>
+          </div>
+
+          <div id="child-ext-guide-drawer" class="child-ext-drawer" hidden>
+            <div class="child-browser-tabs" role="tablist" aria-label="Chọn trình duyệt">
+              <button type="button" role="tab" class="child-browser-tab" data-browser="edge" aria-selected="true">Microsoft Edge</button>
+              <button type="button" role="tab" class="child-browser-tab" data-browser="chrome" aria-selected="false">Google Chrome</button>
+            </div>
+            <ol id="child-ext-steps-edge" class="child-ext-steps">
+              <li>Tải <a href="/kids/#extension" target="_blank" rel="noopener">OGK-Browser-Extension.zip tại đây</a> và giải nén (hoặc mở <strong>Hướng dẫn Cài đặt Tiện ích Trình duyệt</strong> trong Start Menu để mở sẵn thư mục).</li>
+              <li>Mở <code>edge://extensions</code> trên Microsoft Edge và bật <strong>Developer mode</strong> (Chế độ nhà phát triển) ở cột trái.</li>
+              <li>Nhấn <strong>Load unpacked</strong> (Tải tiện ích đã giải nén) và chọn đúng thư mục có chứa tệp <code>manifest.json</code>.</li>
+              <li>Tải lại trang này (F5), đăng nhập lại bằng mã PIN rồi nhấn <strong>Kết nối tiện ích</strong> (nhãn xanh <strong>Đang bảo vệ</strong> trên biểu tượng chiếc khiên là hoàn tất).</li>
+            </ol>
+            <ol id="child-ext-steps-chrome" class="child-ext-steps" hidden>
+              <li>Tải <a href="/kids/#extension" target="_blank" rel="noopener">OGK-Browser-Extension.zip tại đây</a> và giải nén (hoặc mở <strong>Hướng dẫn Cài đặt Tiện ích Trình duyệt</strong> trong Start Menu để mở sẵn thư mục).</li>
+              <li>Mở <code>chrome://extensions</code> trên Google Chrome và bật <strong>Developer mode</strong> (Chế độ nhà phát triển) ở góc trên bên phải.</li>
+              <li>Nhấn <strong>Load unpacked</strong> (Tải tiện ích đã giải nén) và chọn đúng thư mục có chứa tệp <code>manifest.json</code>.</li>
+              <li>Tải lại trang này (F5), đăng nhập lại bằng mã PIN rồi nhấn <strong>Kết nối tiện ích</strong> (nhãn xanh <strong>Đang bảo vệ</strong> trên biểu tượng chiếc khiên là hoàn tất).</li>
+            </ol>
+            <p class="child-ext-note">Gặp lỗi kết nối HTTPS hoặc thông báo máy chủ cũ? Nhờ bố mẹ hoàn tất bước <strong>Tin cậy chứng chỉ gia đình</strong> trong <em>Hướng dẫn Cài đặt Tiện ích Trình duyệt</em>, hoặc nhấn biểu tượng khiên → <strong>Đổi địa chỉ máy chủ đã lưu</strong>.</p>
+          </div>
+        </section>
 
         <section id="child-today-schedule" class="child-card" aria-label="Lịch dùng máy hôm nay"></section>
 

@@ -1,7 +1,7 @@
 import {API, pages} from '/assets/v1-api.js';
 import {transparencySignature} from '/assets/v1-reports.js';
 import {submitChildRequest} from './request-submit.js';
-import {connectExtensionBridge} from './extension-connect.js';
+import {connectExtensionBridge, probeExtensionBridge} from './extension-connect.js';
 import {
     renderHomeHero,
     renderTodayScheduleCard,
@@ -32,6 +32,21 @@ const reasonInput = requestForm.elements.reason;
 const requestSubmit = requestForm.querySelector('button[type="submit"], button:not([type="button"])');
 const requestFeedback = document.querySelector('#request-feedback');
 const reauthButton = document.querySelector('#reauth');
+const deviceReadyBar = document.querySelector('#device-id-ready-bar');
+const deviceIdField = document.querySelector('#device-id-field');
+const toggleDeviceIdBtn = document.querySelector('#toggle-device-id');
+const extCard = document.querySelector('#child-ext-card');
+const extTitle = document.querySelector('#child-ext-title');
+const extDesc = document.querySelector('#child-ext-desc');
+const extConnectBtn = document.querySelector('#child-ext-connect-btn');
+const extGuideToggle = document.querySelector('#child-ext-guide-toggle');
+const extGuideDrawer = document.querySelector('#child-ext-guide-drawer');
+const extBrowserTabs = [...document.querySelectorAll('.child-browser-tab')];
+const extStepsEdge = document.querySelector('#child-ext-steps-edge');
+const extStepsChrome = document.querySelector('#child-ext-steps-chrome');
+
+const SAVED_DEVICE_KEY = 'ogk_child_device_id';
+const UUID_RE = /^[0-9a-fA-F-]{36}$/;
 
 let child = null;
 let currentDeviceId = '';
@@ -39,6 +54,66 @@ let generation = 0;
 let polling = false;
 let lastSig = '';
 let statusTimer = null;
+let extensionConnected = false;
+
+function syncDeviceIdVisibility({forceShow = false} = {}) {
+    const val = String(loginForm.elements.device_id.value || '').trim();
+    const valid = UUID_RE.test(val);
+    const collapse = valid && !forceShow;
+    if (deviceReadyBar) deviceReadyBar.hidden = !collapse;
+    if (deviceIdField) deviceIdField.hidden = collapse;
+    if (collapse) {
+        loginForm.elements.pin?.focus?.();
+    }
+}
+
+toggleDeviceIdBtn?.addEventListener('click', () => {
+    syncDeviceIdVisibility({forceShow: true});
+    loginForm.elements.device_id?.focus?.();
+});
+
+function selectGuideBrowser(browser) {
+    extBrowserTabs.forEach(tab => {
+        tab.setAttribute('aria-selected', tab.dataset.browser === browser ? 'true' : 'false');
+    });
+    if (extStepsEdge) extStepsEdge.hidden = browser !== 'edge';
+    if (extStepsChrome) extStepsChrome.hidden = browser !== 'chrome';
+}
+extBrowserTabs.forEach(tab => {
+    tab.addEventListener('click', () => selectGuideBrowser(tab.dataset.browser || 'edge'));
+});
+
+extGuideToggle?.addEventListener('click', () => {
+    if (!extGuideDrawer) return;
+    const willOpen = extGuideDrawer.hidden;
+    extGuideDrawer.hidden = !willOpen;
+    extGuideToggle.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    extGuideToggle.textContent = willOpen ? 'Ẩn hướng dẫn' : 'Hướng dẫn cài đặt';
+});
+
+async function refreshExtensionBanner() {
+    if (!extCard || !child) return;
+    if (extensionConnected) {
+        extCard.hidden = true;
+        return;
+    }
+    const probe = await probeExtensionBridge();
+    if (!child || extensionConnected) return;
+    extCard.hidden = false;
+    if (probe === 'ready') {
+        if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt sẵn sàng kết nối';
+        if (extDesc) extDesc.textContent = 'Nhấn "Kết nối tiện ích" để đồng bộ quy tắc bảo vệ trình duyệt cho phiên này. Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập.';
+        if (extConnectBtn) extConnectBtn.textContent = 'Kết nối tiện ích';
+    } else if (probe === 'stale') {
+        if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt vừa tải lại — cần làm mới trang';
+        if (extDesc) extDesc.textContent = 'Hãy nhấn F5 (hoặc Ctrl+R) tải lại trang, đăng nhập lại rồi nhấn "Kết nối tiện ích". Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập.';
+        if (extConnectBtn) extConnectBtn.textContent = 'Thử kết nối lại';
+    } else {
+        if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt chưa kết nối với trang này';
+        if (extDesc) extDesc.textContent = 'Không thể xác định tiện ích chưa cài hay đang tắt. Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập — nếu muốn bật bảo vệ trình duyệt, hãy xem hướng dẫn cài đặt Chrome/Edge.';
+        if (extConnectBtn) extConnectBtn.textContent = 'Thử kết nối tiện ích';
+    }
+}
 
 const setStatus = (text, state = 'info') => {
     statusText.textContent = text;
@@ -87,9 +162,18 @@ function openRequestComposer(prefix) {
 function captureLaunchParams() {
     const params = new URLSearchParams(location.search);
     const devId = (params.get('device_id') || '').trim();
-    if (/^[0-9a-fA-F-]{36}$/.test(devId)) {
+    if (UUID_RE.test(devId)) {
         loginForm.elements.device_id.value = devId;
+        try { localStorage.setItem(SAVED_DEVICE_KEY, devId); } catch {}
+    } else {
+        try {
+            const savedId = (localStorage.getItem(SAVED_DEVICE_KEY) || '').trim();
+            if (UUID_RE.test(savedId) && !loginForm.elements.device_id.value.trim()) {
+                loginForm.elements.device_id.value = savedId;
+            }
+        } catch {}
     }
+    syncDeviceIdVisibility();
     const kind = params.get('web_request');
     const host = (params.get('host') || '').trim().toLowerCase().replace(/\.$/, '');
     if (kind || host) {
@@ -173,6 +257,10 @@ loginForm.onsubmit = event => {
         setStatus('Đang đăng nhập…', 'info');
         await api.login('auth/child-login', formValues);
         currentDeviceId = String(formValues.device_id || '').trim();
+        if (UUID_RE.test(currentDeviceId)) {
+            try { localStorage.setItem(SAVED_DEVICE_KEY, currentDeviceId); } catch {}
+        }
+        extensionConnected = false;
         form.elements.pin.value = '';
         [child] = await api.call('children');
         if (authScreen) authScreen.hidden = true;
@@ -188,15 +276,27 @@ loginForm.onsubmit = event => {
         activateTab('home');
         applyPendingAppeal();
         await refresh();
+        refreshExtensionBanner();
         setStatus(`Chào ${child.name}!`, 'success');
     });
 };
 if (loginSubmit) loginSubmit.disabled = false;
 if (scriptWarning) scriptWarning.hidden = true;
 
-document.querySelector('#connect').onclick = () => run(async () => {
-    await connectExtensionBridge({api, setStatus});
-});
+async function triggerExtensionConnect() {
+    const outcome = await connectExtensionBridge({api, setStatus});
+    if (outcome?.connected) {
+        extensionConnected = true;
+        if (extCard) extCard.hidden = true;
+    } else if (outcome?.reason === 'no_bridge' && extGuideDrawer && extGuideToggle) {
+        extGuideDrawer.hidden = false;
+        extGuideToggle.setAttribute('aria-expanded', 'true');
+        extGuideToggle.textContent = 'Ẩn hướng dẫn';
+    }
+}
+
+document.querySelector('#connect').onclick = () => run(triggerExtensionConnect);
+extConnectBtn?.addEventListener('click', () => run(triggerExtensionConnect));
 
 document.querySelector('#home-ask-time')?.addEventListener('click', () => openRequestComposer('Xin thêm giờ: '));
 document.querySelector('#home-report-block')?.addEventListener('click', () => openRequestComposer('Con nghĩ trang này bị chặn nhầm: '));
@@ -238,9 +338,12 @@ document.querySelector('#logout').onclick = () => run(async () => {
     await api.logout();
     child = null;
     currentDeviceId = '';
+    extensionConnected = false;
     generation++;
     lastSig = '';
     clearChildViews();
+    if (extCard) extCard.hidden = true;
+    if (extGuideDrawer) extGuideDrawer.hidden = true;
     requestForm.reset();
     if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
     if (reauthButton) reauthButton.hidden = true;
@@ -249,6 +352,7 @@ document.querySelector('#logout').onclick = () => run(async () => {
     if (childNameBadge) childNameBadge.hidden = true;
     if (authScreen) authScreen.hidden = false;
     loginForm.hidden = false;
+    syncDeviceIdVisibility();
     setStatus('Đã đăng xuất.', 'info');
 });
 

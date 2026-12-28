@@ -32,53 +32,56 @@ def _format_safety_code(fingerprint: str | None) -> str:
 def _render_kids_html(info: dict) -> str:
     esc = html.escape
     api_url = esc(info['server_api_url'])
+    has_exe = bool(info.get('installer_exe_available'))
+    has_zip = bool(info.get('installer_available'))
+    has_ext = bool(info.get('extension_available'))
 
-    if info.get('installer_exe_available'):
+    if has_exe:
         exe_size = esc(_format_size(info['installer_exe_size_bytes']))
         exe_name = esc(info['installer_exe_filename'])
         exe_sha = esc(info['installer_exe_sha256'])
-        zip_fallback = ''
-        if info['installer_available']:
-            zip_size = esc(_format_size(info['installer_size_bytes']))
-            zip_fallback = f'<a class="nav-link" href="/kids/agent-windows.zip" download="OGK-Agent-Windows.zip">Bản ZIP dự phòng ({zip_size})</a>'
-        installer_block = f"""
+        primary_download = f"""
         <div class="kids-action-row">
           <a class="kids-download-btn" href="/kids/agent-setup.exe" download="{exe_name}">
             Tải trình cài đặt Windows ({exe_size})
           </a>
-          {zip_fallback}
         </div>
-        <div class="kids-verify-box">
-          <p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>
-          <details class="tech-details" style="margin-top:8px;">
-            <summary>Kiểm tra mã băm thủ công bằng PowerShell (nâng cao)</summary>
-            <pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>
-          </details>
-        </div>
+        <p class="muted" style="margin:0 0 8px;">Khuyên dùng cho hầu hết máy tính Windows — chỉ cần nhấn đúp tệp <code>{exe_name}</code> để cài đặt.</p>
         """
-    elif info['installer_available']:
+        advanced_installer_rows = [
+            f'<p class="kids-hash-line"><strong>SHA-256 ({exe_name}):</strong> <code>{exe_sha}</code></p>',
+            f'<pre class="kids-code"><code>(Get-FileHash .\\{exe_name} -Algorithm SHA256).Hash</code></pre>',
+        ]
+        if has_zip:
+            zip_size = esc(_format_size(info['installer_size_bytes']))
+            zip_sha = esc(info['installer_sha256'])
+            advanced_installer_rows.append(
+                f'<p class="kids-hash-line" style="margin-top:8px;"><strong>Bản ZIP dự phòng:</strong> '
+                f'<a class="nav-link" href="/kids/agent-windows.zip" download="OGK-Agent-Windows.zip">Tải OGK-Agent-Windows.zip ({zip_size})</a></p>'
+                f'<p class="kids-hash-line"><strong>SHA-256 (ZIP):</strong> <code>{zip_sha}</code></p>'
+            )
+    elif has_zip:
         size_label = esc(_format_size(info['installer_size_bytes']))
         inst_sha = esc(info['installer_sha256'])
-        installer_block = f"""
+        primary_download = f"""
         <div class="kids-action-row">
           <a class="kids-download-btn" href="/kids/agent-windows.zip" download="OGK-Agent-Windows.zip">
-            Tải OGK-Agent ({size_label})
+            Tải OGK-Agent cho Windows ({size_label})
           </a>
         </div>
-        <div class="kids-verify-box">
-          <p class="kids-hash-line"><strong>SHA-256 bộ cài:</strong> <code>{inst_sha}</code></p>
-          <details class="tech-details" style="margin-top:8px;">
-            <summary>Kiểm tra mã băm thủ công bằng PowerShell (nâng cao)</summary>
-            <pre class="kids-code"><code>(Get-FileHash .\\OGK-Agent-Windows.zip -Algorithm SHA256).Hash</code></pre>
-          </details>
-        </div>
+        <p class="muted" style="margin:0 0 8px;">Giải nén tệp ZIP rồi nhấn đúp <code>CaiDat_MayCon.bat</code> với quyền Quản trị viên.</p>
         """
+        advanced_installer_rows = [
+            f'<p class="kids-hash-line"><strong>SHA-256 bộ cài:</strong> <code>{inst_sha}</code></p>',
+            '<pre class="kids-code"><code>(Get-FileHash .\\OGK-Agent-Windows.zip -Algorithm SHA256).Hash</code></pre>',
+        ]
     else:
-        installer_block = """
+        primary_download = """
         <div class="kids-notice-warn">
-          <p class="muted">Chưa có tệp <code>OGK-Agent-Windows.zip</code> trên máy chủ LAN.</p>
+          <p class="muted" style="margin:0;">Chưa có bộ cài OpenGuard Kids Agent trên Máy chủ Gia đình.</p>
         </div>
         """
+        advanced_installer_rows = []
 
     if info['trust_configured']:
         fp = esc(info['certificate_fingerprint'])
@@ -93,33 +96,67 @@ def _render_kids_html(info: dict) -> str:
         trust_block = f"""
         <div class="kids-action-row">
           <a class="kids-download-btn secondary" href="/kids/public-trust.zip" download="public-trust.zip">
-            Tải public-trust.zip
+            Tải gói tin cậy gia đình (public-trust.zip)
           </a>
-          <a class="nav-link" href="/kids/SHA256SUMS.txt">SHA256SUMS.txt</a>
         </div>
+        <p class="muted" style="margin:0 0 10px;">Cần thiết khi thiết lập lần đầu để máy con xác thực đúng Máy chủ Gia đình (chỉ chứa chứng chỉ công khai, không chứa khóa bí mật).</p>
         <div class="kids-verify-box">
           {safety_line}
           <p class="kids-hash-line"><strong>Vân tay chứng chỉ máy chủ đầy đủ (SHA-256):</strong> <code>{fp}</code></p>
-          <details class="tech-details" style="margin-top:8px;">
-            <summary>Thông tin xác thực nâng cao</summary>
-            <p class="kids-hash-line"><strong>Mã ghim chứng chỉ:</strong> <code>{pins}</code></p>
-            <p class="kids-hash-line"><strong>Mã khóa xác thực quy tắc:</strong> <code>{key_ids}</code></p>
-          </details>
         </div>
         """
+        advanced_trust_rows = [
+            '<p class="kids-hash-line"><strong>Tệp tổng hợp mã băm:</strong> <a class="nav-link" href="/kids/SHA256SUMS.txt">SHA256SUMS.txt</a></p>',
+            f'<p class="kids-hash-line"><strong>Địa chỉ API máy chủ:</strong> <code>{api_url}</code></p>',
+            f'<p class="kids-hash-line"><strong>Mã ghim chứng chỉ (SPKI):</strong> <code>{pins}</code></p>',
+            f'<p class="kids-hash-line"><strong>Mã khóa xác thực quy tắc:</strong> <code>{key_ids}</code></p>',
+        ]
     else:
         trust_block = """
         <div class="kids-notice-warn">
-          <p class="muted">Chưa cấu hình gói tin cậy TLS trên máy chủ.</p>
+          <p class="muted" style="margin:0;">Chưa cấu hình gói tin cậy TLS trên Máy chủ Gia đình.</p>
         </div>
         """
+        advanced_trust_rows = [
+            f'<p class="kids-hash-line"><strong>Địa chỉ API máy chủ:</strong> <code>{api_url}</code></p>',
+        ]
+
+    extension_section = ''
+    if has_ext:
+        extension_section = """
+    <section id="extension" class="kids-step-card kids-ext-card" aria-label="Cài đặt Tiện ích Trình duyệt">
+      <div class="kids-step-head">
+        <span class="step-badge step-badge-soft" aria-hidden="true">★</span>
+        <div>
+          <h2>Tiện ích Trình duyệt (Chrome / Microsoft Edge)</h2>
+          <p class="muted" style="margin:2px 0 0;">Dành cho máy đã cài OpenGuard Kids Agent: bổ sung chặn trang trong bộ nhớ đệm và thông báo chặn thân thiện.</p>
+        </div>
+      </div>
+      <div class="kids-action-row">
+        <a class="kids-download-btn secondary" href="/kids/extension.zip" download="OGK-Browser-Extension.zip">
+          Tải Tiện ích Trình duyệt (OGK-Browser-Extension.zip)
+        </a>
+        <a class="nav-link" href="/child/">Mở Góc của con để kết nối</a>
+      </div>
+      <ol class="kids-simple-list">
+        <li>Giải nén tệp <code>OGK-Browser-Extension.zip</code> (hoặc mở mục <strong>Hướng dẫn Cài đặt Tiện ích Trình duyệt</strong> trong Start Menu của máy con để dùng sẵn thư mục đã đóng gói).</li>
+        <li>Mở <code>edge://extensions</code> (Microsoft Edge) hoặc <code>chrome://extensions</code> (Google Chrome) và bật <strong>Developer mode</strong> (Chế độ nhà phát triển).</li>
+        <li>Nhấn <strong>Load unpacked</strong> (Tải tiện ích đã giải nén) và chọn đúng thư mục có chứa tệp <code>manifest.json</code>.</li>
+        <li>Mở <a href="/child/">Góc của con</a> bằng mã PIN thiết bị, nhấn <strong>Tiện ích</strong> và xác nhận biểu tượng chiếc khiên chuyển sang nhãn xanh <strong>Đang bảo vệ</strong>.</li>
+      </ol>
+      <p class="muted" style="margin:6px 0 0;font-size:13px;">Lưu ý: Để tiện ích kết nối HTTPS trên Chrome/Edge, hãy đảm bảo bạn đã hoàn tất bước <strong>Tin cậy chứng chỉ gia đình trên Windows</strong> (trong Trợ lý Thiết lập hoặc Hướng dẫn Tiện ích). Bảo vệ cốt lõi trên máy tính luôn hoạt động độc lập.</p>
+    </section>
+        """
+
+    advanced_html = '\n'.join(advanced_installer_rows + advanced_trust_rows)
+    ext_nav_link = '<a class="nav-link" href="#extension">Tiện ích trình duyệt</a>' if has_ext else ''
 
     return f"""<!doctype html>
 <html lang="vi" data-mmt-dashboard="child">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenGuard Kids — Cài đặt máy con</title>
+  <title>OpenGuard Kids — Cài đặt máy tính của con</title>
   <link rel="stylesheet" href="/assets/v1.css">
 </head>
 <body class="kids-setup-body">
@@ -128,30 +165,37 @@ def _render_kids_html(info: dict) -> str:
       <span class="brand-mark" aria-hidden="true">
         <img src="/assets/brand/logo-shield.svg" width="28" height="28" alt="">
       </span>
-      <h1>Cài đặt OGK-Agent</h1>
+      <h1>Cài đặt máy tính của con</h1>
     </div>
     <div class="toolbar">
+      {ext_nav_link}
       <a class="nav-link" href="/child/">Góc của con</a>
     </div>
   </header>
 
   <main class="kids-setup-main">
     <section class="kids-trust-callout" aria-label="Xác thực TLS ban đầu">
-      <p style="margin:0;"><strong>Xác thực TLS ban đầu:</strong> Đối chiếu SHA-256 bộ cài và vân tay chứng chỉ với màn hình phụ huynh trước khi chạy.</p>
+      <p style="margin:0;"><strong>Xác thực TLS ban đầu:</strong> Tải 2 tệp ở Bước 1 và Bước 2 bên dưới, rồi đối chiếu <strong>Mã đối chiếu nhanh</strong> và vân tay <strong>SHA-256</strong> với Bảng điều khiển Phụ huynh để chắc chắn bạn đang kết nối đúng Máy chủ Gia đình.</p>
     </section>
 
     <section class="kids-step-card">
       <div class="kids-step-head">
         <span class="step-badge" aria-hidden="true">1</span>
-        <h2>Tải OGK-Agent cho Windows</h2>
+        <div>
+          <h2>Tải OpenGuard Kids Agent cho Windows</h2>
+          <p class="muted" style="margin:2px 0 0;">Ứng dụng bảo vệ thời gian sử dụng và lọc trang web trên máy tính của con.</p>
+        </div>
       </div>
-      {installer_block}
+      {primary_download}
     </section>
 
     <section class="kids-step-card">
       <div class="kids-step-head">
         <span class="step-badge" aria-hidden="true">2</span>
-        <h2>Tải gói tin cậy (public-trust.zip)</h2>
+        <div>
+          <h2>Tải gói tin cậy gia đình &amp; đối chiếu chứng chỉ</h2>
+          <p class="muted" style="margin:2px 0 0;">Giúp máy con nhận diện và mã hóa kết nối HTTPS với đúng Máy chủ Gia đình.</p>
+        </div>
       </div>
       {trust_block}
     </section>
@@ -159,11 +203,27 @@ def _render_kids_html(info: dict) -> str:
     <section class="kids-step-card">
       <div class="kids-step-head">
         <span class="step-badge" aria-hidden="true">3</span>
-        <h2>Chạy trình cài đặt trên máy Windows của con</h2>
+        <div>
+          <h2>Cài đặt &amp; ghép đôi máy tính của con</h2>
+          <p class="muted" style="margin:2px 0 0;">Thực hiện trên máy tính Windows của con với quyền Quản trị viên.</p>
+        </div>
       </div>
-      <p class="kids-hash-line">Chạy tệp <code>OGK-Agent-Setup.exe</code> (hoặc giải nén ZIP và chạy <code>CaiDat_MayCon.bat</code> nếu dùng bản dự phòng) với quyền Quản trị viên. Trình cài đặt sẽ tự sao chép vào thư mục bảo vệ <code>C:\\Program Files\\OGK-Agent</code> rồi mở trình hướng dẫn 4 bước.</p>
-      <p class="kids-hash-line">Máy chủ: <code>{api_url}</code></p>
-      {('<div class="kids-action-row" style="margin-top:10px;"><a class="nav-link" href="/kids/extension.zip" download="OGK-Browser-Extension.zip">Tải riêng Tiện ích Trình duyệt (ZIP)</a></div>' if info.get('extension_available') else '')}
+      <ol class="kids-simple-list">
+        <li>Mở tệp trình cài đặt vừa tải ở Bước 1 (chọn <strong>Yes</strong> khi Windows hỏi quyền Quản trị viên).</li>
+        <li>Sau khi cài đặt xong, Trợ lý Thiết lập 4 bước sẽ tự mở: chọn tệp <code>public-trust.zip</code>, đối chiếu vân tay chứng chỉ và nhập <strong>mã ghép đôi 8 ký tự</strong> từ Bảng điều khiển Phụ huynh.</li>
+        <li>Xác nhận áp dụng quy tắc bảo vệ ban đầu trên Bảng điều khiển Phụ huynh và kiểm tra 5 hạng mục bảo vệ cốt lõi đạt trạng thái <strong>Đạt</strong>.</li>
+      </ol>
+    </section>
+
+    {extension_section}
+
+    <section class="kids-step-card kids-advanced-card">
+      <details class="tech-details">
+        <summary>Thông tin kỹ thuật, bản ZIP dự phòng &amp; kiểm tra SHA-256 nâng cao</summary>
+        <div class="kids-advanced-body">
+          {advanced_html}
+        </div>
+      </details>
     </section>
   </main>
 </body>

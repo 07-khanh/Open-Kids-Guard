@@ -717,3 +717,112 @@ body.child-companion-body {
   font-size: 12.5px;
   color: var(--ink-secondary);
 }
+
+/* Child login pre-identified device badge & PIN recovery note */
+.child-device-ready {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  font-size: 13px;
+}
+.child-device-ready-label {
+  color: var(--success-ink);
+  font-weight: 600;
+}
+.child-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 4px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.child-link-btn:hover {
+  color: var(--primary-hover);
+  background: transparent;
+}
+.child-pin-help {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  text-align: center;
+}
+
+/* Context-sensitive Browser Extension onboarding card in Child Home */
+.child-ext-card {
+  border-color: var(--primary-outline);
+}
+.child-ext-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.child-ext-head h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--ink);
+}
+.child-ext-head p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  max-width: 520px;
+}
+.child-ext-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.child-ext-drawer {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.child-browser-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.child-browser-tab {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.child-browser-tab[aria-selected="true"] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary-outline);
+}
+.child-ext-steps {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.child-ext-steps li {
+  margin: 4px 0;
+}
+.child-ext-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}

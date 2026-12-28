@@ -1,4 +1,27 @@
 /**
+ * Silent one-shot liveness probe for the browser-extension bridge.
+ * Never mints credentials and never claims whether an unresponding bridge is
+ * uninstalled, disabled, or merely awaiting page reload.
+ */
+export async function probeExtensionBridge({
+    doc = document,
+    win = window,
+    pingTimeoutMs = 300,
+    pollIntervalMs = 25,
+} = {}) {
+    const dataset = doc.documentElement.dataset;
+    delete dataset.mmtWebBridge;
+    win.dispatchEvent(new CustomEvent('mmt-web-ping'));
+    const deadline = Date.now() + pingTimeoutMs;
+    while (Date.now() < deadline) {
+        if (dataset.mmtWebBridge === 'ready') return 'ready';
+        if (dataset.mmtWebBridge === 'stale') return 'stale';
+        await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+    }
+    return dataset.mmtWebBridge === 'stale' ? 'stale' : 'unconfirmed';
+}
+
+/**
  * Verified browser-extension handoff from the child dashboard.
  * Probes bridge liveness before minting a scoped extension credential so a stale
  * or missing content script never revokes an active credential or silently claims success.

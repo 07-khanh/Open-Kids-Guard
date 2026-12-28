@@ -1354,5 +1354,79 @@ test('Phase 8A D1 & D3: LAN remote Child URL resolution avoids localhost and con
     assert.match(authErr.status.text, /mã PIN/i);
 });
 
+test('Phase 8B.1: completed pairing collapses instructions, PIN modal has success controls, Child login/ext guide markup & silent probe work', async () => {
+    dom();
+    const {BindingViewController} = await moduleAt('parent-app/binding-wizard.js');
+    const {probeExtensionBridge} = await moduleAt('child-app/extension-connect.js');
+
+    const walk = el => [el, ...(el?.childNodes || []).flatMap(c => (c instanceof Element ? walk(c) : []))];
+
+    // 1. Pairing completion collapses Step 1 & Step 2 inside <details id="binding-completed-steps"> and removes polling footer
+    const container = new Element('section');
+    const controller = new BindingViewController(container, {
+        api: {
+            call: async (route, body, method) => {
+                if (route === 'server/binding-info') {
+                    return {
+                        kids_url: 'https://192.168.50.25:8008/kids/',
+                        server_api_url: 'https://192.168.50.25:8008/api/v1',
+                        trust_configured: true,
+                        certificate_fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+                    };
+                }
+                if (route.endsWith('/pairing')) return {code: 'ABCD1234', expires_in: 600};
+                if (route.endsWith('/policy') && !method) {
+                    return {published: false, policy: {policy_version: 1, device_id: 'dev-p8b', daily_quotas: {}, weekly_schedule: '1'.repeat(336), app_rules: [], domain_rules: [], category_rules: [], nt6_allowlist: {}, safesearch: []}};
+                }
+                if (route.endsWith('/policy') && method === 'PUT') return {ok: true};
+                return {};
+            },
+        },
+        onClose: () => {},
+        onOpenPin: () => {},
+        onMessage: () => {},
+        pollIntervalMs: 0,
+    });
+    await controller.open({childId: 'c1', childName: 'Bé Minh', existingDeviceIds: []});
+    // Before pairing completes, completed disclosure must NOT exist
+    assert.equal(walk(container).some(el => el.attributes.id === 'binding-completed-steps'), false);
+
+    // Simulate device enrollment + initial policy publish
+    controller.updateDevices([{id: 'dev-p8b', name: 'Máy bàn của con', last_seen: 1700000100, latest_policy_version: 1}]);
+    const completedDetails = walk(container).find(el => el.attributes.id === 'binding-completed-steps');
+    assert.ok(completedDetails && completedDetails.tag === 'details', 'Completed pairing steps must collapse into <details id="binding-completed-steps">');
+    assert.equal(Object.prototype.hasOwnProperty.call(completedDetails.attributes, 'open'), false);
+    assert.equal(walk(container).some(el => el.attributes.id === 'binding-check-status'), false, 'Polling check button must hide once completed');
+    assert.match(container.textContent, /Đặt mã PIN cho Góc của con/);
+    controller.close();
+
+    // 2. Parent PIN modal dedicated success state & single-device readonly container exist
+    const parentHtml = await fs.readFile(path.join(root, 'parent-app/index.html'), 'utf8');
+    for (const id of ['pin-modal-device-readonly', 'pin-modal-done', 'pin-modal-edit-again', 'pin-modal-success-title']) {
+        assert.ok(parentHtml.includes(`id="${id}"`), `Missing #${id} in parent-app/index.html`);
+    }
+
+    // 3. Child login hides UUID behind pre-identified bar & Child Home has Chrome/Edge guided extension drawer (and v1.html matches index.html)
+    const childIndex = await fs.readFile(path.join(root, 'child-app/index.html'), 'utf8');
+    const childV1 = await fs.readFile(path.join(root, 'child-app/v1.html'), 'utf8');
+    assert.equal(childIndex, childV1, 'child-app/index.html and child-app/v1.html must stay synchronized');
+    for (const id of ['device-id-ready-bar', 'toggle-device-id', 'child-ext-card', 'child-ext-guide-drawer', 'child-ext-steps-edge', 'child-ext-steps-chrome']) {
+        assert.ok(childIndex.includes(`id="${id}"`), `Missing #${id} in child-app/index.html`);
+    }
+    assert.match(childIndex, /Quên mã PIN/);
+
+    // 4. Silent bridge probe returns ready / stale / unconfirmed without minting tokens
+    const runProbe = async (reply) => {
+        const dataset = {};
+        const doc = {documentElement: {dataset}};
+        const win = {dispatchEvent: evt => { if (evt.type === 'mmt-web-ping' && reply) dataset.mmtWebBridge = reply; }};
+        return probeExtensionBridge({doc, win, pingTimeoutMs: 40, pollIntervalMs: 10});
+    };
+    assert.equal(await runProbe('ready'), 'ready');
+    assert.equal(await runProbe('stale'), 'stale');
+    assert.equal(await runProbe(null), 'unconfirmed');
+});
+
+
 
 

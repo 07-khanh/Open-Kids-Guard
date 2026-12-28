@@ -2976,8 +2976,8 @@ html, body {
   line-height: 1.4;
 }
 .pin-child-card {
-  margin-top: 14px;
-  padding: 12px 14px;
+  margin-top: 10px;
+  padding: 16px 18px;
   border-radius: var(--radius-md);
   background: var(--success-bg);
   border: 1px solid var(--success-border);
@@ -2990,6 +2990,51 @@ html, body {
 .pin-child-card p {
   margin: 0;
   font-size: 13px;
+}
+.pin-device-readonly {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 10px;
+  font-size: 13.5px;
+}
+.kids-simple-list {
+  margin: 8px 0 4px;
+  padding-left: 20px;
+  line-height: 1.55;
+  color: var(--ink);
+  font-size: 14px;
+}
+.kids-simple-list li {
+  margin: 4px 0;
+}
+.kids-ext-card {
+  border-color: var(--primary-outline);
+}
+.kids-advanced-card {
+  background: var(--bg-subtle);
+}
+.kids-advanced-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.step-badge-soft {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.binding-completed-review {
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
 }
 #pin-modal {
   max-height: 90vh;
