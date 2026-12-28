@@ -97,7 +97,8 @@ class CommandProcessor:
 class SyncEngine:
     def __init__(self, *, cache, clock, transport, identity, keys, counter, bridge,
                  on_policy, on_command, on_wipe_complete=None, diagnostic_log=None, retry_seconds=10.0,
-                 heartbeat_seconds=60.0, fallback_heartbeat_seconds=45.0):
+                 heartbeat_seconds=60.0, fallback_heartbeat_seconds=45.0,
+                 outbox_interval_seconds=15.0, urgent_flush_debounce_seconds=2.0):
         self.cache, self.clock, self.transport = cache, clock, transport
         self.identity, self.keys, self.counter, self.bridge = identity, keys, counter, bridge
         self.on_policy = on_policy
@@ -106,6 +107,8 @@ class SyncEngine:
         self.retry_seconds = max(0.05, float(retry_seconds))
         self.heartbeat_seconds = max(0.05, float(heartbeat_seconds))
         self.fallback_heartbeat_seconds = max(0.05, float(fallback_heartbeat_seconds))
+        self.outbox_interval_seconds = max(0.05, float(outbox_interval_seconds))
+        self.urgent_flush_debounce_seconds = max(0.0, float(urgent_flush_debounce_seconds))
         self.policy = None
         self.online = False
         self.ws_connected = False
@@ -116,6 +119,8 @@ class SyncEngine:
         self.delivery_guard = asyncio.Lock()
         self.deletion_guard = asyncio.Lock()
         self.wakeup = asyncio.Event()
+        self.outbox_wakeup = asyncio.Event()
+        self._outbox_loop_ref = None
         self.browser_timing = None
         self.extension_enforcing = None
         self._browser_poll_task = None
@@ -485,8 +490,29 @@ class SyncEngine:
         self.cache.put('quota', {**response.quota.model_dump(mode='json'),
                                 'local_baseline': usage})
         self.cache.discard(ack.command_id for ack in payload.acknowledgements)
+        was_offline = not self.online
         self.online = True
+        if was_offline:
+            self.notify_outbox()
         return response
+
+    def notify_outbox(self):
+        """Thread-safe signal to wake outbox_loop for prompt batched delivery."""
+        loop = self._outbox_loop_ref
+        if loop is None:
+            self.outbox_wakeup.set()
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self.outbox_wakeup.set()
+        elif not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self.outbox_wakeup.set)
+            except RuntimeError:
+                pass
 
     async def deliver(self, value):
         async with self.delivery_guard:
@@ -556,15 +582,35 @@ class SyncEngine:
                 pass
 
     async def outbox_loop(self):
+        self._outbox_loop_ref = asyncio.get_running_loop()
+        consecutive_failures = 0
         while not self.wiped:
             if self._wiping:
                 await asyncio.sleep(0.1)
                 continue
+            self.outbox_wakeup.clear()
+            failed = False
             try:
                 await self.sync_outbox_and_views(force_views=False)
+                consecutive_failures = 0
             except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError):
                 self.online = False
-            await asyncio.sleep(60)
+                failed = True
+                consecutive_failures += 1
+            if self.wiped:
+                return
+            if failed:
+                backoff = min(60.0, self.retry_seconds * (2 ** min(consecutive_failures - 1, 3)))
+                # While offline, avoid spinning on every enqueued event; wait out backoff
+                # (reconnect via heartbeat_loop still wakes outbox promptly once online).
+                await asyncio.sleep(backoff)
+            else:
+                try:
+                    await asyncio.wait_for(self.outbox_wakeup.wait(), timeout=self.outbox_interval_seconds)
+                    if not self.wiped and self.urgent_flush_debounce_seconds > 0:
+                        await asyncio.sleep(self.urgent_flush_debounce_seconds)
+                except TimeoutError:
+                    pass
 
     async def handle_ws_message(self, payload):
         if isinstance(payload, dict) and payload.get('type') == 'policy_updated':

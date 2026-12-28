@@ -1469,6 +1469,81 @@ def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording()
     assert len(created_windows) == 5  # single window reused across the entire 120-domain burst
 
 
+def test_ux04_notice_history_converts_utc_to_local_timezone_across_date_boundary():
+    from datetime import datetime, timezone
+    from agent.notice_manager import BlockNoticeManager
+
+    class FakeVar:
+        def __init__(self, value=""):
+            self.value = value
+        def set(self, value):
+            self.value = value
+        def get(self):
+            return self.value
+
+    class FakeWidget:
+        def __init__(self, *args, **kwargs):
+            pass
+        def pack(self, **kwargs):
+            return self
+
+    class FakeToplevel:
+        def __init__(self, root):
+            self.exists = True
+        def title(self, value): pass
+        def attributes(self, key, value): pass
+        def protocol(self, name, callback): pass
+        def update_idletasks(self): pass
+        def update(self): pass
+        def deiconify(self): pass
+        def winfo_exists(self): return self.exists
+        def winfo_viewable(self): return self.exists
+        def lift(self): pass
+        def destroy(self): self.exists = False
+
+    class FakeTk:
+        Toplevel = FakeToplevel
+        StringVar = FakeVar
+        Label = FakeWidget
+        Button = FakeWidget
+
+    # 17:30:45 UTC on 2026-12-28 == 00:30:45 next day in Asia/Ho_Chi_Minh (UTC+7)
+    # and 12:30:45 in America/New_York (EST, UTC-5).
+    fixed_utc = [datetime(2026, 12, 28, 17, 30, 45, tzinfo=timezone.utc)]
+    mgr = BlockNoticeManager(
+        FakeTk, object(),
+        now_utc=lambda: fixed_utc[0],
+        timezone_name="Asia/Ho_Chi_Minh",
+    )
+    msg = {
+        "message_id": str(uuid4()),
+        "kind": "explanation",
+        "name": "example.com",
+        "reason": "Bị chặn",
+        "author": "Phụ huynh",
+        "explanation": {"subject": "example.com", "target_type": "domain", "policy_id": "pol-1"},
+    }
+    res = mgr.handle(msg, icon_visible=True)
+    assert res.displayed is True
+    assert mgr.recent_history[-1]["ts_utc"] == "2026-12-28T17:30:45+00:00"
+    assert mgr.recent_history[-1]["ts"] == "00:30:45"
+    assert "[00:30:45]" in mgr._history_var.get()
+    assert "[17:30:45]" not in mgr._history_var.get()
+
+    # Dynamic timezone update re-renders existing history from canonical ts_utc.
+    mgr.set_timezone("America/New_York")
+    assert mgr.recent_history[-1]["ts"] == "12:30:45"
+    assert "[12:30:45]" in mgr._history_var.get()
+
+    # Summer DST date in America/New_York (EDT, UTC-4): 17:30:45 UTC -> 13:30:45.
+    fixed_utc[0] = datetime(2026, 7, 15, 17, 30, 45, tzinfo=timezone.utc)
+    msg2 = dict(msg, message_id=str(uuid4()), name="other.example",
+                explanation={"subject": "other.example", "target_type": "domain", "policy_id": "pol-1"})
+    mgr.handle(msg2, icon_visible=True)
+    assert mgr.recent_history[-1]["ts"] == "13:30:45"
+    assert mgr.recent_history[-1]["ts_utc"] == "2026-07-15T17:30:45+00:00"
+
+
 def test_companion_bridge_explicit_receipt_dispositions_latency_and_native_lock_strictness():
     import threading
     from agent.loopback import CompanionBridge, DisplayReceipt, Observation

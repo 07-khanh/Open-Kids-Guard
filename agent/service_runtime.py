@@ -229,11 +229,18 @@ class AgentService:
         if not self.clock.uncertain:
             self.cache.maintain(self.clock.now())
         try:
-            return self.cache.enqueue(kind, value, delivery_id)
+            stored_id = self.cache.enqueue(kind, value, delivery_id)
         except QueuePressure:
             # The durable admission/retention gap and supervisor's acknowledged
             # warning are independent of the full outbox. Keep quota enforcement.
             return None
+        event_payload = value.get('event') if isinstance(value, dict) and isinstance(value.get('event'), dict) else value
+        event_type = event_payload.get('type') if isinstance(event_payload, dict) else None
+        if kind in {'security', 'appeal'} or event_type in {
+            'blocked_app', 'blocked_domain', 'locked', 'quota_warning', 'override_granted',
+        }:
+            self.engine.notify_outbox()
+        return stored_id
 
     def queue_appeal(self, appeal):
         if self.collect('appeal', appeal.model_dump(mode='json'), appeal.request_id) is None:

@@ -9,6 +9,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 DEFAULT_DISMISS_COOLDOWN_SECONDS = 60.0
@@ -81,12 +82,14 @@ class BlockNoticeManager:
     def __init__(self, tk_module, root, *, monotonic=time.monotonic,
                  dismiss_cooldown_seconds: float = DEFAULT_DISMISS_COOLDOWN_SECONDS,
                  history_limit: int = DEFAULT_HISTORY_LIMIT,
-                 now_utc=lambda: datetime.now(timezone.utc)):
+                 now_utc=lambda: datetime.now(timezone.utc),
+                 timezone_name: str | None = None):
         self.tk = tk_module
         self.root = root
         self.monotonic = monotonic
         self.dismiss_cooldown_seconds = dismiss_cooldown_seconds
         self.now_utc = now_utc
+        self.timezone_name = timezone_name
         self.window = None
         self.active_key = None
         self.active_body = None
@@ -98,6 +101,35 @@ class BlockNoticeManager:
         self._history_var = None
         self._accent_bar = None
         self._history_box = None
+
+    def _resolve_zone(self):
+        if not self.timezone_name:
+            return None
+        try:
+            return ZoneInfo(self.timezone_name)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            return None
+
+    def _format_local_time(self, dt_utc: datetime) -> str:
+        if dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+        zone = self._resolve_zone()
+        local_dt = dt_utc.astimezone(zone) if zone is not None else dt_utc.astimezone()
+        return local_dt.strftime('%H:%M:%S')
+
+    def set_timezone(self, timezone_name: str | None) -> None:
+        """Update display timezone and re-render existing canonical UTC history entries."""
+        self.timezone_name = timezone_name or None
+        for entry in self.recent_history:
+            raw_utc = entry.get('ts_utc')
+            if isinstance(raw_utc, str):
+                try:
+                    dt_utc = datetime.fromisoformat(raw_utc.replace('Z', '+00:00'))
+                    entry['ts'] = self._format_local_time(dt_utc)
+                except ValueError:
+                    pass
+        if self._window_open() and self._history_var is not None:
+            self._history_var.set(self._format_history_text())
 
     def _window_open(self) -> bool:
         if self.window is None:
@@ -117,11 +149,18 @@ class BlockNoticeManager:
     def _record_history(self, body: dict, key: tuple[str, str, str, str]) -> None:
         if not is_block_notice(body):
             return
-        ts = self.now_utc().strftime('%H:%M:%S')
+        dt_utc = self.now_utc()
+        if dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+        else:
+            dt_utc = dt_utc.astimezone(timezone.utc)
+        ts_utc = dt_utc.isoformat()
+        ts = self._format_local_time(dt_utc)
         subject = key[0]
         if self.recent_history and self.recent_history[-1]['key'] == key:
             entry = self.recent_history[-1]
             entry['count'] += 1
+            entry['ts_utc'] = ts_utc
             entry['ts'] = ts
             return
         self.recent_history.append({
@@ -131,6 +170,7 @@ class BlockNoticeManager:
             'author': key[2],
             'policy_id': key[3],
             'count': 1,
+            'ts_utc': ts_utc,
             'ts': ts,
         })
 

@@ -337,10 +337,11 @@ class ChildTray:
         tk.Label(footer, textvariable=self.web_hint, font=FONTS['caption'],
                  fg=COLORS['text_muted'], bg=COLORS['canvas']).pack(anchor='center', pady=(6, 0))
 
+        self.timezone = 'Asia/Ho_Chi_Minh'
         self.icon = None if diagnostic else Win32Icon(lambda: (self.root.deiconify(), self.root.lift()))
         self.root.protocol('WM_DELETE_WINDOW', self.root.destroy if diagnostic else self.root.withdraw)
         from agent.notice_manager import BlockNoticeManager
-        self.notices = BlockNoticeManager(tk, self.root)
+        self.notices = BlockNoticeManager(tk, self.root, timezone_name=self.timezone)
         self.incoming, self.outgoing = queue.Queue(), queue.Queue()
         self.outgoing_ready = threading.Event()
         self.stopped = threading.Event()
@@ -350,7 +351,6 @@ class ChildTray:
         self._last_visible = False
         self.received_messages = set()
         self.reports = {'events': [], 'audit': [], 'requests': []}
-        self.timezone = 'Asia/Ho_Chi_Minh'
         if not diagnostic:
             from agent.platform_adapters import WindowsSession
             self.desktop = WindowsSession()
@@ -713,6 +713,7 @@ class ChildTray:
                 self.reports[kind] = body
             elif kind == 'context':
                 self.timezone = body.get('timezone') or self.timezone
+                self.notices.set_timezone(self.timezone)
                 url = body.get('child_dashboard_url')
                 self.child_dashboard_url = url if is_safe_child_dashboard_url(url) else None
                 limit = body.get('daily_limit_seconds')

@@ -1248,7 +1248,7 @@ async function pollStatus() {
         const heartbeatKey = latestDevices.map(row => `${row.id}:${row.last_seen || 0}:${row.pending_commands_count || 0}:${row.manual_lock_state || ''}`).join(',');
         const heartbeatChanged = heartbeatKey !== lastHeartbeatKey;
         lastHeartbeatKey = heartbeatKey;
-        if (child.value && (heartbeatChanged || Date.now() - lastTransparencyPollAt >= 15000)) {
+        if (child.value && (heartbeatChanged || Date.now() - lastTransparencyPollAt >= 10000)) {
             await refreshTransparency({background: true});
         }
     } catch (err) {

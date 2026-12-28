@@ -1032,6 +1032,84 @@ def test_mt05_browser_timing_enforcing_liveness_outlasts_10s_domain_ttl(server, 
         assert ext_token  # keep lint/unused clear
 
 
+def test_mt06_urgent_blocked_app_wakes_outbox_within_debounce_and_batches_burst(server, tmp_path):
+    from app.crypto import signing_key
+    from app.services import core
+
+    client, _, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    policy_env = publish(client, ids, tokens, parent)
+    pol_id = policy_env['policy']['policy_id']
+
+    batch_posts = []
+
+    class CountingTransport:
+        async def request(self, method, path, *, token=None, json=None):
+            if method == 'POST' and path == 'events/batch':
+                batch_posts.append(len(json['events']))
+            headers = {'Authorization': 'Bearer ' + token} if token else {}
+            res = client.request(method, '/api/v1/' + path, headers=headers, json=json)
+            if res.status_code >= 400:
+                raise httpx.HTTPStatusError('err', request=httpx.Request(method, path), response=res)
+            return None if res.status_code == 204 else res.json()
+
+    protection = SimpleNamespace(protect=lambda v: v, unprotect=lambda v: v)
+    cache = LocalCache(tmp_path / 'mt06', protection)
+    now = core.stamp()
+    clock = TrustedClock(cache, boot_id='mt06-boot', elapsed=time.monotonic)
+    clock.reconcile(now)
+    counter = TimeEnforcer.provision(
+        TimePolicy(5400, 7200, '1' * 336), now, monotonic=0.0, observation=SessionObservation(True, 0),
+    )
+    bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'), monotonic=lambda: 0.0)
+    cache.put('tokens', tokens)
+    engine = SyncEngine(
+        cache=cache, clock=clock, transport=CountingTransport(),
+        identity=dict(parent_id=ids['parent'], child_id=ids['child'], device_id=tokens['device_id']),
+        keys={'sign-v1': signing_key('sign-v1').public_key()},
+        counter=counter, bridge=bridge, on_policy=lambda _: None, on_command=lambda *_: None,
+        outbox_interval_seconds=15.0, urgent_flush_debounce_seconds=0.08,
+    )
+    engine.accept_policy(policy_env)
+    engine.online = True
+
+    async def exercise():
+        loop_task = asyncio.create_task(engine.outbox_loop())
+        try:
+            await asyncio.sleep(0.05)  # Initial empty pass completes and enters 15s wait.
+            assert batch_posts == []
+            t0 = time.monotonic()
+            # Enqueue a 3-event blocked_app burst from a worker thread (matching EnforcementWorker).
+            def enqueue_burst():
+                for name in ('putty.exe', 'test-app.exe', 'notepad.exe'):
+                    ev = ActivityEvent(
+                        ts=now, device_id=tokens['device_id'], child_id=ids['child'],
+                        type='blocked_app', subject=name, duration_sec=0, policy_id=pol_id,
+                    )
+                    cache.enqueue('activity', ev.model_dump(mode='json'))
+                    engine.notify_outbox()
+
+            await asyncio.to_thread(enqueue_burst)
+            # Wait well under the 15s steady interval (and far below the old 60s sleep).
+            deadline = time.monotonic() + 2.0
+            while not batch_posts and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 1.5, f'urgent outbox flush took too long: {elapsed:.2f}s'
+            # All 3 burst events batched into ONE single POST request.
+            assert batch_posts == [3]
+        finally:
+            engine.wiped = True
+            engine.notify_outbox()
+            loop_task.cancel()
+            await asyncio.gather(loop_task, return_exceptions=True)
+
+    asyncio.run(exercise())
+    rep = client.get(f'/api/v1/children/{ids["child"]}/reports?days=1').json()
+    assert rep['daily'][-1]['blocked_apps'] == 3
+
+
 def test_existing_installation_upgrades_from_legacy_hotline_policy_without_reset_or_repairing(server, cache):
     from app import core_models as m
     from app.crypto import signing_key
