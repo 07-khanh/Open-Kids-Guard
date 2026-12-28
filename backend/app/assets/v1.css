@@ -2635,6 +2635,16 @@ html, body {
   flex-direction: column;
   gap: 6px;
 }
+.inbox-reply-area .form-row {
+  align-items: center;
+}
+.inbox-reply-area .form-row input {
+  flex: 1 1 260px;
+  min-width: 180px;
+}
+.inbox-reply-area .form-row select {
+  flex: 0 1 230px;
+}
 .inbox-parent-reply {
   padding: 10px 12px;
   border-radius: var(--radius-md);
@@ -2942,10 +2952,11 @@ html, body {
     bottom: 0;
     width: min(290px, 86vw);
     transform: translateX(-100%);
-    box-shadow: var(--shadow-modal);
+    box-shadow: none;
   }
   .app-sidebar.is-open {
     transform: translateX(0);
+    box-shadow: var(--shadow-modal);
   }
   .topbar, .topbar-meta-strip {
     padding-left: 16px;

@@ -94,3 +94,15 @@ Preserve the established OpenGuard Kids visual language across all updates:
    - `node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs`
 5. Visually inspect the rendered Parent Web, Child Web, Browser Extension (`blocked.html`, `notices.html`), and Tkinter Companion at 100% zoom.
 6. Packaging gate: `packaging/build-windows.ps1` automatically executes `python design-system/generate.py --check` before invoking PyInstaller so `OGK-Agent.exe` cannot be built with stale tokens.
+
+---
+
+## 6. Long-Term UI/UX & Copy Principles
+
+- **Self-descriptive interfaces:** Prefer clear headings, intuitive layouts, and exact action labels over explanatory paragraphs that merely restate titles, controls, or displayed counts.
+- **Minimal, useful UI copy:** Write concise, natural Vietnamese with standardized terms (`Yêu cầu của con`, `Hồ sơ của con`, `Trang web`, `Trực tuyến` / `Ngoại tuyến`, `Cho phép` / `Chặn` / `Cần xin phép`, `Đã áp dụng` / `Chờ đồng bộ`).
+- **Progressive disclosure:** Keep normal workflows focused on everyday parental decisions; tuck secondary technical details (executable filenames, SHA-256 hashes, device IDs, internal policy versions, IPs, raw DNS counts, and deduplication notes) into expandable detail views or secondary dialogs while keeping them accessible for troubleshooting and transparency.
+- **Consistent information hierarchy:** Reserve cards for meaningful groups, avoid nested bordered boxes, prefer compact tables/lists for repeated rules and records, and use consistent toolbars and primary/secondary/tertiary/destructive action styles.
+- **Shared design tokens:** Reuse tokens from `design-system/tokens.json` and `design-system/terminology.json` rather than scattering one-off overrides.
+- **Meaningful status indicators:** Use badges and semantic warning colors sparingly to convey actionable state (never repeating the same state across adjacent controls, and never relying on color alone).
+- **Preserve essential safety, privacy, and accessibility:** Never trim validation rules, privacy disclosures, destructive-action warnings, offline deletion-pending guarantees, security verification steps, or ARIA labels in the name of minimalism.

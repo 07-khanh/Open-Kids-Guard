@@ -276,7 +276,7 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
         summary = `Đã thiết lập hoặc đặt lại mã PIN Góc của con cho ${targetDev}`;
         items.push({label: 'Mã PIN Góc của con', before: 'Mã cũ (đã thu hồi phiên trước đó)', after: 'Đã cập nhật mã PIN mới (ẩn để bảo mật)'});
     } else if (action === 'device_enrolled') {
-        summary = 'Thiết bị mới đã kết nối vào hồ sơ trẻ';
+        summary = 'Thiết bị mới đã kết nối vào hồ sơ của con';
         items.push({label: 'Trạng thái thiết bị', before: 'Chưa kết nối', after: 'Đã ghép đôi và kích hoạt'});
     } else if (action === 'device_revoked') {
         summary = 'Đã gỡ kết nối thiết bị và thu hồi phiên đăng nhập';
@@ -285,10 +285,10 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
         summary = 'Đã tạo mã kết nối thiết bị tạm thời (hiệu lực 10 phút)';
         items.push({label: 'Mã kết nối', before: null, after: 'Đã cấp mã dùng một lần (ẩn để bảo mật)'});
     } else if (action === 'child_created') {
-        summary = 'Đã tạo hồ sơ trẻ mới trong gia đình';
-        items.push({label: 'Hồ sơ trẻ', before: null, after: 'Đã khởi tạo'});
+        summary = 'Đã tạo hồ sơ của con trong gia đình';
+        items.push({label: 'Hồ sơ của con', before: null, after: 'Đã khởi tạo'});
     } else if (action === 'data_deleted') {
-        summary = 'Đã xóa toàn bộ dữ liệu hồ sơ trẻ theo yêu cầu phụ huynh';
+        summary = 'Đã xóa toàn bộ dữ liệu hồ sơ của con theo yêu cầu phụ huynh';
         items.push({label: 'Dữ liệu hồ sơ', before: 'Đang lưu trữ', after: 'Đã xóa trên máy chủ & gửi lệnh xóa trên máy con'});
     } else {
         summary = title;
