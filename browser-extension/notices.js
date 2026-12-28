@@ -126,8 +126,8 @@
             } else {
                 status.textContent = `Tiện ích trình duyệt chưa được kết nối với ${childPortal}.`;
                 detail.textContent = pinnedOrigin
-                    ? `Đang lưu máy chủ ${pinnedOrigin}. Mở ${childPortal} trên máy chủ gia đình (HTTPS) và nhấn "Tiện ích", hoặc chọn "Đổi địa chỉ máy chủ đã lưu". Lưu ý: OpenGuard Kids Agent trên máy tính hoạt động độc lập.`
-                    : `Mở trang ${childPortal} bằng địa chỉ HTTPS của máy chủ gia đình, đăng nhập bằng mã PIN thiết bị rồi nhấn "Tiện ích". Lưu ý: OpenGuard Kids Agent trên máy tính hoạt động độc lập.`;
+                    ? `Đang lưu máy chủ ${pinnedOrigin}. Mở ${childPortal} trên máy chủ gia đình (HTTPS) và nhấn "Tiện ích", hoặc chọn "Đổi địa chỉ máy chủ đã lưu". Lưu ý: OpenGuard Kids Agent trên máy tính hoạt động độc lập (xem trạng thái máy tính trong ${childPortal}).`
+                    : `Mở trang ${childPortal} bằng địa chỉ HTTPS của máy chủ gia đình, đăng nhập bằng mã PIN thiết bị rồi nhấn "Tiện ích". Lưu ý: OpenGuard Kids Agent trên máy tính hoạt động độc lập (xem trạng thái máy tính trong ${childPortal}).`;
             }
             return;
         }

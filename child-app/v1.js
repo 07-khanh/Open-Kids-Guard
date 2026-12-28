@@ -102,15 +102,15 @@ async function refreshExtensionBanner() {
     extCard.hidden = false;
     if (probe === 'ready') {
         if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt sẵn sàng kết nối';
-        if (extDesc) extDesc.textContent = 'Nhấn "Kết nối tiện ích" để đồng bộ quy tắc bảo vệ trình duyệt cho phiên này. Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập.';
+        if (extDesc) extDesc.textContent = 'Nhấn "Kết nối tiện ích" để đồng bộ quy tắc bảo vệ trình duyệt cho phiên này. Bảo vệ ở mức máy tính (Agent) hoạt động tách biệt với tiện ích — xem trạng thái máy tính ở thẻ phía trên.';
         if (extConnectBtn) extConnectBtn.textContent = 'Kết nối tiện ích';
     } else if (probe === 'stale') {
         if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt vừa tải lại — cần làm mới trang';
-        if (extDesc) extDesc.textContent = 'Hãy nhấn F5 (hoặc Ctrl+R) tải lại trang, đăng nhập lại rồi nhấn "Kết nối tiện ích". Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập.';
+        if (extDesc) extDesc.textContent = 'Hãy nhấn F5 (hoặc Ctrl+R) tải lại trang, đăng nhập lại rồi nhấn "Kết nối tiện ích". Bảo vệ ở mức máy tính (Agent) hoạt động tách biệt với tiện ích — xem trạng thái máy tính ở thẻ phía trên.';
         if (extConnectBtn) extConnectBtn.textContent = 'Thử kết nối lại';
     } else {
         if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt chưa kết nối với trang này';
-        if (extDesc) extDesc.textContent = 'Không thể xác định tiện ích chưa cài hay đang tắt. Bảo vệ cốt lõi trên máy tính vẫn hoạt động độc lập — nếu muốn bật bảo vệ trình duyệt, hãy xem hướng dẫn cài đặt Chrome/Edge.';
+        if (extDesc) extDesc.textContent = 'Chưa xác định được tiện ích chưa cài hay đang tắt. Bảo vệ ở mức máy tính (Agent) chạy tách biệt với tiện ích — hãy xem trạng thái máy tính ở thẻ phía trên hoặc xem hướng dẫn cài đặt Chrome/Edge.';
         if (extConnectBtn) extConnectBtn.textContent = 'Thử kết nối tiện ích';
     }
 }
