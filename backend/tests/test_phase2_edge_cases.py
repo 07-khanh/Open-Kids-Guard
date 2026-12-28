@@ -274,3 +274,51 @@ def test_health_check_rejects_false_positives_on_pending_bootstrap_or_stopped_ip
     (data_dir / 'agent.sqlite3').write_bytes(b'db')
     pol_no_ipc = health_check._probe_policy_state(data_dir, ipc_listening=False)
     assert pol_no_ipc.status == 'waiting'
+
+
+def test_phase8a_browser_cert_trust_inspection_across_stores(tmp_path):
+    """Phase 8A D4 regression: read-only Windows browser trust inspection checks both
+    LocalMachine\\Root and CurrentUser\\Root without ever installing silently."""
+    from agent import extension_guide
+
+    _state_dir, _info, ca_path, _trust = _make_server_trust(tmp_path)
+    agent_dir = tmp_path / 'agent-d4'
+    (agent_dir / 'trust').mkdir(parents=True)
+    target_ca = agent_dir / 'trust' / 'ca.pem'
+    target_ca.write_bytes(ca_path.read_bytes())
+
+    # 1. Present in LocalMachine\Root -> trusted
+    res_lm = extension_guide.inspect_browser_cert_trust(
+        agent_dir,
+        run_cmd=lambda cmd, **kw: SimpleNamespace(returncode=0 if '-user' not in cmd else 1),
+        is_windows_override=True,
+    )
+    assert res_lm['status'] == 'trusted'
+    assert ':' in res_lm['fingerprint']
+
+    # 2. Absent in LocalMachine\Root, present in CurrentUser\Root -> trusted
+    res_cu = extension_guide.inspect_browser_cert_trust(
+        agent_dir,
+        run_cmd=lambda cmd, **kw: SimpleNamespace(returncode=0 if '-user' in cmd else 1),
+        is_windows_override=True,
+    )
+    assert res_cu['status'] == 'trusted'
+
+    # 3. Absent from both stores -> untrusted (no -addstore ever invoked!)
+    called_cmds = []
+
+    def fake_untrusted(cmd, **kw):
+        called_cmds.append(cmd)
+        return SimpleNamespace(returncode=1)
+
+    res_none = extension_guide.inspect_browser_cert_trust(
+        agent_dir, run_cmd=fake_untrusted, is_windows_override=True
+    )
+    assert res_none['status'] == 'untrusted'
+    assert len(res_none['fingerprint']) == 95  # 32 hex bytes separated by colons
+    assert not any('-addstore' in c for c in called_cmds)
+
+    # 4. Missing ca.pem -> missing_cert; non-Windows -> not_applicable
+    assert extension_guide.inspect_browser_cert_trust(tmp_path / 'empty', is_windows_override=True)['status'] == 'missing_cert'
+    assert extension_guide.inspect_browser_cert_trust(agent_dir, is_windows_override=False)['status'] == 'not_applicable'
+

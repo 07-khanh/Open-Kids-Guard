@@ -1293,4 +1293,66 @@ test('Phase 1 onboarding: auto-polling binding, Safety Code + full SHA-256, 1-cl
     assert.equal(placeholderState.awaitingInitialPolicy, false);
 });
 
+test('Phase 8A D1 & D3: LAN remote Child URL resolution avoids localhost and connectExtensionBridge explains rejection causes', async () => {
+    const {extractValidatedRemoteOrigin, buildRemoteChildPortalUrl} = await moduleAt('parent-app/device-status.js');
+    const {connectExtensionBridge} = await moduleAt('child-app/extension-connect.js');
+
+    // D1: Parent opened via https://localhost:8008 must generate LAN-accessible Child link from server/binding-info.
+    const lanOrigin = extractValidatedRemoteOrigin({
+        primary_origin: 'https://192.168.50.25:8008',
+        child_url: 'https://192.168.50.25:8008/child/',
+        kids_url: 'https://192.168.50.25:8008/kids/',
+    });
+    assert.equal(lanOrigin, 'https://192.168.50.25:8008');
+    assert.equal(
+        buildRemoteChildPortalUrl('dev-123', lanOrigin, 'https://localhost:8008'),
+        'https://192.168.50.25:8008/child/?device_id=dev-123',
+    );
+
+    // Rejects non-HTTPS / malformed origins and falls back safely.
+    assert.equal(extractValidatedRemoteOrigin({primary_origin: 'http://evil.example', kids_url: 'javascript:alert(1)'}), '');
+    assert.equal(
+        buildRemoteChildPortalUrl('dev-123', '', 'https://localhost:8008'),
+        'https://localhost:8008/child/?device_id=dev-123',
+    );
+
+    // D3: Distinct actionable Vietnamese diagnostics for origin_mismatch, network_or_tls_error, auth_rejected.
+    const runReject = async (reason, trustedOrigin = '') => {
+        const dataset = {mmtDashboard: 'child'};
+        const statuses = [];
+        const doc = {documentElement: {dataset}};
+        const win = {
+            dispatchEvent: evt => {
+                if (evt.type === 'mmt-web-ping') dataset.mmtWebBridge = 'ready';
+                if (evt.type === 'mmt-web-connect') {
+                    dataset.mmtWebTrackingReason = reason;
+                    if (trustedOrigin) dataset.mmtWebTrackingTrustedOrigin = trustedOrigin;
+                    dataset.mmtWebTracking = 'rejected';
+                }
+            },
+        };
+        const api = {call: async () => ({extension_token: 'a'.repeat(43)})};
+        const res = await connectExtensionBridge({
+            api, doc, win,
+            setStatus: (text, state) => statuses.push({text, state}),
+            pingTimeoutMs: 100, connectTimeoutMs: 150, pollIntervalMs: 10,
+        });
+        return {res, status: statuses.at(-1)};
+    };
+
+    const mismatch = await runReject('origin_mismatch', 'https://192.168.64.1:8008');
+    assert.deepEqual(mismatch.res, {connected: false, reason: 'origin_mismatch', trustedOrigin: 'https://192.168.64.1:8008'});
+    assert.match(mismatch.status.text, /192\.168\.64\.1:8008/);
+    assert.match(mismatch.status.text, /Đổi địa chỉ máy chủ đã lưu/);
+
+    const tlsErr = await runReject('network_or_tls_error');
+    assert.deepEqual(tlsErr.res, {connected: false, reason: 'network_or_tls_error'});
+    assert.match(tlsErr.status.text, /chứng chỉ HTTPS/i);
+
+    const authErr = await runReject('auth_rejected');
+    assert.deepEqual(authErr.res, {connected: false, reason: 'auth_rejected'});
+    assert.match(authErr.status.text, /mã PIN/i);
+});
+
+
 

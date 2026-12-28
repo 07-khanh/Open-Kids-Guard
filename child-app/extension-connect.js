@@ -15,6 +15,8 @@ export async function connectExtensionBridge({
     const dataset = doc.documentElement.dataset;
     delete dataset.mmtWebBridge;
     delete dataset.mmtWebTracking;
+    delete dataset.mmtWebTrackingReason;
+    delete dataset.mmtWebTrackingTrustedOrigin;
 
     win.dispatchEvent(new CustomEvent('mmt-web-ping'));
     const pingDeadline = Date.now() + pingTimeoutMs;
@@ -45,8 +47,21 @@ export async function connectExtensionBridge({
             return {connected: true, reason: 'connected'};
         }
         if (dataset.mmtWebTracking === 'rejected') {
-            setStatus('Tiện ích trình duyệt từ chối kết nối (kiểm tra địa chỉ trang hoặc phiên đăng nhập). Hãy tải lại trang và thử lại.', 'error');
-            return {connected: false, reason: 'rejected'};
+            const rejectReason = dataset.mmtWebTrackingReason || 'rejected';
+            const pinnedOrigin = dataset.mmtWebTrackingTrustedOrigin || '';
+            let rejectMsg = 'Tiện ích trình duyệt từ chối kết nối (kiểm tra địa chỉ trang hoặc phiên đăng nhập). Hãy tải lại trang và thử lại.';
+            if (rejectReason === 'origin_mismatch') {
+                const originHint = pinnedOrigin ? ` (${pinnedOrigin})` : '';
+                rejectMsg = `Tiện ích trình duyệt đang gắn với địa chỉ máy chủ cũ${originHint}. Hãy mở biểu tượng tiện ích OpenGuard Kids trên thanh công cụ trình duyệt, chọn "Đổi địa chỉ máy chủ đã lưu", rồi nhấn "Tiện ích" lại.`;
+            } else if (rejectReason === 'network_or_tls_error') {
+                rejectMsg = 'Tiện ích trình duyệt không thể kết nối HTTPS tới máy chủ gia đình (thường do Windows chưa tin cậy chứng chỉ HTTPS gia đình). Hãy hoàn tất bước tin cậy chứng chỉ trong Trợ lý OpenGuard Kids, đóng và mở lại trình duyệt rồi thử lại.';
+            } else if (rejectReason === 'auth_rejected') {
+                rejectMsg = 'Phiên đăng nhập Góc của con không còn hợp lệ hoặc mã PIN vừa thay đổi. Hãy đăng nhập lại bằng mã PIN thiết bị rồi nhấn "Tiện ích".';
+            }
+            setStatus(rejectMsg, 'error');
+            const out = {connected: false, reason: rejectReason};
+            if (pinnedOrigin) out.trustedOrigin = pinnedOrigin;
+            return out;
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
     }

@@ -296,4 +296,26 @@ def test_phase1_kids_safety_code_and_recoverable_initial_policy_publish(server, 
     assert pin_res.status_code == 204
 
 
+def test_phase8a_binding_info_exposes_san_validated_primary_origin_and_child_url(server, tmp_path, monkeypatch):
+    """Phase 8A D1 regression: /api/v1/server/binding-info must provide a SAN-validated
+    LAN primary_origin and child_url even when parent opens the dashboard via localhost,
+    and must never reflect forged Host headers."""
+    client, _sessions, _ids = server
+    pub_dir = _stage_public_trust(tmp_path, 'D' * 43 + '=', ['localhost', '127.0.0.1', '192.168.50.25'])
+    monkeypatch.setenv('MMT_PUBLIC_TRUST_DIR', str(pub_dir))
+
+    parent = login(client)
+    info = client.get('/api/v1/server/binding-info', headers={**parent, 'Host': 'localhost:8008'}).json()
+    assert info['primary_origin'].startswith('https://192.168.50.25')
+    assert info['child_url'] == f"{info['primary_origin']}/child/"
+    assert 'localhost' not in info['primary_origin']
+
+    # Forged Host header outside cert SANs is ignored.
+    forged = client.get('/api/v1/server/binding-info', headers={**parent, 'Host': 'attacker.invalid:8008'}).json()
+    assert 'attacker.invalid' not in forged['primary_origin']
+    assert 'attacker.invalid' not in forged['child_url']
+    assert forged['primary_origin'].startswith('https://192.168.50.25')
+
+
+
 

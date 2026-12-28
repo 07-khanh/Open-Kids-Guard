@@ -92,3 +92,24 @@ export async function refreshDeviceStatus(api, childId, select, statusElement = 
     }
     return {stale: false, rows, ...syncDeviceOptions(select, rows, statusElement, {childName})};
 }
+
+export function extractValidatedRemoteOrigin(info) {
+    for (const candidate of [info?.primary_origin, info?.child_url, info?.kids_url, info?.server_api_url]) {
+        if (typeof candidate !== 'string' || !candidate.trim()) continue;
+        try {
+            const parsed = new URL(candidate);
+            if (parsed.protocol === 'https:' && parsed.host) return parsed.origin;
+        } catch {
+            // Ignore malformed candidate and fall through.
+        }
+    }
+    return '';
+}
+
+export function buildRemoteChildPortalUrl(targetDeviceId, origin, fallbackOrigin = '') {
+    const base = (typeof origin === 'string' && origin.trim())
+        ? origin.trim().replace(/\/+$/, '')
+        : String(fallbackOrigin || '').trim().replace(/\/+$/, '');
+    const id = encodeURIComponent(String(targetDeviceId || ''));
+    return id ? `${base}/child/?device_id=${id}` : `${base}/child/`;
+}

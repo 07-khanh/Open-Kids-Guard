@@ -24,6 +24,48 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from agent.service_platform import data_directory
+from agent.setup_wizard import (
+    install_local_cert_explicit,
+    is_cert_trusted_in_windows_stores,
+    is_windows_admin,
+)
+
+
+def inspect_browser_cert_trust(
+    data_dir: Path | None = None,
+    *,
+    run_cmd=subprocess.run,
+    is_windows_override: bool | None = None,
+) -> dict:
+    """Read-only inspection of whether the enrolled family CA cert is trusted by Windows browsers."""
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    target = Path(data_dir) if data_dir is not None else data_directory()
+    ca_path = target / 'trust' / 'ca.pem'
+    if not on_windows:
+        return {'status': 'not_applicable', 'ca_path': str(ca_path), 'fingerprint': ''}
+    try:
+        if not ca_path.is_file():
+            return {'status': 'missing_cert', 'ca_path': str(ca_path), 'fingerprint': ''}
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        cert = x509.load_pem_x509_certificate(ca_path.read_bytes())
+        fp_hex = cert.fingerprint(hashes.SHA256()).hex()
+        fp_colon = ':'.join(fp_hex[i:i + 2] for i in range(0, len(fp_hex), 2))
+    except PermissionError:
+        return {'status': 'needs_admin', 'ca_path': str(ca_path), 'fingerprint': ''}
+    except Exception:
+        return {'status': 'unknown', 'ca_path': str(ca_path), 'fingerprint': ''}
+
+    trusted = is_cert_trusted_in_windows_stores(
+        ca_path,
+        run_cmd=run_cmd,
+        is_windows_override=on_windows,
+    )
+    return {
+        'status': 'trusted' if trusted else 'untrusted',
+        'ca_path': str(ca_path),
+        'fingerprint': fp_colon,
+    }
 
 
 def find_bundled_extension_dir(*, extra_roots: list[Path] | None = None) -> Path | None:
@@ -110,7 +152,14 @@ def launch_extension_guide(
     from tkinter import messagebox, ttk
 
     ext_path = Path(extension_dir).resolve() if extension_dir else find_bundled_extension_dir()
-    portal_url = child_url if child_url is not None else build_child_portal_url(data_dir)
+    if data_dir is not None:
+        target_data_dir: Path | None = Path(data_dir)
+    else:
+        try:
+            target_data_dir = data_directory()
+        except OSError:
+            target_data_dir = None
+    portal_url = child_url if child_url is not None else (build_child_portal_url(target_data_dir) if target_data_dir else '')
 
     root = tk.Tk()
     root.title('OpenGuard Kids — Hướng dẫn cài đặt Tiện ích Trình duyệt')
@@ -185,8 +234,98 @@ def launch_extension_guide(
     # Card 3: Connect to Góc của con & verify status
     conn_card = make_card(tk, body, padx=16, pady=12)
     conn_card.pack(fill='x', pady=(0, 10))
-    tk.Label(conn_card, text='Bước 4–5 · Kết nối với Góc của con & Kiểm tra trạng thái', font=FONTS['section'],
+    tk.Label(conn_card, text='Bước 4–5 · Tin cậy HTTPS trình duyệt, kết nối Góc của con & Kiểm tra trạng thái', font=FONTS['section'],
              fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+
+    # Browser HTTPS trust status (Windows prerequisite for MV3 Service Worker HTTPS sync)
+    if os.name == 'nt':
+        trust_box = tk.Frame(conn_card, bg=COLORS['subtle'], padx=12, pady=8,
+                             highlightthickness=1, highlightbackground=COLORS['border_subtle'])
+        trust_box.pack(fill='x', pady=(0, 8))
+        trust_lbl = tk.Label(trust_box, text='', font=FONTS['body_bold'], bg=COLORS['subtle'],
+                             wraplength=630, justify='left')
+        trust_lbl.pack(anchor='w')
+        trust_hint = tk.Label(trust_box, text='', font=FONTS['caption'], fg=COLORS['text_secondary'],
+                              bg=COLORS['subtle'], wraplength=630, justify='left')
+        trust_hint.pack(anchor='w', pady=(2, 0))
+        trust_btn_host = tk.Frame(trust_box, bg=COLORS['subtle'])
+        trust_btn_host.pack(anchor='w', pady=(6, 0))
+
+        def refresh_trust_panel() -> None:
+            for w in trust_btn_host.winfo_children():
+                w.destroy()
+            info = inspect_browser_cert_trust(target_data_dir)
+            st = info.get('status')
+            if st == 'trusted':
+                trust_box.configure(bg=COLORS['success_soft'], highlightbackground=COLORS['success_border'])
+                trust_lbl.configure(text='✓ Chứng chỉ HTTPS gia đình đã được Windows & Chrome/Edge tin cậy',
+                                    fg=COLORS['success_ink'], bg=COLORS['success_soft'])
+                trust_hint.configure(text='Trình duyệt và tiện ích có thể kết nối trực tiếp tới máy chủ gia đình.',
+                                     bg=COLORS['success_soft'])
+                trust_btn_host.configure(bg=COLORS['success_soft'])
+            elif st == 'untrusted':
+                trust_box.configure(bg=COLORS['amber_soft'], highlightbackground=COLORS['amber_border'])
+                trust_lbl.configure(text='⚠ Trình duyệt chưa tin cậy chứng chỉ HTTPS gia đình',
+                                    fg=COLORS['amber_ink'], bg=COLORS['amber_soft'])
+                trust_hint.configure(
+                    text=(
+                        'Nếu bỏ qua bước này khi cài Agent, Edge/Chrome sẽ báo "Not secure" và tiện ích trình duyệt sẽ không đồng bộ được HTTPS '
+                        '(bộ lọc DNS hệ thống vẫn hoạt động bình thường). Phụ huynh cần xác nhận dấu vân tay SHA-256 rồi cài tin cậy chứng chỉ và khởi động lại trình duyệt.'
+                    ),
+                    bg=COLORS['amber_soft'],
+                )
+                trust_btn_host.configure(bg=COLORS['amber_soft'])
+
+                def do_trust_from_guide() -> None:
+                    if not is_windows_admin():
+                        messagebox.showwarning(
+                            'Cần quyền Quản trị viên',
+                            'Hãy chạy lại "Hướng dẫn Tiện ích" hoặc "Thiết lập OpenGuard Kids" bằng quyền Administrator để cài chứng chỉ gia đình vào kho tin cậy Windows.',
+                        )
+                        return
+                    fp = str(info.get('fingerprint') or '')
+                    if not messagebox.askyesno(
+                        'Xác nhận tin cậy chứng chỉ gia đình',
+                        'Chỉ tiếp tục nếu bạn đã đối chiếu dấu vân tay SHA-256 dưới đây khớp với màn hình Bảng điều khiển Phụ huynh:\n\n'
+                        f'{fp}\n\n'
+                        'Cài chứng chỉ này vào kho tin cậy Windows (trình gỡ cài đặt sẽ tự xóa khi gỡ OGK)?',
+                    ):
+                        return
+                    try:
+                        install_local_cert_explicit(
+                            Path(info['ca_path']),
+                            data_dir=target_data_dir,
+                            fingerprint_confirmed=True,
+                        )
+                        messagebox.showinfo(
+                            'Đã tin cậy chứng chỉ',
+                            'Đã cài chứng chỉ HTTPS gia đình vào Windows.\nHãy đóng hoàn toàn rồi mở lại Microsoft Edge / Chrome trước khi nhấn "Tiện ích" trên Góc của con.',
+                        )
+                        refresh_trust_panel()
+                    except Exception as exc:
+                        messagebox.showerror('Không thể cài chứng chỉ', str(exc))
+
+                make_button(
+                    tk, trust_btn_host, 'Tin cậy chứng chỉ gia đình trên Windows…',
+                    do_trust_from_guide, variant='primary', padx=12, pady=5,
+                ).pack(side='left')
+            elif st == 'needs_admin':
+                trust_box.configure(bg=COLORS['amber_soft'], highlightbackground=COLORS['amber_border'])
+                trust_lbl.configure(text='Chưa kiểm tra được chứng chỉ (cần quyền Quản trị viên)',
+                                    fg=COLORS['amber_ink'], bg=COLORS['amber_soft'])
+                trust_hint.configure(
+                    text='Nếu Edge/Chrome báo "Not secure" hoặc tiện ích báo lỗi HTTPS, phụ huynh hãy mở hướng dẫn này bằng quyền Administrator để tin cậy chứng chỉ gia đình.',
+                    bg=COLORS['amber_soft'],
+                )
+                trust_btn_host.configure(bg=COLORS['amber_soft'])
+            else:
+                trust_lbl.configure(text='Chưa tìm thấy chứng chỉ máy chủ gia đình trong cấu hình Agent.',
+                                    fg=COLORS['text_secondary'], bg=COLORS['subtle'])
+                trust_hint.configure(text='Hãy hoàn tất ghép đôi thiết bị bằng Trình thiết lập OpenGuard Kids trước.',
+                                     bg=COLORS['subtle'])
+
+        refresh_trust_panel()
+
     conn_steps = [
         '1. Đảm bảo phụ huynh đã đặt mã PIN 6–12 chữ số cho thiết bị này trên Bảng điều khiển Phụ huynh.',
         '2. Mở Góc của con trên trình duyệt, đăng nhập bằng mã PIN thiết bị, sau đó nhấn nút "Tiện ích" trên thanh công cụ.',

@@ -285,6 +285,37 @@ def extract_public_trust_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, Path
         raise
 
 
+def is_cert_trusted_in_windows_stores(
+    ca_file: Path,
+    *,
+    run_cmd=subprocess.run,
+    is_windows_override: bool | None = None,
+) -> bool:
+    """Read-only check whether the exact CA certificate exists in LocalMachine\\Root or CurrentUser\\Root."""
+    on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
+    if not on_windows:
+        return False
+    ca_path = Path(ca_file)
+    if not ca_path.is_file():
+        return False
+    try:
+        cert = x509.load_pem_x509_certificate(ca_path.read_bytes())
+        thumbprint_sha1 = cert.fingerprint(hashes.SHA1()).hex().lower()
+    except Exception:
+        return False
+    for args in (
+        ['certutil.exe', '-verifystore', 'Root', thumbprint_sha1],
+        ['certutil.exe', '-user', '-verifystore', 'Root', thumbprint_sha1],
+    ):
+        try:
+            probe = run_cmd(args, check=False, capture_output=True, text=True)
+            if getattr(probe, 'returncode', 1) == 0:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def install_local_cert_explicit(
     ca_file: Path,
     *,
@@ -1084,13 +1115,18 @@ def launch_tk_wizard(
 
         # Optional explicit Windows browser certificate trust (NEVER silent)
         if os.name == 'nt' and summary is not None:
+            if not state['cert_trusted_locally'] and is_cert_trusted_in_windows_stores(summary.ca_file):
+                state['cert_trusted_locally'] = True
             cert_card = make_card(tk, body, padx=16, pady=12)
             cert_card.pack(fill='x')
-            tk.Label(cert_card, text='Tùy chọn: Tin cậy chứng chỉ gia đình trên trình duyệt máy này', font=FONTS['body_bold'],
+            tk.Label(cert_card, text='Khuyến nghị: Tin cậy chứng chỉ gia đình trên trình duyệt máy này', font=FONTS['body_bold'],
                      fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
             tk.Label(
                 cert_card,
-                text='Giúp Chrome/Edge mở Góc của con không báo cảnh báo chứng chỉ tự ký. Chỉ cài khi bạn đã xác nhận SHA-256 ở trên; trình gỡ cài đặt sẽ tự xóa chứng chỉ này.',
+                text=(
+                    'Giúp Chrome/Edge mở Góc của con không báo cảnh báo "Not secure" và là điều kiện cần để Tiện ích Trình duyệt kết nối HTTPS. '
+                    'Chỉ cài khi bạn đã xác nhận SHA-256 ở trên; trình gỡ cài đặt sẽ tự xóa chứng chỉ này.'
+                ),
                 font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=650, justify='left',
             ).pack(anchor='w', pady=(2, 8))
 

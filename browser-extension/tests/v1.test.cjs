@@ -673,4 +673,133 @@ test('F-P1-14: notices render item.ts & blocked_app, offline fetch never starves
     assert.match(domMeta, /\d{2}\/\d{2}, \d{2}:\d{2}/);
 });
 
+test('Phase 8A D2/D3/D5: honest first-install status, stale-origin mismatch & popup reset, TLS/auth errors, and Agent separation', async () => {
+    // 1. Fresh install starts as not_connected (NEVER browser_restarted) and preserves it across worker wakes.
+    const fresh = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}));
+    await fresh.handlers.installed();
+    await fresh.handlers.startup();
+    const freshStatus = await new Promise(resolve => fresh.handlers.message({type: 'get-status'}, {}, resolve));
+    assert.equal(freshStatus.state, 'disconnected');
+    assert.equal(freshStatus.reason, 'not_connected');
+    assert.equal(freshStatus.last_origin, null);
+    assert.equal(freshStatus.trusted_origin, null);
+
+    // 2. Stale persisted last_origin (e.g. old server / gateway 192.168.64.1) rejects 192.168.64.3 cleanly with origin_mismatch
+    //    and zero network fetch, preserving F-P0-04 origin pinning until explicit popup reset.
+    const stale = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}), {
+        initialLocal: {
+            protocol: 'v1',
+            v1Status: {state: 'disconnected', reason: 'browser_restarted', last_origin: 'https://192.168.64.1:8008'},
+        },
+        initialTabs: [{id: 42, url: 'https://192.168.64.3:8008/child/', active: true}],
+    });
+    const callsBefore = stale.calls.length;
+    const mismatch = await stale.connect('https://192.168.64.3:8008', '/child/');
+    assert.deepEqual({...mismatch}, {
+        connected: false,
+        reason: 'origin_mismatch',
+        trusted_origin: 'https://192.168.64.1:8008',
+    });
+    assert.equal(stale.calls.length, callsBefore, 'origin_mismatch must not send token to mismatched origin');
+
+    // Resetting trusted origin from extension popup clears stale origin, re-injects connect.js into new /child/ tab, and allows connecting.
+    const resetRes = await new Promise(resolve => stale.handlers.message({type: 'reset-trusted-origin'}, {url: 'chrome-extension://fixture/notices.html'}, resolve));
+    assert.deepEqual({...resetRes}, {reset: true});
+    assert.equal(stale.local.trustedOrigin, null);
+    assert.equal(stale.local.v1Status.reason, 'not_connected');
+    assert.ok(stale.injected.some(spec => spec.target.tabId === 42), 'reset must re-attach connect.js to open /child/ tab');
+    assert.equal((await stale.connect('https://192.168.64.3:8008', '/child/')).connected, true);
+
+    // 3. Network/TLS failure returns network_or_tls_error and HTTP 401 returns auth_rejected.
+    const tlsFail = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}));
+    tlsFail.setNetworkError(true);
+    assert.deepEqual({...(await tlsFail.connect('https://192.168.64.3:8008', '/child/'))}, {
+        connected: false,
+        reason: 'network_or_tls_error',
+    });
+
+    const authFail = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}));
+    authFail.status(401);
+    assert.deepEqual({...(await authFail.connect('https://192.168.64.3:8008', '/child/'))}, {
+        connected: false,
+        reason: 'auth_rejected',
+    });
+
+    // 4. Worker wake preserves revoked_or_expired_token (does not mislabel as browser_restarted).
+    const revoked = browser('Chrome/100 Edg/100', samplePolicy({server_host: '192.168.64.3'}), {
+        initialLocal: {
+            protocol: 'v1',
+            everConnected: true,
+            trustedOrigin: 'https://192.168.64.3:8008',
+            v1Status: {state: 'disconnected', reason: 'revoked_or_expired_token', last_origin: 'https://192.168.64.3:8008'},
+        },
+    });
+    await revoked.handlers.startup();
+    const revStatus = await new Promise(resolve => revoked.handlers.message({type: 'get-status'}, {}, resolve));
+    assert.equal(revStatus.reason, 'revoked_or_expired_token');
+
+    // 5. notices.js distinguishes first-time not_connected from browser_restarted, exposes reset-origin safely,
+    //    hides reset-origin when managed_origin is enforced, and notes core Agent protection separately.
+    const noticesSource = readFileSync(path.join(extDir, 'notices.js'), 'utf8');
+    const makeEl = (tag = 'div') => ({
+        tag, className: '', textContent: '', hidden: false, disabled: false, href: '', children: [], onclick: null,
+        append(...items) { this.children.push(...items); },
+        replaceChildren(...items) { this.children = [...items]; },
+    });
+    const runPopup = async (statusResp) => {
+        const sent = [];
+        const byId = {
+            '#badge': makeEl('span'), '#status': makeEl('p'), '#detail': makeEl('p'),
+            '#reconnect': makeEl('a'), '#reset-origin': makeEl('button'),
+            '#notices-section': makeEl('section'), '#notices': makeEl('div'),
+        };
+        const ctx = vm.createContext({
+            URL, Date, Promise, Array, String, Number,
+            document: {querySelector: sel => byId[sel] || makeEl(), createElement: tag => makeEl(tag)},
+            chrome: {
+                runtime: {
+                    sendMessage: async msg => {
+                        sent.push(msg);
+                        if (msg.type === 'reset-trusted-origin') return {reset: true};
+                        return statusResp;
+                    },
+                },
+                storage: {session: {get: async () => ({tracking: null})}},
+            },
+            fetch: async () => ({ok: true, json: async () => []}),
+            OGKDesign: {extensionBadges: {}, terminology: {categories: {}, brand: {childPortal: 'Góc của con'}}},
+        });
+        vm.runInContext(noticesSource, ctx);
+        for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+        return {byId, sent};
+    };
+
+    // First-time install: never mentions browser restart, hides reconnect & reset buttons, notes independent Agent protection.
+    const pFresh = await runPopup({state: 'disconnected', reason: 'not_connected', last_origin: null, trusted_origin: null, managed_origin: null});
+    assert.doesNotMatch(pFresh.byId['#detail'].textContent, /vừa khởi động lại/i);
+    assert.match(pFresh.byId['#detail'].textContent, /địa chỉ HTTPS của máy chủ gia đình/i);
+    assert.match(pFresh.byId['#detail'].textContent, /Agent trên máy tính hoạt động độc lập/i);
+    assert.equal(pFresh.byId['#reconnect'].hidden, true);
+    assert.equal(pFresh.byId['#reset-origin'].hidden, true);
+
+    // Stale pinned origin (e.g. 192.168.64.1): shows pinned host on reconnect button AND offers reset-origin button.
+    const pStale = await runPopup({
+        state: 'disconnected', reason: 'browser_restarted',
+        last_origin: 'https://192.168.64.1:8008', trusted_origin: 'https://192.168.64.1:8008', managed_origin: null,
+    });
+    assert.equal(pStale.byId['#reconnect'].hidden, false);
+    assert.match(pStale.byId['#reconnect'].textContent, /192\.168\.64\.1:8008/);
+    assert.equal(pStale.byId['#reset-origin'].hidden, false);
+    await pStale.byId['#reset-origin'].onclick();
+    assert.ok(pStale.sent.some(m => m.type === 'reset-trusted-origin'));
+
+    // Enterprise managed_origin: hides reset-origin button.
+    const pManaged = await runPopup({
+        state: 'disconnected', reason: 'browser_restarted',
+        last_origin: 'https://192.168.64.3:8008', trusted_origin: 'https://192.168.64.3:8008', managed_origin: 'https://192.168.64.3:8008',
+    });
+    assert.equal(pManaged.byId['#reset-origin'].hidden, true);
+});
+
+
 

@@ -2,7 +2,14 @@ import {API, isStaleSessionError, node, pages} from '/assets/v1-api.js';
 import {reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
-import {deviceConnectionState, formatDeviceLabel, formatDeviceName, refreshDeviceStatus} from './device-status.js';
+import {
+    buildRemoteChildPortalUrl,
+    deviceConnectionState,
+    extractValidatedRemoteOrigin,
+    formatDeviceLabel,
+    formatDeviceName,
+    refreshDeviceStatus,
+} from './device-status.js';
 import {BindingViewController, buildInitialPolicyPayload} from './binding-wizard.js';
 import {
     formatTimestamp,
@@ -95,6 +102,7 @@ let latestFilteredReport = null;
 let latestAudit = [];
 let latestRequests = [];
 let latestCommands = [];
+let cachedRemoteChildOrigin = '';
 let activeTab = 'overview';
 const subtabs = {
     reports: 'usage',
@@ -503,7 +511,8 @@ pinModalForm?.addEventListener('submit', event => {
             renderAllOverviewAndReports();
             setPinModalFeedback('Đã lưu mã PIN thành công. Các phiên Góc của con cũ đã được thu hồi; việc bảo vệ trên máy vẫn tiếp tục bình thường.', 'success');
             if (pinModalChildCard && pinModalChildUrl) {
-                pinModalChildUrl.textContent = `${location.origin}/child/?device_id=${encodeURIComponent(devId)}`;
+                const remoteOrigin = await resolveRemoteChildOrigin();
+                pinModalChildUrl.textContent = buildChildPortalUrl(devId, remoteOrigin);
                 pinModalChildCard.hidden = false;
             }
             message('Đã cập nhật mã PIN cho Góc của con.', 'success');
@@ -619,16 +628,37 @@ function updateConnectionBadge() {
     updatePolicySyncBadges();
 }
 
+async function resolveRemoteChildOrigin({forceRefresh = false} = {}) {
+    if (!forceRefresh && cachedRemoteChildOrigin) return cachedRemoteChildOrigin;
+    try {
+        const info = await api.call('server/binding-info');
+        const resolved = extractValidatedRemoteOrigin(info);
+        if (resolved) {
+            cachedRemoteChildOrigin = resolved;
+            return resolved;
+        }
+    } catch {
+        // Fall back to current page origin when server/binding-info is unavailable.
+    }
+    return location.origin;
+}
+
+function buildChildPortalUrl(targetDeviceId, origin = cachedRemoteChildOrigin || location.origin) {
+    return buildRemoteChildPortalUrl(targetDeviceId, origin, location.origin);
+}
+
 function copyChildPortalUrl(targetDeviceId) {
     if (!targetDeviceId) throw Error('Hãy chọn thiết bị trước.');
-    const childUrl = `${location.origin}/child/?device_id=${encodeURIComponent(targetDeviceId)}`;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        return navigator.clipboard.writeText(childUrl).then(
-            () => message(`Đã sao chép liên kết Góc của con: ${childUrl}`, 'success'),
-            () => message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info'),
-        );
-    }
-    message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info');
+    return resolveRemoteChildOrigin().then(origin => {
+        const childUrl = buildChildPortalUrl(targetDeviceId, origin);
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return navigator.clipboard.writeText(childUrl).then(
+                () => message(`Đã sao chép liên kết Góc của con: ${childUrl}`, 'success'),
+                () => message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info'),
+            );
+        }
+        message(`Mở liên kết này trên trình duyệt máy con: ${childUrl}`, 'info');
+    });
 }
 
 async function handleRepairDevice(dev, devName) {
@@ -1037,6 +1067,7 @@ document.querySelector('#logout').onclick = () => run(async () => {
     closeProfileModal();
     closeBindingView({restoreWorkspace: false});
     await api.logout();
+    cachedRemoteChildOrigin = '';
     generation++; deviceGeneration++;
     lastDevicesRenderKey = ''; lastTransparencySig = ''; lastFilteredReportError = '';
     editor.current = null; editor.setDirty(false);

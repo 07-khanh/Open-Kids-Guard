@@ -455,7 +455,9 @@ def build_binding_info(request_url) -> dict[str, Any]:
     urls = resolve_lan_urls(request_url, trust['san_hosts'] if trust else None)
 
     return {
+        'primary_origin': urls['primary_origin'],
         'kids_url': urls['kids_url'],
+        'child_url': f"{urls['primary_origin']}/child/",
         'server_api_url': urls['server_api_url'],
         'lan_hosts': urls['lan_hosts'],
         'trust_configured': trust is not None,

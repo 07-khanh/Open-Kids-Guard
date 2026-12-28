@@ -509,27 +509,41 @@ async function reattachOpenChildBridges() {
 }
 
 async function reconcileV1OnWorkerWake() {
-    const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
+    const stored = await chrome.storage.local.get(["protocol", "v1Status", "everConnected"]);
     if (stored.protocol === "v1") {
         const { tracking } = await chrome.storage.session.get("tracking");
         if (tracking?.protocol !== "v1") {
-            const hadPriorOrigin = Boolean(stored.v1Status?.last_origin);
-            await useAgentEnforcement(hadPriorOrigin ? "browser_restarted" : "not_connected");
+            const prevState = stored.v1Status?.state;
+            const prevReason = stored.v1Status?.reason;
+            const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
+            const hadPriorSession = wasActive || Boolean(stored.everConnected && prevReason === "browser_restarted");
+            const nextReason = wasActive
+                ? "browser_restarted"
+                : (prevState === "disconnected" && prevReason ? prevReason : (hadPriorSession ? "browser_restarted" : "not_connected"));
+            await useAgentEnforcement(nextReason);
         }
     }
     await reattachOpenChildBridges();
 }
 
 async function startup(source = "startup") {
-    const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
+    const stored = await chrome.storage.local.get(["protocol", "v1Status", "everConnected"]);
     if (stored.protocol === "v1") {
         await reattachOpenChildBridges();
         const { tracking } = await chrome.storage.session.get("tracking");
         if (tracking?.protocol === "v1") {
             return syncV1Policy(tracking, { sweepTabs: true });
         }
-        const hadPriorOrigin = Boolean(stored.v1Status?.last_origin);
-        return useAgentEnforcement(source === "startup" && hadPriorOrigin ? "browser_restarted" : "not_connected");
+        const prevState = stored.v1Status?.state;
+        const prevReason = stored.v1Status?.reason;
+        const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
+        if (source === "startup" && (wasActive || stored.everConnected)) {
+            if (prevState === "disconnected" && prevReason && prevReason !== "browser_restarted") {
+                return useAgentEnforcement(prevReason);
+            }
+            return useAgentEnforcement("browser_restarted");
+        }
+        return useAgentEnforcement(prevState === "disconnected" && prevReason ? prevReason : "not_connected");
     }
     return installPolicy({}, null);
 }
@@ -788,16 +802,27 @@ async function reportBlockedAdultHost(tracking, host) {
 }
 
 async function connect(message, sender) {
-    const page = new URL(sender.url);
+    let page;
+    try {
+        page = new URL(sender.url);
+    } catch {
+        return { connected: false, reason: "invalid_origin" };
+    }
     if (message.protocol === "v1") {
         if (page.protocol !== "https:" || page.origin !== message.origin ||
-            !["/child/", "/child/index.html", "/child/v1.html"].includes(page.pathname)) return false;
-        if (!/^[A-Za-z0-9_-]{43}$/.test(message.token)) return false;
+            !["/child/", "/child/index.html", "/child/v1.html"].includes(page.pathname)) {
+            return { connected: false, reason: "invalid_origin" };
+        }
+        if (!/^[A-Za-z0-9_-]{43}$/.test(message.token)) {
+            return { connected: false, reason: "invalid_token" };
+        }
         const trustedOrigin = await resolveTrustedV1Origin();
         if (trustedOrigin) {
-            if (trustedOrigin !== message.origin) return false;
+            if (trustedOrigin !== message.origin) {
+                return { connected: false, reason: "origin_mismatch", trusted_origin: trustedOrigin };
+            }
         } else if (!isAllowedHouseholdOrigin(page)) {
-            return false;
+            return { connected: false, reason: "invalid_origin" };
         }
         const tracking = {
             origin: message.origin,
@@ -809,40 +834,57 @@ async function connect(message, sender) {
             lastSyncAt: null,
             offline: false,
         };
-        const response = await backendRequest(tracking, "/api/v1/extension/status");
-        if (!response.ok) return false;
+        let response;
+        try {
+            response = await backendRequest(tracking, "/api/v1/extension/status");
+        } catch {
+            return { connected: false, reason: "network_or_tls_error" };
+        }
+        if (response.status === 401 || response.status === 403) {
+            return { connected: false, reason: "auth_rejected" };
+        }
+        if (!response.ok) {
+            return { connected: false, reason: "server_error", status: response.status };
+        }
         const statusData = await response.json().catch(() => null);
-        if (!statusData || typeof statusData.device_id !== "string" || !statusData.device_id) return false;
+        if (!statusData || typeof statusData.device_id !== "string" || !statusData.device_id) {
+            return { connected: false, reason: "server_error" };
+        }
         tracking.device_id = statusData.device_id;
         offlineFailures = 0;
         offlineRetryAfter = 0;
         await clearOwnedRulesAndLegacyRuleset();
-        await chrome.storage.local.set({ protocol: "v1", trustedOrigin: message.origin });
+        await chrome.storage.local.set({ protocol: "v1", trustedOrigin: message.origin, everConnected: true });
         await chrome.storage.session.set({ tracking });
         await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
         await syncV1Policy(tracking, { sweepTabs: true });
-        return true;
+        return { connected: true, reason: "connected" };
     }
-    if ((await chrome.storage.local.get("protocol")).protocol === "v1") return false;
-    if (await resolveTrustedV1Origin()) return false;
-    if (!isLoopbackHostname(page.hostname)) return false;
-    if (page.origin !== message.origin || !["/child/", "/child/index.html"].includes(page.pathname)) return false;
-    if (!/^[0-9a-f-]{36}\.[0-9]{1,12}\.[0-9a-f]{64}$/.test(message.token)) return false;
+    if ((await chrome.storage.local.get("protocol")).protocol === "v1") return { connected: false, reason: "invalid_origin" };
+    if (await resolveTrustedV1Origin()) return { connected: false, reason: "origin_mismatch" };
+    if (!isLoopbackHostname(page.hostname)) return { connected: false, reason: "invalid_origin" };
+    if (page.origin !== message.origin || !["/child/", "/child/index.html"].includes(page.pathname)) return { connected: false, reason: "invalid_origin" };
+    if (!/^[0-9a-f-]{36}\.[0-9]{1,12}\.[0-9a-f]{64}$/.test(message.token)) return { connected: false, reason: "invalid_token" };
     const { tracking: old } = await chrome.storage.session.get("tracking");
-    if (old && old.origin !== message.origin) return false;
+    if (old && old.origin !== message.origin) return { connected: false, reason: "origin_mismatch", trusted_origin: old.origin };
     const sameProfile = old?.token.split(".")[0] === message.token.split(".")[0];
     const tracking = sameProfile
         ? { ...old, token: message.token }
         : { origin: message.origin, token: message.token, since: Date.now(), pending: {} };
-    const policyResponse = await backendRequest(tracking, "/web-tracking/policy");
-    if (!policyResponse.ok) return false;
+    let policyResponse;
+    try {
+        policyResponse = await backendRequest(tracking, "/web-tracking/policy");
+    } catch {
+        return { connected: false, reason: "network_or_tls_error" };
+    }
+    if (!policyResponse.ok) return { connected: false, reason: policyResponse.status === 401 ? "auth_rejected" : "server_error" };
     tracking.policy = await policyResponse.json();
-    if (!Array.isArray(tracking.policy.targets)) return false;
+    if (!Array.isArray(tracking.policy.targets)) return { connected: false, reason: "server_error" };
     await installPolicy(tracking.policy, tracking.origin);
     await chrome.storage.session.set({ tracking });
     if (!(await chrome.alarms.get(ALARM))) await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
     await track();
-    return true;
+    return { connected: true, reason: "connected" };
 }
 
 async function resetTrustedOrigin(sender) {
@@ -856,7 +898,7 @@ async function resetTrustedOrigin(sender) {
     stopV1Keepalive();
     await chrome.storage.session.remove("tracking");
     await clearOwnedRulesAndLegacyRuleset();
-    await chrome.storage.local.set({ trustedOrigin: null });
+    await chrome.storage.local.set({ trustedOrigin: null, everConnected: false });
     await persistV1Status({
         state: "disconnected",
         reason: "not_connected",
@@ -868,11 +910,14 @@ async function resetTrustedOrigin(sender) {
         last_origin: null,
         cached_page_protection: false,
     });
+    await reattachOpenChildBridges();
     return { reset: true };
 }
 
 async function getExtensionStatus() {
-    const stored = await chrome.storage.local.get(["protocol", "v1Status"]);
+    const stored = await chrome.storage.local.get(["protocol", "v1Status", "trustedOrigin"]);
+    const managedOrigin = await getManagedTrustedOrigin();
+    const trustedOrigin = await resolveTrustedV1Origin();
     const { tracking } = await chrome.storage.session.get("tracking");
     if (tracking?.protocol === "v1") {
         const evaluator = policyEval();
@@ -880,7 +925,7 @@ async function getExtensionStatus() {
             await handleV1PolicyExpired(tracking);
         }
         const latest = await chrome.storage.local.get("v1Status");
-        return latest.v1Status || {
+        const base = latest.v1Status || {
             state: "connected",
             reason: "active",
             device_id: tracking.device_id || null,
@@ -890,9 +935,17 @@ async function getExtensionStatus() {
             last_origin: tracking.origin || null,
             cached_page_protection: activeV1Enforcement(tracking),
         };
+        return { ...base, trusted_origin: trustedOrigin, managed_origin: Boolean(managedOrigin) };
     }
     if (stored.protocol === "v1" && stored.v1Status) {
-        return { ...stored.v1Status, state: "disconnected", cached_page_protection: false };
+        return {
+            ...stored.v1Status,
+            state: "disconnected",
+            last_origin: stored.v1Status.last_origin || managedOrigin || null,
+            trusted_origin: trustedOrigin,
+            managed_origin: Boolean(managedOrigin),
+            cached_page_protection: false,
+        };
     }
     return {
         state: "disconnected",
@@ -901,7 +954,9 @@ async function getExtensionStatus() {
         policy_version: null,
         expires_at: null,
         last_sync_at: null,
-        last_origin: stored?.v1Status?.last_origin || null,
+        last_origin: stored?.v1Status?.last_origin || managedOrigin || null,
+        trusted_origin: trustedOrigin,
+        managed_origin: Boolean(managedOrigin),
         cached_page_protection: false,
     };
 }
@@ -916,7 +971,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return;
     }
     if (message.type === "connect" && sender.url) {
-        enqueue(() => connect(message, sender)).then(connected => respond({ connected: connected === true }));
+        enqueue(() => connect(message, sender)).then(result => {
+            if (result && typeof result === "object") {
+                respond({
+                    connected: result.connected === true,
+                    reason: result.reason || (result.connected ? "connected" : "rejected"),
+                    ...(result.trusted_origin ? { trusted_origin: result.trusted_origin } : {}),
+                });
+            } else {
+                respond({ connected: result === true, reason: result === true ? "connected" : "rejected" });
+            }
+        });
         return true;
     }
     if (message.type === "reset-trusted-origin") {

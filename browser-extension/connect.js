@@ -60,8 +60,16 @@
                 token, protocol
             });
             if (response?.connected === true) {
+                delete document.documentElement.dataset.mmtWebTrackingReason;
+                delete document.documentElement.dataset.mmtWebTrackingTrustedOrigin;
                 document.documentElement.dataset.mmtWebTracking = "connected";
             } else if (document.documentElement.dataset.mmtWebTracking !== "connected") {
+                if (typeof response?.reason === "string" && response.reason) {
+                    document.documentElement.dataset.mmtWebTrackingReason = response.reason;
+                }
+                if (typeof response?.trusted_origin === "string" && response.trusted_origin) {
+                    document.documentElement.dataset.mmtWebTrackingTrustedOrigin = response.trusted_origin;
+                }
                 document.documentElement.dataset.mmtWebTracking = "rejected";
             }
         } catch (error) {
