@@ -143,7 +143,7 @@ begin
   begin
     WizardForm.WelcomeLabel1.Caption := ExpandConstant('{cm:UpgradeWelcomeTitle}');
     WizardForm.WelcomeLabel2.Caption := ExpandConstant('{cm:UpgradeWelcomeBody}');
-    WizardForm.ReadyLabel1.Caption := ExpandConstant('{cm:UpgradeReadyBody}');
+    WizardForm.ReadyLabel.Caption := ExpandConstant('{cm:UpgradeReadyBody}');
     WizardForm.FinishedHeadingLabel.Caption := ExpandConstant('{cm:UpgradeFinishTitle}');
     WizardForm.FinishedLabel.Caption := ExpandConstant('{cm:UpgradeFinishBody}');
   end;
