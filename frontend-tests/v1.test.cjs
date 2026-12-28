@@ -1761,9 +1761,51 @@ test('Phase 4B.1 UI/UX final polish: human durations, Windows Terminal, concrete
             },
         },
     });
-    assert.match(quotaAndDomainAudit.title, /Đổi giới hạn ngày thường: 120 → 200 phút/);
+    assert.match(quotaAndDomainAudit.title, /Đổi giới hạn ngày thường: 120 phút → 200 phút/);
     assert.equal(quotaAndDomainAudit.items.some(c => c.label === 'Trang web wikipedia.org' && c.before === 'Chặn' && c.after === 'Cho phép'), true);
     assert.equal(quotaAndDomainAudit.items.some(c => c.label === 'Lịch sử dụng (Thứ 2)' && /giờ\/tuần/.test(c.after)), true);
+
+    // Non-repetitive request_reviewed audit title (never "Đã từ chối yêu cầu · Từ chối yêu cầu")
+    const deniedReqAudit = describeAuditEntry({
+        action: 'request_reviewed',
+        before: {request_status: 'pending'},
+        after: {request_status: 'denied', command_action: 'deny'},
+    });
+    assert.equal(deniedReqAudit.title, 'Đã từ chối yêu cầu');
+    assert.equal(deniedReqAudit.items.length, 0);
+
+    // Single-change audit omits duplicate before/after box; multi-change collapses into expandable detail
+    const {renderAuditHistory, renderUnifiedRequestsInbox} = await moduleAt('parent-app/parent-views.js');
+    const singleAuditEl = new Element('div');
+    renderAuditHistory(singleAuditEl, [{
+        ts: '2026-12-28T16:45:00Z',
+        actor: {role: 'parent'},
+        source_ip: '192.168.64.3',
+        action: 'policy_changed',
+        before: {policy: {policy_version: 1, daily_quotas: {weekday_seconds: 12000, weekend_seconds: 7200}, weekly_schedule: '1'.repeat(336), app_rules: [], domain_rules: [], category_rules: [], app_group_rules: [], nt6_allowlist: {school_portals: []}}},
+        after: {policy: {policy_version: 2, daily_quotas: {weekday_seconds: 24000, weekend_seconds: 7200}, weekly_schedule: '1'.repeat(336), app_rules: [], domain_rules: [], category_rules: [], app_group_rules: [], nt6_allowlist: {school_portals: []}}},
+    }], {childName: 'b'});
+    const walkAudit = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walkAudit(n) : [])];
+    assert.match(singleAuditEl.textContent, /Đổi giới hạn ngày thường: 200 phút → 400 phút/);
+    assert.equal(walkAudit(singleAuditEl).some(el => (el.attributes?.class || '').includes('audit-changes-list')), false, 'Single self-evident audit change must not repeat a second before/after box');
+
+    // Newest-first Child Request ordering in "all" filter (pending prioritized, then newest decided first)
+    const reqHolder = new Element('div');
+    renderUnifiedRequestsInbox(reqHolder, {
+        filter: 'all',
+        childName: 'b',
+        requests: [
+            {request_id: 'r1', status: 'approved', reason: 'Oldest 10:42', created_at: '2026-12-28T03:42:00Z', decided_at: '2026-12-28T03:44:00Z'},
+            {request_id: 'r2', status: 'approved', reason: 'Middle 10:52', created_at: '2026-12-28T03:52:00Z', decided_at: '2026-12-28T03:52:00Z'},
+            {request_id: 'r3', status: 'denied', reason: 'Newest 23:46', created_at: '2026-12-28T16:46:00Z', decided_at: '2026-12-28T16:47:00Z'},
+            {request_id: 'r4', status: 'pending', reason: 'Pending 09:00', created_at: '2026-12-28T02:00:00Z'},
+        ],
+        onSubmitReview: () => {},
+    });
+    const renderedMsgs = walkAudit(reqHolder)
+        .filter(el => (el.attributes?.class || '').includes('inbox-child-message'))
+        .map(el => el.textContent);
+    assert.deepEqual(renderedMsgs, ['Pending 09:00', 'Newest 23:46', 'Middle 10:52', 'Oldest 10:42']);
 
     // Honest generic fallback when historical audit lacks before/after policy detail
     const legacyAudit = describeAuditEntry({

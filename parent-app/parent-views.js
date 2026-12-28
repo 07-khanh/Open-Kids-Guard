@@ -15,6 +15,7 @@ import {
     formatViShortDate,
     friendlyAppName,
     friendlyDuration,
+    normalizeFriendlyAppLabel,
 } from '/assets/v1-reports.js';
 import {deviceConnectionState, formatDeviceName} from './device-status.js';
 import {formatCommandAction, renderCommandBadge, renderOnboardingGuide} from './onboarding-guide.js';
@@ -131,11 +132,7 @@ export function isSystemOrInternalApp(subject) {
 }
 
 function normalizeReportAppLabel(item) {
-    const rawDisp = String(item?.display_name || '').trim();
-    const procLower = String(item?.subject || '').trim().toLowerCase();
-    if (procLower === 'putty.exe' && /^putty\s+suite$/i.test(rawDisp)) return 'PuTTY';
-    if (rawDisp) return rawDisp;
-    return friendlyAppName(item?.subject);
+    return normalizeFriendlyAppLabel(item?.display_name, item?.subject);
 }
 
 function buildAppDisambiguationInfo(items) {
@@ -489,13 +486,13 @@ export function renderOverview({
     if (isFirstTimeSetup) return;
 
     if (contextSubEl) {
-        const devName = formatDeviceName(selectedDevice, devices, childName);
-        const nameHasChild = childName && devName.toLowerCase().includes(childName.trim().toLowerCase());
-        contextSubEl.textContent = selectedDevice
-            ? (conn.state === 'offline'
-                ? `${devName} · Đồng bộ gần nhất ${formatTimestamp(selectedDevice.last_seen)}`
-                : (childName && !nameHasChild ? `${devName} · ${childName}` : devName))
-            : '';
+        if (selectedDevice && conn.state === 'offline') {
+            contextSubEl.hidden = false;
+            contextSubEl.textContent = `Đồng bộ gần nhất ${formatTimestamp(selectedDevice.last_seen)}`;
+        } else {
+            contextSubEl.hidden = true;
+            contextSubEl.textContent = '';
+        }
     }
 
     if (quickControlsEl) {
@@ -593,10 +590,12 @@ export function renderOverview({
                 node('span', 'Trạng thái thiết bị', {class: 'kpi-label'}),
                 node('span', conn.label, {class: 'kpi-value', style: 'font-size:18px;'}),
                 badgesRow,
-                node('p', selectedDevice?.last_seen
-                    ? `Kết nối gần nhất: ${formatTimestamp(selectedDevice.last_seen)}`
-                    : 'Thiết bị chưa gửi tín hiệu đầu tiên.', {class: 'kpi-meta'}),
             );
+            if (conn.state !== 'online') {
+                devCard.append(node('p', selectedDevice?.last_seen
+                    ? `Kết nối gần nhất: ${formatTimestamp(selectedDevice.last_seen)}`
+                    : 'Chưa kết nối lần đầu.', {class: 'kpi-meta'}));
+            }
             quotaCardsEl.append(devCard);
 
             // KPI 3: Blocked Events
@@ -613,8 +612,10 @@ export function renderOverview({
                 blockedCard.append(
                     node('span', `Lượt chặn (${report?.days || 7} ngày)`, {class: 'kpi-label'}),
                     node('span', `${blockedTotal} lượt`, {class: 'kpi-value'}),
-                    node('p', `Hôm nay: ${todayBlocked} lượt`, {class: 'kpi-meta'}),
                 );
+                if (todayBlocked > 0) {
+                    blockedCard.append(node('p', `Hôm nay: ${todayBlocked} lượt`, {class: 'kpi-meta'}));
+                }
             }
             const blkAction = node('div', undefined, {class: 'kpi-action-row'});
             const blkBtn = node('button', 'Xem chi tiết →', {type: 'button', class: 'link-btn', style: 'padding-left:0;'});
@@ -1094,44 +1095,59 @@ export function renderActivityReports(container, {
 
             if (bNavs.length || bDns.length || totalRawDns > 0 || syncedAt) {
                 const techDetails = node('details', undefined, {class: 'tech-details'});
-                techDetails.append(node('summary', 'Chi tiết kỹ thuật · Phân tách trình duyệt & DNS'));
-                const metaParts = [];
-                if (syncedAt) metaParts.push(`Đồng bộ gần nhất: ${formatTimestamp(syncedAt)}`);
-                metaParts.push(`Điều hướng trình duyệt: ${totalBlockedNavs}`);
-                metaParts.push(`Đợt chặn DNS (gộp 30 giây): ${totalBlockedDns}${totalRawDns > totalBlockedDns ? ` (${totalRawDns} truy vấn thô)` : ''}`);
-                techDetails.append(node('p', metaParts.join(' · '), {class: 'muted', style: 'margin-bottom:10px;'}));
+                techDetails.append(node('summary', 'Chi tiết chặn trang web'));
+
+                const summaryStrip = node('div', undefined, {class: 'tech-summary-strip'});
+                const makeTechStat = (label, val, sub) => {
+                    const box = node('div', undefined, {class: 'tech-summary-stat'});
+                    box.append(node('span', label, {class: 'tech-summary-label'}), node('strong', val, {class: 'tech-summary-val'}));
+                    if (sub) box.append(node('span', sub, {class: 'tech-summary-sub'}));
+                    return box;
+                };
+                summaryStrip.append(
+                    makeTechStat('Điều hướng trình duyệt bị chặn', `${totalBlockedNavs} lượt`, 'Xác nhận từ tiện ích trình duyệt'),
+                    makeTechStat(
+                        'Yêu cầu DNS bị chặn',
+                        `${totalBlockedDns} đợt`,
+                        totalRawDns > totalBlockedDns ? `Gộp 30 giây · ${totalRawDns} truy vấn thô` : 'Gộp theo đợt 30 giây',
+                    ),
+                );
+                if (syncedAt) {
+                    summaryStrip.append(makeTechStat('Đồng bộ gần nhất:', formatTimestamp(syncedAt), ''));
+                }
+                techDetails.append(
+                    summaryStrip,
+                    node('p', 'Yêu cầu DNS có thể phát sinh từ kết nối nền hoặc gợi ý trước của trình duyệt (không nhất thiết là truy cập chủ động) và được thống kê tách biệt để tránh cộng trùng với lượt chặn trình duyệt.', {class: 'muted', style: 'margin:8px 0 0;font-size:12px;'}),
+                );
 
                 if (bNavs.length || bDns.length) {
-                    const detailGrid = node('div', undefined, {class: 'charts', style: 'margin:0;'});
+                    const perDomain = node('details', undefined, {class: 'rule-details', style: 'margin-top:10px;'});
+                    perDomain.append(node('summary', 'Xem chi tiết theo từng tên miền'));
+                    const detailGrid = node('div', undefined, {class: 'charts', style: 'margin:8px 0 0;'});
                     if (bNavs.length) {
                         const navSec = node('div', undefined, {class: 'tech-subpanel'});
                         navSec.append(
-                            node('h3', 'Điều hướng trình duyệt bị chặn (xác nhận)', {style: 'margin-top:0;'}),
-                            node('p', 'Ghi nhận trực tiếp khi tiện ích trình duyệt chặn trang web đang mở.', {class: 'muted', style: 'margin-bottom:8px;'}),
-                            buildUnifiedRankList(bNavs, {
-                                valueFn: r => r.count,
-                                formatFn: c => `${c} lượt mở`,
-                                tone: 'danger',
-                                emptyText: 'Chưa có lượt chặn điều hướng trình duyệt.',
-                            }),
+                            node('h3', 'Điều hướng trình duyệt', {style: 'margin:0 0 8px;font-size:13.5px;'}),
+                            responsiveTable(
+                                ['Tên miền', 'Lượt mở'],
+                                bNavs.map(r => [r.subject, `${r.count} lượt`]),
+                            ),
                         );
                         detailGrid.append(navSec);
                     }
                     if (bDns.length) {
                         const dnsSec = node('div', undefined, {class: 'tech-subpanel'});
                         dnsSec.append(
-                            node('h3', 'Yêu cầu DNS bị chặn (mức mạng)', {style: 'margin-top:0;'}),
-                            node('p', 'Gộp theo từng đợt 30 giây mỗi tên miền; bao gồm cả truy vấn nền và gợi ý trước của trình duyệt.', {class: 'muted', style: 'margin-bottom:8px;'}),
-                            buildUnifiedRankList(bDns, {
-                                valueFn: r => r.count,
-                                formatFn: c => `${c} đợt`,
-                                tone: 'amber',
-                                emptyText: 'Chưa có yêu cầu DNS bị chặn.',
-                            }),
+                            node('h3', 'Yêu cầu DNS mức mạng', {style: 'margin:0 0 8px;font-size:13.5px;'}),
+                            responsiveTable(
+                                ['Tên miền', 'Đợt chặn (30 giây)'],
+                                bDns.map(r => [r.subject, `${r.count} đợt`]),
+                            ),
                         );
                         detailGrid.append(dnsSec);
                     }
-                    techDetails.append(detailGrid);
+                    perDomain.append(detailGrid);
+                    techDetails.append(perDomain);
                 }
                 container.append(techDetails);
             }
@@ -1150,7 +1166,19 @@ export function renderUnifiedRequestsInbox(container, {
     onSubmitReview,
 }) {
     container.replaceChildren();
-    const all = [...(requests || [])].reverse();
+    const toEpochMs = value => {
+        if (typeof value === 'number') return value > 1e12 ? value : value * 1000;
+        const parsed = Date.parse(value || '');
+        return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const all = [...(requests || [])].sort((a, b) => {
+        if (filter === 'all') {
+            const aPend = a.status === 'pending' ? 1 : 0;
+            const bPend = b.status === 'pending' ? 1 : 0;
+            if (aPend !== bPend) return bPend - aPend;
+        }
+        return toEpochMs(b.created_at) - toEpochMs(a.created_at);
+    });
     const filtered = all.filter(row => {
         if (filter === 'pending') return row.status === 'pending';
         if (filter === 'approved') return row.status === 'approved';
@@ -1160,10 +1188,10 @@ export function renderUnifiedRequestsInbox(container, {
 
     if (!filtered.length) {
         const emptyByFilter = {
-            pending: 'Hiện không có yêu cầu nào đang chờ duyệt.',
-            approved: 'Chưa có yêu cầu nào được duyệt.',
-            closed: 'Chưa có yêu cầu nào bị từ chối hoặc đã phản hồi.',
-            all: 'Con chưa gửi yêu cầu nào. Khi con xin thêm giờ hoặc báo chặn nhầm, yêu cầu sẽ xuất hiện tại đây.',
+            pending: 'Không có yêu cầu đang chờ.',
+            approved: 'Chưa có yêu cầu được duyệt.',
+            closed: 'Chưa có yêu cầu đã từ chối hoặc phản hồi.',
+            all: 'Con chưa gửi yêu cầu nào.',
         };
         container.append(node('p', emptyByFilter[filter] || emptyByFilter.all, {class: 'empty-state'}));
         return;
@@ -1362,7 +1390,8 @@ export function renderDevicesList(container, {
         head.append(titleLeft, node('span', conn.label, {class: `badge ${connCls}`}));
         card.append(head);
 
-        const rows = node('div', undefined, {class: 'device-status-grid'});
+        const hasPendingCmds = (dev.pending_commands_count || 0) > 0;
+        const rows = node('div', undefined, {class: `device-status-grid${hasPendingCmds ? ' has-4' : ''}`});
         const addRow = (k, vNode) => {
             const r = node('div', undefined, {class: 'device-status-cell'});
             r.append(node('span', k, {class: 'device-status-key'}), vNode instanceof Node ? vNode : node('span', String(vNode), {class: 'device-status-val'}));
@@ -1545,12 +1574,13 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
         const meta = node('div', `${info.actorLabel} · ${targetScope}`, {class: 'audit-item-meta'});
 
         item.append(head);
-        if (info.summary) {
+        if (info.summary && info.summary !== info.title) {
             item.append(node('p', info.summary, {class: 'audit-timeline-summary'}));
         }
         item.append(meta);
 
-        if (info.items.length) {
+        const showDetailedChanges = info.items.length > 1 || (info.items.length === 1 && !info.selfEvident);
+        if (showDetailedChanges) {
             const changesWrap = node('div', undefined, {class: 'audit-changes-list'});
             for (const change of info.items) {
                 const line = node('div', undefined, {class: 'audit-change-row'});
@@ -1566,7 +1596,16 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
                 line.append(vals);
                 changesWrap.append(line);
             }
-            item.append(changesWrap);
+            if (info.items.length > 1) {
+                const multiDetails = node('details', undefined, {class: 'rule-details audit-changes-details'});
+                multiDetails.append(
+                    node('summary', `Xem chi tiết ${info.items.length} thay đổi`),
+                    changesWrap,
+                );
+                item.append(multiDetails);
+            } else {
+                item.append(changesWrap);
+            }
         }
 
         const details = node('details', undefined, {class: 'rule-details audit-tech-details'});

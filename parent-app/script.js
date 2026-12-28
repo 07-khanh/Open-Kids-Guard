@@ -358,6 +358,7 @@ document.querySelectorAll('[data-quota-field]').forEach(btn => {
         const field = policyForm?.elements?.[btn.dataset.quotaField];
         if (!field) return;
         field.value = btn.dataset.quotaVal;
+        editor.syncQuotaPresetChips();
         editor.setDirty(true);
     });
 });

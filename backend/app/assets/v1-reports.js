@@ -136,6 +136,14 @@ export function friendlyAppName(processName) {
     return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
+export function normalizeFriendlyAppLabel(displayName, processName) {
+    const rawDisp = String(displayName || '').trim();
+    const procLower = String(processName || '').trim().toLowerCase();
+    if (procLower === 'putty.exe' && /^putty\s+suite$/i.test(rawDisp)) return 'PuTTY';
+    if (rawDisp) return rawDisp;
+    return friendlyAppName(processName);
+}
+
 const CATEGORY_LABELS = OGK_TERMS.categories;
 
 const GROUP_LABELS = OGK_TERMS.appGroups;
@@ -254,6 +262,7 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
     const items = [];
     const headlines = [];
     let summary = '';
+    let selfEvident = false;
     const version = after?.policy?.policy_version ?? null;
     const prevVersion = before?.policy?.policy_version ?? null;
 
@@ -278,11 +287,11 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
                 const oldWd = Math.round((oldPol.daily_quotas?.weekday_seconds || 0) / 60);
                 const oldWe = Math.round((oldPol.daily_quotas?.weekend_seconds || 0) / 60);
                 if (oldWd !== newWd) {
-                    headlines.push(`Đổi giới hạn ngày thường: ${oldWd} → ${newWd} phút`);
+                    headlines.push(`Đổi giới hạn ngày thường: ${oldWd} phút → ${newWd} phút`);
                     items.push({label: 'Giới hạn ngày thường', before: `${oldWd} phút`, after: `${newWd} phút`});
                 }
                 if (oldWe !== newWe) {
-                    headlines.push(`Đổi giới hạn cuối tuần: ${oldWe} → ${newWe} phút`);
+                    headlines.push(`Đổi giới hạn cuối tuần: ${oldWe} phút → ${newWe} phút`);
                     items.push({label: 'Giới hạn cuối tuần', before: `${oldWe} phút`, after: `${newWe} phút`});
                 }
                 const changedDays = diffScheduleDays(oldPol.weekly_schedule, newPol.weekly_schedule);
@@ -366,6 +375,7 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
                 if (headlines.length === 1) {
                     title = headlines[0];
                     summary = '';
+                    selfEvident = items.length === 1;
                 } else if (headlines.length > 1) {
                     title = headlines.slice(0, 2).join(' · ') + (headlines.length > 2 ? ` (+${headlines.length - 2})` : '');
                     summary = '';
@@ -375,35 +385,45 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
                 }
             }
         } else {
-            summary = 'Cập nhật quy tắc sử dụng (không lưu chi tiết trước/sau)';
+            summary = 'Không lưu chi tiết trước/sau cho bản ghi cũ này.';
         }
     } else if (action === 'override_granted') {
         if (after?.grant_seconds) {
             const mins = Math.round(after.grant_seconds / 60);
             title = `Tặng thêm +${mins} phút hôm nay`;
             summary = '';
-            items.push({label: 'Thời gian tặng thêm', before: null, after: `+${mins} phút (hết hạn cuối ngày)`});
+            selfEvident = true;
         } else if (after?.schedule_expires_at) {
             const until = formatViDateTime(after.schedule_expires_at);
             title = `Cho phép dùng ngoài lịch đến ${until}`;
             summary = '';
-            items.push({label: 'Ngoại lệ lịch sử dụng', before: 'Theo lịch cố định', after: `Mở đến ${until}`});
+            selfEvident = true;
         }
     } else if (action === 'command_issued') {
         const cmdName = CMD_NAMES[after?.command_action] || after?.command_action || 'Lệnh điều khiển';
         title = `Gửi lệnh: ${cmdName}`;
         summary = '';
+        selfEvident = true;
     } else if (action === 'request_reviewed') {
-        const prevSt = REQUEST_STATUS[before?.request_status]?.[0] || 'Đang chờ';
-        const nextSt = REQUEST_STATUS[after?.request_status]?.[0] || 'Đã xử lý';
-        const act = after?.command_action ? (CMD_NAMES[after.command_action] || after.command_action) : '';
-        title = act ? `${nextSt} yêu cầu · ${act}` : `Phản hồi yêu cầu của con (${nextSt})`;
+        const nextStatusKey = after?.request_status || '';
+        const cmdKey = after?.command_action || '';
+        if (nextStatusKey === 'denied' || cmdKey === 'deny') {
+            title = 'Đã từ chối yêu cầu';
+        } else if (nextStatusKey === 'answered' || cmdKey === 'reply') {
+            title = 'Đã phản hồi yêu cầu';
+        } else if (nextStatusKey === 'approved') {
+            const cmdLabel = cmdKey ? (CMD_NAMES[cmdKey] || '') : '';
+            title = cmdLabel ? `Đã duyệt yêu cầu · ${cmdLabel}` : 'Đã duyệt yêu cầu';
+        } else {
+            const nextSt = REQUEST_STATUS[nextStatusKey]?.[0] || 'Đã xử lý';
+            title = `Phản hồi yêu cầu (${nextSt})`;
+        }
         summary = '';
-        items.push({label: 'Trạng thái yêu cầu', before: prevSt, after: act ? `${nextSt} · ${act}` : nextSt});
+        selfEvident = true;
     } else if (action === 'credentials_reset') {
         const targetDev = deviceLabelFn && after?.device_id ? deviceLabelFn(after.device_id) : '';
         title = targetDev ? `Cập nhật mã PIN Góc của con (${targetDev})` : 'Cập nhật mã PIN Góc của con';
-        summary = 'Đã thu hồi các phiên Góc của con cũ để bảo mật.';
+        summary = 'Đã thu hồi các phiên Góc của con cũ.';
     } else if (action === 'device_enrolled') {
         title = 'Kết nối thiết bị mới';
         summary = '';
@@ -412,7 +432,7 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
         summary = '';
     } else if (action === 'pairing_created') {
         title = 'Tạo mã kết nối thiết bị';
-        summary = 'Mã dùng một lần (hiệu lực 10 phút).';
+        summary = '';
     } else if (action === 'child_created') {
         title = 'Tạo hồ sơ của con';
         summary = '';
@@ -425,8 +445,9 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
 
     return {
         title,
-        summary,
+        summary: summary || title,
         items,
+        selfEvident,
         version,
         prevVersion,
         actorLabel: ROLE_LABELS[row?.actor?.role] || row?.actor?.role || 'Hệ thống',

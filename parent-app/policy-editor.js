@@ -1,5 +1,5 @@
 import {node} from '/assets/v1-api.js';
-import {formatViDateTime, friendlyAppName, friendlyDuration} from '/assets/v1-reports.js';
+import {formatViDateTime, friendlyAppName, friendlyDuration, normalizeFriendlyAppLabel} from '/assets/v1-reports.js';
 import {OGK_TERMS} from '/assets/ogk-terminology.js';
 
 const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
@@ -259,6 +259,9 @@ export class PolicyEditor {
         if (form && typeof form.addEventListener === 'function') {
             form.addEventListener('input', event => {
                 if (event.target?.id && ['app-search', 'domain-search', 'inventory-app-search'].includes(event.target.id)) return;
+                if (event.target?.name === 'weekday' || event.target?.name === 'weekend') {
+                    this.syncQuotaPresetChips();
+                }
                 this.setDirty(true);
             });
             form.addEventListener('change', event => {
@@ -293,9 +296,23 @@ export class PolicyEditor {
         const sha = String(sha256 || '').trim().toLowerCase();
         if (sha) {
             const found = (this._deviceInventory.apps || []).find(item => String(item.sha256 || '').toLowerCase() === sha);
-            if (found?.display_name) return found.display_name;
+            if (found?.display_name) return normalizeFriendlyAppLabel(found.display_name, processName);
         }
-        return friendlyAppName(processName);
+        return normalizeFriendlyAppLabel('', processName);
+    }
+
+    syncQuotaPresetChips() {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        const buttons = document.querySelectorAll('[data-quota-field]');
+        if (!buttons || !buttons.length) return;
+        buttons.forEach(btn => {
+            const fieldName = btn.dataset?.quotaField || btn.getAttribute?.('data-quota-field');
+            const targetVal = btn.dataset?.quotaVal || btn.getAttribute?.('data-quota-val');
+            const currentVal = String(this.form?.elements?.[fieldName]?.value ?? '').trim();
+            const isMatch = currentVal !== '' && currentVal === String(targetVal);
+            if (btn.classList) btn.classList.toggle('is-active', isMatch);
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+        });
     }
 
     renderDetectedApps() {
@@ -392,7 +409,7 @@ export class PolicyEditor {
             // Count display-name collisions so we only reveal identifiers when disambiguation is needed
             const displayCounts = new Map();
             for (const item of filtered) {
-                const d = String(item.display_name || friendlyAppName(item.process_name)).trim().toLowerCase();
+                const d = normalizeFriendlyAppLabel(item.display_name, item.process_name).trim().toLowerCase();
                 displayCounts.set(d, (displayCounts.get(d) || 0) + 1);
             }
 
@@ -403,7 +420,7 @@ export class PolicyEditor {
                 const alreadyConfigured = configuredShas.has(sha);
                 const oldShaForName = !alreadyConfigured ? configuredByName.get(proc.toLowerCase()) : null;
                 const isChangedHash = Boolean(oldShaForName && oldShaForName !== sha);
-                const dispTitle = item.display_name || friendlyAppName(proc);
+                const dispTitle = normalizeFriendlyAppLabel(item.display_name, proc);
                 const needsDisambig = Boolean(item.duplicate_name || isChangedHash || (displayCounts.get(dispTitle.trim().toLowerCase()) || 0) > 1);
 
                 const rowWrap = node('div', undefined, {class: `picker-app-item${this._configuringSha === sha ? ' is-configuring' : ''}`});
@@ -456,6 +473,7 @@ export class PolicyEditor {
                 // Inline quick-config drawer when parent picks "Tùy chỉnh"
                 if (!alreadyConfigured && !isChangedHash && this._configuringSha === sha) {
                     const cfg = node('div', undefined, {class: 'picker-config-panel'});
+                    const cfgGrid = node('div', undefined, {class: 'picker-config-grid'});
                     const actSel = select(actions, 'allow');
                     actSel.setAttribute('aria-label', 'Quy tắc cho ứng dụng');
                     const grpSel = select(['', ...appGroups], '');
@@ -475,8 +493,16 @@ export class PolicyEditor {
                     syncCfgLim();
 
                     const actField = node('label', 'Quy tắc'); actField.append(actSel);
-                    const grpField = node('label', 'Nhóm'); grpField.append(grpSel);
+                    const grpField = node('label', 'Nhóm ứng dụng'); grpField.append(grpSel);
                     const limField = node('label', 'Giới hạn (phút/ngày)'); limField.append(limInput);
+                    cfgGrid.append(actField, grpField, limField);
+
+                    const cfgActions = node('div', undefined, {class: 'picker-config-actions'});
+                    const cancelCfg = node('button', 'Hủy', {type: 'button', class: 'btn-secondary btn-sm'});
+                    cancelCfg.onclick = () => {
+                        this._configuringSha = '';
+                        this.renderDetectedApps();
+                    };
                     const addConfirm = node('button', 'Thêm quy tắc', {type: 'button', class: 'btn-sm'});
                     addConfirm.onclick = () => {
                         const limitSec = actSel.value === 'allow' && limInput.value !== ''
@@ -491,7 +517,8 @@ export class PolicyEditor {
                             daily_limit_seconds: limitSec,
                         });
                     };
-                    cfg.append(actField, grpField, limField, addConfirm);
+                    cfgActions.append(cancelCfg, addConfirm);
+                    cfg.append(cfgGrid, cfgActions);
                     rowWrap.append(cfg);
                 }
                 listEl.append(rowWrap);
@@ -916,6 +943,7 @@ export class PolicyEditor {
             const tech = node('details', undefined, {class: 'rule-details', style: 'margin-top:8px;'});
             tech.append(node('summary', 'Chi tiết kỹ thuật'));
             const body = node('div', undefined, {class: 'safesearch-tech-body'});
+            body.append(node('p', 'Lọc kết quả tìm kiếm không phù hợp qua DNS khi thiết bị áp dụng quy tắc.', {class: 'muted', style: 'margin:0 0 4px;'}));
             for (const t of techLines) {
                 const line = node('div', undefined, {class: 'safesearch-tech-item'});
                 line.append(node('strong', `${t.title}: `));
@@ -1045,11 +1073,11 @@ export class PolicyEditor {
                 const emptyText = rows.length
                     ? 'Không có quy tắc nào khớp với bộ lọc.'
                     : (kind === 'app'
-                        ? 'Chưa có quy tắc ứng dụng nào. Nhấn "+ Thêm ứng dụng" để bắt đầu.'
+                        ? 'Chưa có quy tắc ứng dụng nào.'
                         : kind === 'domain'
-                            ? 'Chưa có quy tắc trang web riêng. Các trang web đang áp dụng theo Nhóm nội dung.'
-                            : 'Chưa đặt giới hạn riêng theo nhóm ứng dụng.');
-                holder.append(node('p', emptyText, {class: 'empty-state'}));
+                            ? 'Chưa có quy tắc trang web riêng.'
+                            : 'Chưa có giới hạn theo nhóm.');
+                holder.append(node('p', emptyText, {class: kind === 'app_group' ? 'empty-state-compact' : 'empty-state'}));
             } else if (kind === 'app') {
                 // Count display names across rows so identifiers appear only when disambiguation is needed
                 const nameFreq = new Map();
@@ -1298,6 +1326,7 @@ export class PolicyEditor {
         this.rules('#domain-rules', p.domain_rules || [], 'domain');
         this.rules('#category-rules', p.category_rules, 'category');
         this.renderDetectedApps();
+        this.syncQuotaPresetChips();
         this.setDirty(false);
     }
 

@@ -38,7 +38,6 @@
       <div class="modal-head">
         <div>
           <h2 id="profile-modal-title">Hồ sơ của con</h2>
-          <p class="section-sub">Mỗi con có lịch sử dụng, quy tắc và báo cáo riêng.</p>
         </div>
         <button id="profile-modal-close" type="button" class="icon-close-btn" aria-label="Đóng hộp thoại">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -126,7 +125,6 @@
       <div class="modal-head">
         <div>
           <h2 id="add-app-modal-title">Thêm ứng dụng</h2>
-          <p class="section-sub">Chọn ứng dụng trên thiết bị để tạo quy tắc.</p>
         </div>
         <div class="modal-head-actions">
           <button type="button" id="refresh-device-apps-btn" class="btn-secondary btn-sm">Làm mới</button>
@@ -391,25 +389,33 @@
               <div class="section-head">
                 <h2>Giới hạn thời gian mỗi ngày</h2>
               </div>
-              <div class="form-row quota-inputs-row">
-                <label>Ngày thường · T2–T6 (phút/ngày)
-                  <input name="weekday" type="number" min="0" max="1440" step="1" required>
+              <div class="quota-inputs-row">
+                <div class="quota-field-group">
+                  <label for="quota-weekday-input" class="quota-field-label">Ngày thường (Thứ 2 – Thứ 6)</label>
+                  <div class="input-with-unit">
+                    <input id="quota-weekday-input" name="weekday" type="number" min="0" max="1440" step="1" required>
+                    <span class="input-unit" aria-hidden="true">phút/ngày</span>
+                  </div>
                   <div class="chip-row" aria-label="Gợi ý giới hạn ngày thường">
                     <button type="button" class="chip-btn" data-quota-field="weekday" data-quota-val="45">45 phút</button>
                     <button type="button" class="chip-btn" data-quota-field="weekday" data-quota-val="60">60 phút</button>
                     <button type="button" class="chip-btn" data-quota-field="weekday" data-quota-val="90">90 phút</button>
                     <button type="button" class="chip-btn" data-quota-field="weekday" data-quota-val="120">120 phút</button>
                   </div>
-                </label>
-                <label>Cuối tuần · T7–CN (phút/ngày)
-                  <input name="weekend" type="number" min="0" max="1440" step="1" required>
+                </div>
+                <div class="quota-field-group">
+                  <label for="quota-weekend-input" class="quota-field-label">Cuối tuần (Thứ 7 – Chủ nhật)</label>
+                  <div class="input-with-unit">
+                    <input id="quota-weekend-input" name="weekend" type="number" min="0" max="1440" step="1" required>
+                    <span class="input-unit" aria-hidden="true">phút/ngày</span>
+                  </div>
                   <div class="chip-row" aria-label="Gợi ý giới hạn cuối tuần">
                     <button type="button" class="chip-btn" data-quota-field="weekend" data-quota-val="90">90 phút</button>
                     <button type="button" class="chip-btn" data-quota-field="weekend" data-quota-val="120">120 phút</button>
                     <button type="button" class="chip-btn" data-quota-field="weekend" data-quota-val="180">180 phút</button>
                     <button type="button" class="chip-btn" data-quota-field="weekend" data-quota-val="240">240 phút</button>
                   </div>
-                </label>
+                </div>
               </div>
 
               <details class="info-disclosure">
@@ -460,13 +466,16 @@
 
             <section aria-label="Giới hạn theo nhóm ứng dụng">
               <div class="section-head">
-                <div>
-                  <h2>Giới hạn theo nhóm ứng dụng</h2>
-                  <p class="section-sub">Giới hạn riêng cho từng nhóm, luôn nằm trong tổng giới hạn mỗi ngày.</p>
-                </div>
+                <h2>Giới hạn theo nhóm ứng dụng</h2>
                 <button type="button" id="add-app-group-btn" class="btn-secondary btn-sm">+ Thêm giới hạn nhóm</button>
               </div>
               <div id="app-group-rules"></div>
+              <details class="info-disclosure" style="margin-top:10px;">
+                <summary>Cách áp dụng giới hạn theo nhóm</summary>
+                <ul>
+                  <li>Giới hạn của từng nhóm ứng dụng (như Trò chơi, Giải trí) luôn nằm trong <strong>tổng giới hạn thời gian mỗi ngày</strong>. Khi đạt một trong hai giới hạn trước, nhóm ứng dụng tương ứng sẽ tự động khóa.</li>
+                </ul>
+              </details>
             </section>
 
             <details class="tech-details">
@@ -560,11 +569,10 @@
                 </section>
 
                 <section aria-label="Tìm kiếm an toàn SafeSearch">
-                  <div class="section-head" style="margin-bottom:8px;">
+                  <div class="section-head" style="margin-bottom:10px;">
                     <h2>Tìm kiếm an toàn (SafeSearch)</h2>
                     <span id="safesearch-overall-badge" class="badge badge-neutral">Theo quy tắc</span>
                   </div>
-                  <p class="section-sub" style="margin:0 0 10px;">Lọc kết quả tìm kiếm không phù hợp qua DNS khi thiết bị áp dụng quy tắc.</p>
                   <div id="safesearch-status" class="safesearch-compact"></div>
                 </section>
               </div>
