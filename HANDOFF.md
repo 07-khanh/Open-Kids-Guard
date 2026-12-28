@@ -24,7 +24,7 @@ The baseline documentation still marked interactive desktop acceptance NOT TESTE
 
 - **MT-09:** **VERIFIED PASS on Windows ARM64** (`4c90f36`, all 14 criteria passed in live interactive testing on `WIN-PVDT5LE5C5D` + zero Event Log errors + 5 clean `session_changed` transitions; native Windows `AMD64` re-verification remains required under `F-P0-05`).
 - **Phase 2 (`MT-02`, `MT-08`, `MT-03`, `MT-01`):** **`MT-02` & `MT-08` VERIFIED PASS on Windows ARM64** (all 6 interactive Edge/reboot/offline/reconnect checks passed on `WIN-PVDT5LE5C5D` + automated PASS on macOS & Windows ARM64); **`MT-01` & `MT-03`** automated PASS (`4e502ad`, `668b431`, `9f2d5c5`, `47f9554`, `b2ba217`) with interactive install/uninstall acceptance deferred to Phase 5; native Windows `AMD64` (`F-P0-05`) remains OPEN.
-- **Phase 3 (`MT-04`, `MT-05`, `MT-06`, `UX-04`, reporting part of `UX-08`):** **Implemented & full automated regression PASS on macOS** (`705efee`, `8e8f880`, `fe4b3d9`; `517 passed, 0 failed, 1 skipped` Python; `42/42` Node; `17/17` design system; `pip check` clean); Windows interactive desktop verification pending rebuilt Phase 5 artifacts (or optional mid-phase rebuild); native Windows `AMD64` (`F-P0-05`) remains OPEN.
+- **Phase 3 (`MT-04`, `MT-05`, `MT-06`, `UX-04`, reporting part of `UX-08`):** **Implemented, built & deployed in-place on both Windows ARM64 VMs from `1ca3caf`** (`705efee`, `8e8f880`, `fe4b3d9`); additive `v1_activity_metadata` migration + data preservation + live 2-VM DNS burst coalescing/urgent sync + macOS (`517 passed`) & Windows ARM64 (`238 passed` Python; `42/42` Node) automated checks **PASS**; interactive Windows desktop checks pending user walkthrough; native Windows `AMD64` (`F-P0-05`) remains OPEN.
 - **F-P0-05:** Native Windows 10/11 AMD64 release gate remains OPEN. ARM64 UTM and headless browser verification cannot close it.
 - The earlier Inno Setup `READYLABEL1` build failure was fixed in `2dc6706` by using `WizardForm.ReadyLabel.Caption`; do not treat it as a newly open manual-test defect without fresh evidence.
 - The earlier `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` failure was reported outside Phase 8B.1 scope. Check its status during appropriate regression verification; do not misclassify it as a newly confirmed manual-test failure or assume it is still failing.
@@ -414,10 +414,27 @@ Expose meaningful last synchronization information where appropriate.
   - `node --test` (`frontend-tests/v1.test.cjs`, `browser-extension/tests/v1.test.cjs`, `browser-extension/tests/worker.test.cjs`): **42/42 passed, 0 failed**.
   - `design-system/generate.py --check`: **17/17 PASS**; `pip check`: clean.
 - **Note on Previously Noted Timezone Test:** `backend/tests/test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` passed within the full 517-test suite (`0` failures).
+- **Intermediate Two-VM Integration Build & Deployment (`1ca3caf`, 2026-12-28 — Windows ARM64):**
+  - **Built & Verified Artifacts (from `git archive 1ca3caf` on `WIN-PVDT5LE5C5D`, offline self-checks PASS):**
+    - `OGK-Server.exe` (`14,720,290` B, SHA-256 `708b42eaf4304fd34e5e8def08e555e90815051ec6475140de4237319ec6ad9a`)
+    - `OGK-Server-Setup-arm64.exe` (`83,555,236` B, SHA-256 `23d0f2439cfbfe1beef1d0d31800e21f4b6fcc4f529c029cfac4e1d9baf02818`)
+    - `OGK-Agent.exe` (`10,765,341` B, SHA-256 `d0c17880d7fb8f4d1759f1928220a05d9a18d7a34a91b5ca75809085016c471d`)
+    - `OGK-Agent-Setup-arm64.exe` (`25,292,075` B, SHA-256 `0cc3390a4d2ca714b28756d6b33ac0f2890aa34c5bef095420c643666b0f7527`)
+    - `OGK-Browser-Extension-Phase3.zip` (`34,066` B, SHA-256 `1b6f293b4b0daf81357436c1f2b844d10e5f350b8729ba996ea3d5b1966fe0da`), unpacked at `C:\OGK-UX-Review\OGK-Browser-Extension-Phase3\`
+  - **Non-Destructive In-Place Deployment & Additive Schema Migration:**
+    - Backups preserved at `WIN-OGK-SERVER:C:\Temp\ogk-phase3-backup-quiescent\` and `WIN-PVDT5LE5C5D:C:\Temp\ogk-agent-p3-backup\`.
+    - Upgraded `WIN-OGK-SERVER` (`192.168.64.3`) in-place via `OGK-Server-Setup-arm64.exe /VERYSILENT /NORESTART` (`INSTALLER_EXIT=0`, installed SHA-256 verified) and restarted in Session 1. `--create-schema` created `v1_activity_metadata` (`34 → 35` tables, columns `delivery_id, source, app_sha256`) while preserving 100% of existing data (`v1_households=1`, `v1_accounts=2`, `v1_children=1`, `v1_devices=1`, `v1_policies=17`, `v1_activity=2469 → 2489+`, `v1_heartbeat_usage=1`, `v1_child_pins=1`, `v1_requests=2`). Existing `1,162` historical raw `blocked_domain` rows remained preserved intact and coalesce to `22` 30-second DNS episodes (`wikipedia.org: 10`, `reddit.com: 6`, `example.com: 4`, `facebook.com: 2`).
+    - All Parent HTTPS checks returned `200 OK`: `GET /parent/`, `GET /child/`, `GET /kids/`, `HEAD /kids/agent-setup.exe`, `HEAD /kids/extension.zip`, `HEAD /kids/agent-windows.zip`.
+    - Upgraded `WIN-PVDT5LE5C5D` (`192.168.64.2`) in-place via `install-windows.ps1 -Mode Update -SkipWizard` (installed SHA-256 verified, `OGKAgentService` `Running`, `--companion` in Session 1, `Ethernet` DNS `127.0.0.1`, `0` Application Event Log errors, `last_seen` updated automatically with zero re-pairing).
+  - **Live 2-VM & Windows ARM64 Automated Verification:**
+    - **Live DNS burst + urgent sync probe (`reddit.com`):** 5 rapid queries (`A`, `AAAA`, `HTTPS`, `A`, `AAAA`) all returned `REFUSED`; **exactly 1** `blocked_domain` row (`v1_activity_metadata.source='dns_filter'`) arrived on `WIN-OGK-SERVER` in `~12.1 s` (within 10–30s target). Port `8008` socket check: `Listen=1, Established=2, TimeWait=3, CLOSE_WAIT=0`; `server-runtime.log` confirmed bounded traffic (`4s` pulse, `10s` tray health `HEAD`, `60s` heartbeat, `events/batch` only when events exist).
+    - **Windows ARM64 `pytest` (`C:\OGK-P3-Build`):** **`238/238`** passed (`test_v1_dashboards`, `test_lifecycle`, `test_contracts`, `test_pin_extension`, `test_agent_enforcement`, `test_dns_proxy`, and `test_agent_service` `mt05`/`mt06`/`mt09`; 1 transient Defender AV `%TEMP%` `os.replace` flake on `test_foreground_coalescing_1_hour_volume_and_rapid_switch_fractional_attribution` passed cleanly in `3.88s` on immediate re-run).
+    - **Windows ARM64 `node --test`:** **`42/42`** passed, `0` failed.
+    - **Isolated multi-device, retention & erasure check:** Confirmed simultaneous blocks on 2 distinct devices are NOT merged, independent blocks `>30s` apart are NOT merged, 90-day `retention.cleanup()` prunes `v1_activity_metadata` alongside `v1_activity`, and `DELETE /api/v1/children/{id}` erases `v1_activity_metadata` cleanly under `PRAGMA foreign_keys=ON`.
 - **Remaining Limitations & Manual Acceptance Pending:**
-  - Interactive Windows verification of `MT-04`, `MT-05`, `MT-06`, `UX-04`, and `UX-08` requires updated `OGK-Server.exe`, `OGK-Agent.exe`, and browser extension artifacts deployed on the dual Windows VMs (recommended during Phase 5 single rebuild after Phase 4 UX work, or earlier if requested).
+  - Interactive desktop walkthrough on the deployed ARM64 two-VM environment for `MT-04` (with `wikipedia.org`/`reddit.com`), `MT-05`, `MT-06`, `UX-04`, `UX-08`, and `MT-09` spot-check is staged and ready for user verification.
   - In DNS-only fallback mode (when the browser extension is disabled/absent), an `A`/`AAAA` prefetch query from an unprotected browser can still trigger a DNS-only fallback notice (rate-limited to 30s and non-focus-stealing) because DNS alone cannot distinguish speculative `A`/`AAAA` lookups from intentional navigation without weakening DNS-only transparency.
-  - Native Windows `AMD64` acceptance (`F-P0-05`) remains **OPEN**.
+  - Native Windows `AMD64` acceptance (`F-P0-05`) and Phase 5 clean-install/uninstall checks (`MT-01`, `MT-03`) remain **OPEN**.
 
 ## 6. P2 — Mandatory UX improvements
 
@@ -723,10 +740,10 @@ Coordinate application identity changes with Phase 4 before making incompatible 
 
 ### Phase 4 — Mandatory usability improvements
 
-- UX-01 through UX-12, excluding portions already completed.
-- Give particular priority to UX-07: eliminating manual executable and SHA-256 entry.
-- Implement coherent application discovery, identification, rule creation, and reporting behavior.
-- Preserve the existing visual design system.
+Divided into two sequential subphases (not yet started; await review of Phase 3 integration verification):
+
+- **Phase 4A — Functional UX improvements:** All remaining functional UX items in Section 6 (`UX-01`–`UX-03`, `UX-05`–`UX-07`, `UX-09`–`UX-12`, completing `UX-08`), with **`UX-07`** (automatic Agent application discovery, SHA-256 identification, and non-technical parent rule creation) as the primary task.
+- **Phase 4B — System-wide UI/UX polish:** Visual consistency across Parent Web, Child Web, Windows wizards/tray, and Extension; responsive/DPI layouts; natural Vietnamese terminology; simplification of redundant interface copy. Preserve the existing design system.
 
 ### Phase 5 — Full regression and release verification
 
