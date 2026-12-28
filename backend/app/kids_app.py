@@ -209,7 +209,7 @@ def _render_kids_html(info: dict) -> str:
         </div>
       </div>
       <ol class="kids-simple-list">
-        <li>Mở tệp trình cài đặt vừa tải ở Bước 1 (chọn <strong>Yes</strong> khi Windows hỏi quyền Quản trị viên).</li>
+        <li>Mở tệp trình cài đặt vừa tải ở Bước 1 (chọn <strong>Yes</strong> khi Windows hỏi quyền Quản trị viên) để cài vào thư mục bảo vệ <code>C:\\Program Files\\OGK-Agent</code>.</li>
         <li>Sau khi cài đặt xong, Trợ lý Thiết lập 4 bước sẽ tự mở: chọn tệp <code>public-trust.zip</code>, đối chiếu vân tay chứng chỉ và nhập <strong>mã ghép đôi 8 ký tự</strong> từ Bảng điều khiển Phụ huynh.</li>
         <li>Xác nhận áp dụng quy tắc bảo vệ ban đầu trên Bảng điều khiển Phụ huynh và kiểm tra 5 hạng mục bảo vệ cốt lõi đạt trạng thái <strong>Đạt</strong>.</li>
       </ol>

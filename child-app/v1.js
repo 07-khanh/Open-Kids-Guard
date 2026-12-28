@@ -164,10 +164,10 @@ function captureLaunchParams() {
     const devId = (params.get('device_id') || '').trim();
     if (UUID_RE.test(devId)) {
         loginForm.elements.device_id.value = devId;
-        try { localStorage.setItem(SAVED_DEVICE_KEY, devId); } catch {}
+        try { sessionStorage.setItem(SAVED_DEVICE_KEY, devId); } catch {}
     } else {
         try {
-            const savedId = (localStorage.getItem(SAVED_DEVICE_KEY) || '').trim();
+            const savedId = (sessionStorage.getItem(SAVED_DEVICE_KEY) || '').trim();
             if (UUID_RE.test(savedId) && !loginForm.elements.device_id.value.trim()) {
                 loginForm.elements.device_id.value = savedId;
             }
@@ -258,7 +258,7 @@ loginForm.onsubmit = event => {
         await api.login('auth/child-login', formValues);
         currentDeviceId = String(formValues.device_id || '').trim();
         if (UUID_RE.test(currentDeviceId)) {
-            try { localStorage.setItem(SAVED_DEVICE_KEY, currentDeviceId); } catch {}
+            try { sessionStorage.setItem(SAVED_DEVICE_KEY, currentDeviceId); } catch {}
         }
         extensionConnected = false;
         form.elements.pin.value = '';
