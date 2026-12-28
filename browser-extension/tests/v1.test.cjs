@@ -801,5 +801,78 @@ test('Phase 8A D2/D3/D5: honest first-install status, stale-origin mismatch & po
     assert.equal(pManaged.byId['#reset-origin'].hidden, true);
 });
 
+test('MT-02: pulse.js stops its interval cleanly on synchronous and async Extension context invalidated errors', async () => {
+    const pulseSource = readFileSync(path.join(extDir, 'pulse.js'), 'utf8');
+
+    const runPulseScenario = ({runtimeId, sendImpl}) => {
+        let tick = null;
+        let cleared = 0;
+        const sent = [];
+        const doc = new Proxy({hidden: false}, {
+            get(target, key) {
+                assert.equal(key, 'hidden', 'pulse.js must only read document.hidden');
+                return target[key];
+            },
+        });
+        const runtime = {
+            id: runtimeId,
+            sendMessage(msg) {
+                sent.push(msg);
+                return sendImpl(msg);
+            },
+        };
+        vm.runInNewContext(pulseSource, {
+            document: doc,
+            setInterval(fn) { tick = fn; return 77; },
+            clearInterval(id) { assert.equal(id, 77); cleared += 1; },
+            chrome: {runtime},
+        });
+        return {doc, runtime, sent, tick: () => tick(), cleared: () => cleared};
+    };
+
+    // 1. Synchronous "Extension context invalidated" throw stops interval with zero uncaught error.
+    const syncCase = runPulseScenario({
+        runtimeId: 'ext-1',
+        sendImpl() { throw new Error('Extension context invalidated.'); },
+    });
+    assert.doesNotThrow(() => syncCase.tick());
+    assert.equal(syncCase.sent.length, 1);
+    assert.equal(syncCase.cleared(), 1);
+
+    // 2. Async Promise rejection with "Extension context invalidated" also stops interval cleanly.
+    const asyncCase = runPulseScenario({
+        runtimeId: 'ext-1',
+        sendImpl() { return Promise.reject(new Error('Extension context invalidated.')); },
+    });
+    assert.doesNotThrow(() => asyncCase.tick());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(asyncCase.cleared(), 1);
+
+    // 3. Invalidated chrome.runtime.id stops interval before calling sendMessage.
+    const noIdCase = runPulseScenario({
+        runtimeId: undefined,
+        sendImpl() { throw new Error('should not be called'); },
+    });
+    assert.doesNotThrow(() => noIdCase.tick());
+    assert.equal(noIdCase.sent.length, 0);
+    assert.equal(noIdCase.cleared(), 1);
+
+    // 4. Hidden tab does not pulse or clear interval; visible valid tab pulses normally.
+    const okCase = runPulseScenario({
+        runtimeId: 'ext-1',
+        sendImpl() { return Promise.resolve({ok: true}); },
+    });
+    okCase.doc.hidden = true;
+    okCase.tick();
+    assert.equal(okCase.sent.length, 0);
+    assert.equal(okCase.cleared(), 0);
+    okCase.doc.hidden = false;
+    okCase.tick();
+    assert.equal(okCase.sent.length, 1);
+    assert.equal(okCase.sent[0].type, 'pulse');
+    assert.equal(okCase.cleared(), 0);
+});
+
+
 
 
