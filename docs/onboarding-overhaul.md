@@ -339,8 +339,10 @@ All 13 UX/UI polish items from the manual two-VM review were implemented at sour
   - Real HTTPS Parent Dashboard (`https://localhost:8458/parent/`) → PIN modal single-device readonly pill & dedicated success state emitting exact SAN LAN URL `https://192.168.64.3:8458/child/?device_id=...`: **PASS**.
   - Headless Microsoft Edge (trusted Windows `CurrentUser\Root`, zero cert bypasses): first-time popup honest `not_connected` + `#agent-note` (**PASS**), prefilled Child login (`Đã điền sẵn mã thiết bị (cần nhập mã PIN)`, UUID hidden) (**PASS**), Child Home honest extension card + stale `.1` origin rejection + popup reset + connect + v1 sync (**PASS**), `https://example.com/` → `blocked.html?kind=blocked&host=example.com&v=1` (**PASS**).
   - Targeted Phase 7 TLS-reset stability check on `2dc6706` `OGK-Server.exe`: **50 HTTPS requests + 30 abrupt `SO_LINGER=0` TLS resets, 0 errors, 0 `CLOSE_WAIT`, 0 `WinError 10054`, 0 tracebacks** (**PASS**).
-- **Interactive Desktop Graphical Acceptance (`NOT TESTED` — Ready for User Hands-On Walkthrough):**
-  - Headless verification does NOT substitute for interactive Windows desktop acceptance. Run the checklist below on `WIN-OGK-SERVER` and `WIN-PVDT5LE5C5D` using the staged `C:\OGK-UX-Review\` installers (starting with non-destructive in-place upgrade over your existing household; clean-install tests require VM snapshot / explicit approval). Native Windows AMD64 gate (`F-P0-05`) remains **OPEN**.
+- **Interactive Desktop Graphical Acceptance & Post-Manual-Test Remediation (Tracked in [HANDOFF.md](../HANDOFF.md)):**
+  - Two-VM Windows ARM64 manual acceptance on `2dc6706` completed and logged P0/P1/P2 findings in [HANDOFF.md](../HANDOFF.md) (`MT-09`, `MT-01`–`MT-08`, `UX-01`–`UX-12`).
+  - **Post-Manual Phase 1 (`MT-09`, commit `4c90f36`):** Fixed `OGKAgentService` IPC Uvicorn socket leak (`WinError 10048` / `SystemExit: 3`) across Windows account switches (`agent/service_runtime.py`, `agent/service_platform.py`, `agent/service_cli.py`). **VERIFIED PASS on Windows ARM64 (`WIN-PVDT5LE5C5D`)** across all 14 Admin + Standard User (`OGKChild`) acceptance criteria (`0` Event Log errors, `5` clean `session_changed` transitions, reboot persistence confirmed).
+  - **Native Windows `AMD64` release gate (`F-P0-05`) remains OPEN.**
 
 ### Phase 8B.2 Deferred Two-VM Manual Acceptance Checklist
 Execute after Parent VM (`WIN-OGK-SERVER`) account access is restored and fresh Phase 8B.1 installers + extension artifacts are rebuilt from the final `feature/setup-onboarding` commit:

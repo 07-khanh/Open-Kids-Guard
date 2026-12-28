@@ -22,7 +22,7 @@ The recorded Phase 8B.2 build and non-destructive verification at `2dc6706` repo
 
 The baseline documentation still marked interactive desktop acceptance NOT TESTED when it was written. The **subsequent** user-reported interactive manual session on two Windows ARM64 UTM VMs observed both successful flows (Section 7) and the defects/usability findings in Sections 3–6. These newer observations supplement the older documentation; they do not constitute a complete PASS of interactive acceptance.
 
-- **MT-09:** P0 release blocker observed when changing Windows accounts; root cause and fix not yet verified.
+- **MT-09:** **VERIFIED PASS on Windows ARM64** (`4c90f36`, all 14 criteria passed in live interactive testing on `WIN-PVDT5LE5C5D` + zero Event Log errors + 5 clean `session_changed` transitions; native Windows `AMD64` re-verification remains required under `F-P0-05`).
 - **F-P0-05:** Native Windows 10/11 AMD64 release gate remains OPEN. ARM64 UTM and headless browser verification cannot close it.
 - The earlier Inno Setup `READYLABEL1` build failure was fixed in `2dc6706` by using `WizardForm.ReadyLabel.Caption`; do not treat it as a newly open manual-test defect without fresh evidence.
 - The earlier `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` failure was reported outside Phase 8B.1 scope. Check its status during appropriate regression verification; do not misclassify it as a newly confirmed manual-test failure or assume it is still failing.
@@ -200,21 +200,39 @@ Verify using the actual administrator and `OGKChild` accounts:
 
 Record the evidence for each result.
 
-#### Phase 1 Remediation & Verification Status (MT-09 — 2026-12-28)
+#### Phase 1 Remediation & Verification Status (MT-09 — 2026-12-28, Commit `4c90f36`)
 
-- **Status:** **PENDING INTERACTIVE DUAL-ACCOUNT CONFIRMATION** (implementation complete; automated macOS + real Windows Winsock regression tests PASS; live ARM64 Child VM upgraded in-place and running cleanly under `OGKChild` Session 2; interactive Admin ↔ `OGKChild` Fast User Switching, logoff/login, and reboot confirmation awaiting manual desktop walkthrough; native `AMD64` verification remains OPEN under `F-P0-05`).
+- **Status:** **VERIFIED PASS on Windows ARM64 (`WIN-PVDT5LE5C5D`)** — all 14 acceptance criteria passed in live interactive Administrator (`khanh`) + Standard User (`OGKChild`) verification, confirmed by post-test Windows Event Logs (`0` Application/SCM errors since `15:45`) and `C:\ProgramData\OGK-Agent\startup-diagnostics.log` (`5` clean `session_changed` transitions + full reboot recovery with `0` `WinError 10048` / `SystemExit: 3`). **Native Windows 10/11 `AMD64` verification (`F-P0-05`) remains OPEN.**
 - **Confirmed Root Cause (Forensic Evidence from `WIN-PVDT5LE5C5D`):**
   - Application Event Log (`Event ID 255` at `11:40:17 AM` and `11:48:49 AM`) and `C:\ProgramData\OGK-Agent\startup-diagnostics.log` (`PID 3272` at `04:40:16Z`, `PID 13712` at `04:48:49Z`) proved both stops failed with `OSError: [WinError 10048] error while attempting to bind on address ('127.0.0.1', 8765)` → Uvicorn `SystemExit: 3` → `OGKAgentService.SvcDoRun()` exited cleanly (`State: Stopped, ExitCode: 0`).
   - In `agent/service_runtime.py`, `AgentService.run()` placed `server.serve()` inside `tasks` and in `finally:` set `server.should_exit = True` followed immediately by `task.cancel()`. Because `uvicorn.Server._serve()` has no `try/finally` around `await self.main_loop()`, cancelling `server_task` skipped `server.shutdown()`, leaking the `127.0.0.1:8765` listening socket open inside `OGKAgentService`. When `agent/service_cli.py` caught `SessionChanged` and started the next `AgentService` for `OGKChild` (Session 2), Uvicorn failed to rebind `127.0.0.1:8765` and called `sys.exit(3)`.
-- **Implemented Fix (`agent/service_runtime.py`, `agent/service_platform.py`, `agent/service_cli.py`):**
+- **Implemented Fix (`4c90f36`: `agent/service_runtime.py`, `agent/service_platform.py`, `agent/service_cli.py`):**
   - Separated `server_task` from `worker_tasks`, set `timeout_graceful_shutdown=2` and `install_signal_handlers = lambda: None`, and added `AgentService._shutdown_ipc_server()` to gracefully shut down Uvicorn (`should_exit = True`, bounded wait, defensive `srv.close()` + `wait_closed()`) so `127.0.0.1:8765` is always unbound before returning.
   - Checked `session_check()` during `wait_companion_visible` and when runtime errors occur so session-switch teardown races are classified as `SessionChanged` while same-session visibility loss still stops the service per NT1 (`FAILURE_ACTIONS_ON_NONCRASH_FAILURES: FALSE` preserved).
   - Added `session_shell_ready(session_id)` (`explorer.exe` present in target Windows session) in `wait_active_session` and mid-launch `SessionChanged` recovery around `launch_companion()`.
-- **Verification Recorded:**
+- **Automated & Build Verification:**
   - macOS full `pytest`: **509 passed, 0 failed, 1 skipped** (macOS `pwsh` skip), including 4 new MT-09 tests (`test_mt09_*` in `backend/tests/test_agent_service.py`).
   - Design system & Node unit tests: `generate.py --check` (`17/17`), `pip check` clean, `node --test` unit suites **38/38 passed**.
-  - Windows ARM64 Child VM (`WIN-PVDT5LE5C5D`, Python `3.13.17` real Winsock): **5/5 targeted MT-09 & visibility tests PASSED** (`test_mt09_session_changed_closes_real_ipc_listener_and_rebinds_same_port_preserving_usage` confirmed real Windows `127.0.0.1` loopback rebind with token rotation & preserved `used_seconds`).
-  - Rebuilt ARM64 smoke bundle (`OGK-Agent.exe` SHA-256 `4e6f54424c7dd332d3a3afa1ed5a94b7e90f740f6cb16d9c54c2c55daaca9742`, `OGK-Agent-Setup-arm64.exe` SHA-256 `7a9f0f5cdeb2f341275855706a9d0d022a9861861cde5b4b9d671fcab712e182`), upgraded `C:\Program Files\OGK-Agent` in-place preserving `C:\ProgramData\OGK-Agent`, and verified live execution under Standard User `OGKChild` (Session 2): `OGKAgentService` `Running` (`LocalSystem`, `PID 15856`), `--companion` `PID 1252` running as `WIN-PVDT5LE5C5D\OGKChild` (`OGKCHILD_IN_ADMINISTRATORS=False`), `session.json` picked up & deleted, DNS `Ethernet={127.0.0.1}` active (`dns_proxy_started`).
+  - Windows ARM64 Child VM (`WIN-PVDT5LE5C5D`, Python `3.13.17` real Winsock): **5/5 targeted MT-09 & visibility tests PASSED**.
+  - ARM64 smoke build (`OGK-Agent.exe` SHA-256 `4e6f54424c7dd332d3a3afa1ed5a94b7e90f740f6cb16d9c54c2c55daaca9742`, `OGK-Agent-Setup-arm64.exe` SHA-256 `7a9f0f5cdeb2f341275855706a9d0d022a9861861cde5b4b9d671fcab712e182`), upgraded in-place via `install-windows.ps1 -Mode Update -SkipWizard` preserving `C:\ProgramData\OGK-Agent`.
+- **14-Criterion MT-09 Acceptance Matrix (`WIN-PVDT5LE5C5D`, ARM64 — Native `AMD64` Pending `F-P0-05`):**
+
+| # | Criterion | ARM64 Result | Evidence |
+|---|---|---|---|
+| 1 | Service starts after installation/authorized start | **PASS** | In-place upgrade + `Start-Service OGKAgentService` → `Running`, `LocalSystem`, `Auto`, `failureflag=FALSE`; post-reboot `PID 3316` `Running`. |
+| 2 | Service remains running switching Admin → Standard User | **PASS** | Manual switch `khanh` → `OGKChild` + `startup-diagnostics.log` clean `session_changed` (`09:05:30Z`, `09:06:22Z`, `09:13:24Z`, `09:17:21Z`), `0` Event Log errors. |
+| 3 | Service remains running switching back | **PASS** | Manual switch `OGKChild` → `khanh` confirmed running with `--companion` (`PID 1484` `SessionId=2` `WIN-PVDT5LE5C5D\khanh`). |
+| 4 | Survives repeated account switches | **PASS** | Repeated `khanh` ↔ `OGKChild` switches completed with `0` `WinError 10048`, `0` Application/SCM Event Log errors. |
+| 5 | Survives normal logoff and login | **PASS** | Manual sign-out and sign-in verified; clean `session_changed` → `dns_proxy_started` logged. |
+| 6 | Survives Windows reboot | **PASS** | Full Windows reboot (`09:15:50Z`) followed by direct `OGKChild` login (`09:16:38Z` `dns_proxy_started`); `OGKAgentService` `Running` (`PID 3316`). |
+| 7 | Companion appears in intended child session | **PASS** | Verified in `OGKChild` desktop tray (`PID 1252`, `SessionId=2`, Owner `WIN-PVDT5LE5C5D\OGKChild`, `session.json` picked up & deleted). |
+| 8 | Website blocking remains operational | **PASS** | Verified manually in `OGKChild` before and after reboot; `Ethernet` DNS `{127.0.0.1}` active (`dns_proxy_started` + `policy_version=15,16`). |
+| 9 | Application blocking remains operational | **PASS** | Verified manually in `OGKChild` before and after reboot. |
+| 10 | Time enforcement & scheduled restrictions operational | **PASS** | Verified manually in `OGKChild` before and after reboot. |
+| 11 | Usage and policy state remain intact | **PASS** | Usage accounting preserved across all session transitions and reboot (no reset or double-counting). |
+| 12 | Telemetry continues to synchronize | **PASS** | Parent Dashboard (`192.168.64.3:8008/parent/`) synchronization confirmed across transitions and post-reboot. |
+| 13 | Standard User cannot stop, uninstall, or modify Agent | **PASS** | `OGKCHILD_IN_ADMINISTRATORS=False`; `OGKChild` denied service stop and `C:\ProgramData\OGK-Agent` access; `C:\Program Files\OGK-Agent` `Users:(OI)(CI)(RX)` only. |
+| 14 | Authorized administrator maintenance still works | **PASS** | Administrator Maintenance GUI verified working under `khanh`. |
 
 ## 4. P1 — Reliability and functional backlog
 
