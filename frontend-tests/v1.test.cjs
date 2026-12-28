@@ -1641,6 +1641,43 @@ test('Phase 4A Workstream 3 (UX-06): detectDomainRuleConflicts warns clearly on 
     assert.match(domainHolder.textContent, /www\.wikipedia\.org/);
 });
 
+test('Phase 4B UI/UX refinement: friendly timezone, noise filtering, app disambiguation, and progressive disclosure', async () => {
+    const elements = dom();
+    const {formatFriendlyTimezone, isInventoryNoiseApp} = await moduleAt('parent-app/policy-editor.js');
+    const {isSystemOrInternalApp, renderActivityReports} = await moduleAt('parent-app/parent-views.js');
+
+    assert.equal(formatFriendlyTimezone('Asia/Ho_Chi_Minh'), 'Giờ Việt Nam (UTC+7)');
+    assert.equal(isInventoryNoiseApp({process_name: 'IEDIAGCMD.EXE'}), true);
+    assert.equal(isInventoryNoiseApp({process_name: 'TabTip.exe'}), true);
+    assert.equal(isInventoryNoiseApp({process_name: 'qemu-ga.exe'}), true);
+    assert.equal(isInventoryNoiseApp({process_name: 'msedge.exe'}), false);
+    assert.equal(isInventoryNoiseApp({process_name: 'Code.exe'}), false);
+    assert.equal(isSystemOrInternalApp('OGK-Agent.exe'), true);
+    assert.equal(isSystemOrInternalApp('Code.exe'), false);
+
+    // Duplicate Microsoft Edge (legacy unhashed vs verified SHA-256) disambiguates honestly and separates OGK-Agent.exe
+    const holder = new Element('div');
+    renderActivityReports(holder, {
+        subtab: 'apps',
+        report: {
+            days: 7, start: '2026-12-22', has_telemetry: true,
+            daily: [{day: '2026-12-28', overall_seconds: 1800, app_seconds: 1800, domain_seconds: 0, blocked_apps: 0, blocked_domains: 0, has_telemetry: true}],
+            weekly: [{week_start: '2026-12-28', overall_seconds: 1800, has_telemetry: true}],
+            top_apps: [
+                {subject: 'msedge.exe', duration_sec: 1200},
+                {subject: 'msedge.exe', duration_sec: 900, sha256: 'a1b2c3d4' + '0'.repeat(56)},
+                {subject: 'OGK-Agent.exe', duration_sec: 300, sha256: 'f6a7b8c9' + '0'.repeat(56)},
+            ],
+            top_domains: [], category_seconds: {},
+        },
+        requests: [],
+    });
+    assert.match(holder.textContent, /Bản cũ · chưa xác minh/);
+    assert.match(holder.textContent, /ID a1b2c3d4/);
+    assert.match(holder.textContent, /Ứng dụng hệ thống & nền \(1\)/);
+});
+
+
 
 
 

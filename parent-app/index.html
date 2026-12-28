@@ -388,13 +388,10 @@
 
             <section aria-label="Giới hạn thời gian hàng ngày">
               <div class="section-head">
-                <div>
-                  <h2>Giới hạn thời gian mỗi ngày</h2>
-                  <p class="section-sub">Đặt tổng thời gian sử dụng riêng cho ngày thường (Thứ 2 – Thứ 6) và cuối tuần (Thứ 7 – Chủ nhật).</p>
-                </div>
+                <h2>Giới hạn thời gian mỗi ngày</h2>
               </div>
-              <div class="form-row">
-                <label>Ngày thường (phút/ngày)
+              <div class="form-row quota-inputs-row">
+                <label>Ngày thường · T2–T6 (phút/ngày)
                   <input name="weekday" type="number" min="0" max="1440" step="1" required>
                   <div class="chip-row" aria-label="Gợi ý giới hạn ngày thường">
                     <button type="button" class="chip-btn" data-quota-field="weekday" data-quota-val="45">45 phút</button>
@@ -403,7 +400,7 @@
                     <button type="button" class="chip-btn" data-quota-field="weekday" data-quota-val="120">120 phút</button>
                   </div>
                 </label>
-                <label>Cuối tuần (phút/ngày)
+                <label>Cuối tuần · T7–CN (phút/ngày)
                   <input name="weekend" type="number" min="0" max="1440" step="1" required>
                   <div class="chip-row" aria-label="Gợi ý giới hạn cuối tuần">
                     <button type="button" class="chip-btn" data-quota-field="weekend" data-quota-val="90">90 phút</button>
@@ -415,7 +412,7 @@
               </div>
 
               <details class="info-disclosure">
-                <summary>Cách hệ thống tính giờ và nhắc nhở trước khi khóa máy</summary>
+                <summary>Cách tính giờ và nhắc nhở trước khi khóa máy</summary>
                 <ul>
                   <li>Tự động nhắc con trước <strong>10 phút</strong>, <strong>5 phút</strong> và <strong>1 phút</strong> khi sắp hết giới hạn ngày, và trước <strong>5 phút</strong>, <strong>1 phút</strong> trước giờ nghỉ theo lịch.</li>
                   <li>Nếu bố mẹ thu hẹp khung giờ đang mở khi con đang dùng máy, hệ thống dành <strong>1 phút lưu bài</strong> (một lần duy nhất) trước khi khóa màn hình; lệnh <strong>Khóa máy ngay</strong> vẫn khóa lập tức.</li>
@@ -429,7 +426,7 @@
               <div class="schedule-mode-head">
                 <div>
                   <h2>Lịch sử dụng hàng tuần</h2>
-                  <p class="section-sub">Chọn khung giờ cho phép theo từng ngày (múi giờ <strong id="timezone">Asia/Ho_Chi_Minh</strong>). Hỗ trợ nhiều khung giờ trong cùng một ngày.</p>
+                  <p class="section-sub">Múi giờ áp dụng: <strong id="timezone">Giờ Việt Nam (UTC+7)</strong></p>
                 </div>
                 <div class="schedule-view-toggle" role="group" aria-label="Chế độ chỉnh sửa lịch">
                   <button type="button" class="schedule-view-btn" data-schedule-mode="matrix" aria-pressed="true">Lưới thời gian</button>
@@ -439,10 +436,10 @@
 
               <div class="schedule-toolbar">
                 <div class="preset-bar">
-                  <button type="button" id="preset-school" class="btn-secondary">Lịch đi học</button>
-                  <button type="button" id="preset-daytime" class="btn-secondary">Ban ngày (07:00–21:00)</button>
-                  <button type="button" id="all-slots" class="btn-secondary">Mở tất cả</button>
-                  <button type="button" id="no-slots" class="btn-secondary">Khóa tất cả</button>
+                  <button type="button" id="preset-school" class="btn-secondary btn-sm">Lịch đi học</button>
+                  <button type="button" id="preset-daytime" class="btn-secondary btn-sm">Ban ngày (07:00–21:00)</button>
+                  <button type="button" id="all-slots" class="btn-secondary btn-sm">Mở tất cả</button>
+                  <button type="button" id="no-slots" class="btn-secondary btn-sm">Khóa tất cả</button>
                 </div>
                 <div class="schedule-legend" aria-hidden="true">
                   <span class="legend-item"><span class="legend-swatch is-allowed"></span>Cho phép</span>
@@ -464,9 +461,9 @@
               <div class="section-head">
                 <div>
                   <h2>Giới hạn theo nhóm ứng dụng</h2>
-                  <p class="section-sub">Đặt mức thời gian riêng cho từng nhóm ứng dụng (ví dụ: Trò chơi 45 phút/ngày). Mức này luôn nằm trong tổng giới hạn mỗi ngày.</p>
+                  <p class="section-sub">Giới hạn riêng cho từng nhóm, luôn nằm trong tổng giới hạn mỗi ngày.</p>
                 </div>
-                <button type="button" id="add-app-group-btn" class="btn-secondary">+ Thêm giới hạn nhóm</button>
+                <button type="button" id="add-app-group-btn" class="btn-secondary btn-sm">+ Thêm giới hạn nhóm</button>
               </div>
               <div id="app-group-rules"></div>
             </section>
@@ -596,17 +593,10 @@
           </div>
         </form>
 
-        <!-- 5. YÊU CẦU CỦA TRẺ (Hộp thư hợp nhất) -->
+        <!-- 5. YÊU CẦU CỦA CON (Hộp thư hợp nhất) -->
         <div id="panel-requests" class="panel-stack" role="tabpanel" aria-labelledby="tab-requests" data-panel="requests" hidden>
-          <section id="requests-inbox-section" aria-label="Hộp thư yêu cầu của trẻ">
-            <div class="section-head">
-              <div>
-                <h2>Yêu cầu từ con</h2>
-                <p class="section-sub">Xem và phản hồi các yêu cầu xin thêm thời gian hoặc đề nghị mở trang web bị chặn nhầm.</p>
-              </div>
-            </div>
-
-            <div class="subnav-tabs" role="tablist" aria-label="Lọc trạng thái yêu cầu" data-subnav="requests" style="margin-bottom:16px;">
+          <div id="requests-inbox-section" class="panel-stack" aria-label="Hộp thư yêu cầu của con">
+            <div class="subnav-tabs" role="tablist" aria-label="Lọc trạng thái yêu cầu" data-subnav="requests">
               <button type="button" role="tab" class="subnav-btn" aria-selected="true" data-subtab="pending">Đang chờ <span id="req-count-pending" class="subnav-count" hidden>0</span></button>
               <button type="button" role="tab" class="subnav-btn" aria-selected="false" data-subtab="approved">Đã duyệt <span id="req-count-approved" class="subnav-count" hidden>0</span></button>
               <button type="button" role="tab" class="subnav-btn" aria-selected="false" data-subtab="closed">Đã từ chối <span id="req-count-closed" class="subnav-count" hidden>0</span></button>
@@ -614,45 +604,38 @@
             </div>
 
             <div id="request-controls"></div>
-          </section>
+          </div>
         </div>
 
         <!-- 6. THIẾT BỊ -->
         <div id="panel-devices" class="panel-stack" role="tabpanel" aria-labelledby="tab-devices" data-panel="devices" hidden>
           <section aria-label="Danh sách thiết bị của con">
             <div class="section-head">
-              <div>
-                <h2>Thiết bị của con</h2>
-                <p class="section-sub">Quản lý kết nối, đồng bộ quy tắc, mã PIN Góc của con và liên kết đăng nhập cho từng máy tính.</p>
-              </div>
+              <h2>Thiết bị của con</h2>
               <div class="action-bar" style="margin:0;">
-                <button id="devices-manage-profiles" type="button" class="btn-secondary">Quản lý hồ sơ</button>
-                <button id="pair" type="button">Kết nối thiết bị mới</button>
+                <button id="devices-manage-profiles" type="button" class="btn-secondary btn-sm">Quản lý hồ sơ</button>
+                <button id="pair" type="button" class="btn-sm">Kết nối thiết bị mới</button>
               </div>
             </div>
             <p id="pairing" class="pairing-box" role="status" aria-live="polite"></p>
             <div id="devices-list"></div>
           </section>
 
-          <section aria-label="Lịch sử điều khiển">
-            <div class="section-head">
-              <div>
+          <div class="devices-history-grid">
+            <section aria-label="Lịch sử điều khiển">
+              <div class="section-head">
                 <h2>Lịch sử điều khiển</h2>
-                <p class="section-sub">Theo dõi các lệnh khóa máy, mở khóa, thêm giờ và trạng thái xác nhận từ thiết bị đang chọn.</p>
               </div>
-            </div>
-            <div id="device-commands-list"></div>
-          </section>
+              <div id="device-commands-list"></div>
+            </section>
 
-          <section aria-label="Lịch sử xác nhận ghép đôi">
-            <div class="section-head">
-              <div>
-                <h2>Lịch sử xác nhận ghép đôi</h2>
-                <p class="section-sub">Ghi nhận các lần phụ huynh xác nhận kết nối thiết bị mới vào hồ sơ của con.</p>
+            <section aria-label="Lịch sử xác nhận ghép đôi">
+              <div class="section-head">
+                <h2>Lịch sử ghép đôi</h2>
               </div>
-            </div>
-            <div id="enrollment-records"></div>
-          </section>
+              <div id="enrollment-records"></div>
+            </section>
+          </div>
         </div>
 
         <!-- 7. NHẬT KÝ & QUYỀN RIÊNG TƯ -->
@@ -667,18 +650,16 @@
             <div class="section-head">
               <div>
                 <h2>Lịch sử thay đổi quy tắc</h2>
-                <p class="section-sub">Con cũng có thể xem lịch sử này trong Góc của con để hai bên cùng nắm rõ các thay đổi.</p>
+                <p class="section-sub">Con cũng có thể xem lịch sử này trong Góc của con.</p>
               </div>
-              <label style="min-width:200px;">Lọc loại thay đổi
-                <select id="audit-action-filter" aria-label="Lọc loại thay đổi trong nhật ký">
-                  <option value="">Tất cả thay đổi</option>
-                  <option value="policy_changed">Cập nhật quy tắc</option>
-                  <option value="override_granted">Thêm giờ / Ngoại lệ lịch</option>
-                  <option value="command_issued">Điều khiển thiết bị</option>
-                  <option value="request_reviewed">Phản hồi yêu cầu của trẻ</option>
-                  <option value="device">Thiết bị &amp; Mã PIN</option>
-                </select>
-              </label>
+              <select id="audit-action-filter" aria-label="Lọc loại thay đổi trong nhật ký" style="min-width:200px;height:36px;padding:5px 10px;">
+                <option value="">Tất cả thay đổi</option>
+                <option value="policy_changed">Cập nhật quy tắc</option>
+                <option value="override_granted">Thêm giờ / Ngoại lệ lịch</option>
+                <option value="command_issued">Điều khiển thiết bị</option>
+                <option value="request_reviewed">Phản hồi yêu cầu của con</option>
+                <option value="device">Thiết bị &amp; Mã PIN</option>
+              </select>
             </div>
             <div id="audit-history"></div>
           </section>
@@ -689,37 +670,53 @@
               <div class="section-head">
                 <div>
                   <h2>Quyền riêng tư &amp; Minh bạch dữ liệu</h2>
-                  <p class="section-sub">Toàn bộ dữ liệu được lưu trữ ngay trên máy chủ gia đình trong mạng nội bộ và không gửi ra bên ngoài.</p>
+                  <p class="section-sub">Toàn bộ dữ liệu được lưu trực tiếp trên máy chủ gia đình trong mạng nội bộ và không gửi ra bên ngoài.</p>
                 </div>
               </div>
+
+              <div class="retention-strip" aria-label="Thời hạn lưu trữ dữ liệu">
+                <div class="retention-stat">
+                  <span class="retention-num">90 ngày</span>
+                  <span class="retention-label">Lịch sử hoạt động, yêu cầu và nhật ký thay đổi (tự động xóa)</span>
+                </div>
+                <div class="retention-stat">
+                  <span class="retention-num">30 ngày</span>
+                  <span class="retention-label">Bản ghi sự cố an toàn trên máy chủ</span>
+                </div>
+                <div class="retention-stat">
+                  <span class="retention-num">30 ngày</span>
+                  <span class="retention-label">Bộ đệm ngoại tuyến mã hóa cục bộ trên máy con</span>
+                </div>
+              </div>
+
               <div class="privacy-grid">
                 <article class="privacy-card">
-                  <h3>Thông tin được thu thập &amp; mục đích</h3>
+                  <h3>Thông tin được thu thập</h3>
                   <ul>
-                    <li><strong>Tên ứng dụng và thời lượng sử dụng</strong> để tính giới hạn mỗi ngày và lập báo cáo.</li>
-                    <li><strong>Tên miền chính của trang web</strong> để lọc nội dung theo lứa tuổi và thống kê nhóm nội dung.</li>
-                    <li><strong>Số lượt chặn và thời điểm</strong> giúp phụ huynh và con trao đổi khi cần điều chỉnh.</li>
-                    <li><strong>Yêu cầu của con và phản hồi của phụ huynh</strong> được mã hóa khi lưu trữ trên máy chủ gia đình.</li>
-                    <li><strong>Lịch sử thay đổi quy tắc</strong> gồm người thực hiện, thời điểm, địa chỉ mạng và nội dung thay đổi.</li>
+                    <li>Tên ứng dụng và thời lượng sử dụng để tính giới hạn ngày và lập báo cáo.</li>
+                    <li>Danh sách tên ứng dụng và mã nhận diện tệp trên máy con giúp phụ huynh chọn quy tắc mà không cần nhập thủ công (không thu thập đường dẫn thư mục hay tệp cài đặt).</li>
+                    <li>Tên miền chính của trang web để lọc nội dung và thống kê theo nhóm.</li>
+                    <li>Lượt chặn và thời điểm phát sinh để phụ huynh và con trao đổi khi cần điều chỉnh.</li>
+                    <li>Yêu cầu của con và phản hồi của phụ huynh (được mã hóa khi lưu trữ).</li>
+                    <li>Nhật ký thay đổi quy tắc gồm người thực hiện, thời điểm, địa chỉ mạng và nội dung thay đổi.</li>
                   </ul>
                 </article>
                 <article class="privacy-card">
-                  <h3>Thông tin KHÔNG BAO GIỜ thu thập</h3>
+                  <h3>Thông tin không bao giờ thu thập</h3>
                   <ul>
-                    <li>Không lưu địa chỉ trang web chi tiết (URL đầy đủ) hay từ khóa tìm kiếm.</li>
-                    <li>Không ghi lại tiêu đề cửa sổ hay nội dung gõ bàn phím.</li>
+                    <li>Không lưu đường dẫn trang web chi tiết (URL đầy đủ) hay từ khóa tìm kiếm.</li>
+                    <li>Không ghi lại tiêu đề cửa sổ, nội dung gõ bàn phím hay đường dẫn thư mục cá nhân.</li>
                     <li>Không chụp ảnh màn hình, quay màn hình, bật camera hay micro.</li>
                     <li>Không đọc tin nhắn, email hay tài liệu cá nhân của con.</li>
                     <li>Không gửi dữ liệu tới máy chủ bên thứ ba hay dịch vụ quảng cáo.</li>
                   </ul>
                 </article>
                 <article class="privacy-card">
-                  <h3>Quyền truy cập &amp; Thời hạn lưu trữ</h3>
+                  <h3>Quyền truy cập dữ liệu</h3>
                   <ul>
-                    <li>Chỉ tài khoản phụ huynh sở hữu hồ sơ và chính con (ở chế độ chỉ xem) được xem báo cáo của con.</li>
-                    <li>Lịch sử hoạt động, yêu cầu và nhật ký thay đổi tự động xóa sau <strong>90 ngày</strong>.</li>
-                    <li>Bản ghi sự cố an toàn được lưu tối đa <strong>30 ngày</strong>.</li>
-                    <li>Dữ liệu đệm ngoại tuyến trên máy con được mã hóa cục bộ và giới hạn trong 30 ngày.</li>
+                    <li>Chỉ tài khoản phụ huynh sở hữu hồ sơ và chính con (ở chế độ chỉ xem trong Góc của con) được xem báo cáo của con.</li>
+                    <li>Tài khoản quản trị hệ thống không tự động có quyền xem hoạt động của con.</li>
+                    <li>Con luôn thấy rõ các quy tắc đang áp dụng và lịch sử thay đổi quy tắc.</li>
                   </ul>
                 </article>
               </div>
@@ -729,12 +726,12 @@
               <div class="section-head">
                 <div>
                   <h2>Xóa toàn bộ dữ liệu của <span id="delete-child-name">hồ sơ đang chọn</span></h2>
-                  <p class="section-sub">Xóa ngay hồ sơ, lịch sử hoạt động, yêu cầu và thu hồi mọi thiết bị trên máy chủ, đồng thời gửi lệnh xóa dữ liệu cục bộ trên máy con.</p>
+                  <p class="section-sub">Xóa ngay hồ sơ, lịch sử hoạt động, danh sách ứng dụng, yêu cầu và thu hồi mọi thiết bị trên máy chủ, đồng thời gửi lệnh xóa dữ liệu cục bộ trên máy con.</p>
                 </div>
               </div>
-              <div class="info-callout warn" style="margin:12px 0;">
-                <strong>Lưu ý khi máy con đang ngoại tuyến</strong>
-                <p>Hệ thống sẽ không báo hoàn tất cho đến khi máy con kết nối lại và xác nhận đã xóa sạch dữ liệu cục bộ. Trong thời gian chờ, trạng thái sẽ hiển thị rõ là <em>Đang chờ xóa trên máy con</em>.</p>
+              <div class="info-callout warn" style="margin:10px 0 14px;">
+                <strong>Khi máy con đang ngoại tuyến</strong>
+                <p>Dữ liệu trên máy chủ được xóa ngay, nhưng trạng thái sẽ giữ ở <em>Đang chờ xóa trên máy con</em> cho đến khi thiết bị kết nối lại và xác nhận đã xóa sạch dữ liệu cục bộ.</p>
               </div>
               <button id="delete-child" type="button" class="btn-danger">Xóa toàn bộ dữ liệu của con</button>
               <div id="deletions" role="status" aria-live="polite" style="margin-top:12px;"></div>

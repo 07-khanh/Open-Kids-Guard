@@ -1130,28 +1130,27 @@ export function renderUnifiedRequestsInbox(container, {
         return match ? formatDeviceName(match, devices, childName) : 'Máy tính của con';
     };
 
-    const list = node('div', undefined, {class: 'audit-list'});
+    const list = node('div', undefined, {class: 'inbox-list'});
     for (const row of filtered) {
         const [statusLabel, statusCls] = REQUEST_STATUS[row.status] || [row.status, 'badge-neutral'];
         const kind = classifyRequestKind(row.reason, row);
         const devLabel = deviceLabelFor(row.device_id);
 
         if (row.status === 'pending' && typeof onSubmitReview === 'function') {
-            const form = node('form', undefined, {class: 'request-card'});
+            const form = node('form', undefined, {class: 'inbox-card is-pending'});
             const metaRow = node('div', undefined, {class: 'request-meta-row'});
-            const badges = node('div', undefined, {style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;'});
+            const badges = node('div', undefined, {class: 'inbox-meta-left'});
             badges.append(
-                node('span', statusLabel, {class: `badge ${statusCls}`}),
                 node('span', kind.label, {class: `badge ${kind.cls}`}),
             );
             if (row.domain) {
                 badges.append(node('span', `Trang web: ${row.domain}`, {class: 'badge badge-applied'}));
             }
-            if (childName) badges.append(node('span', childName, {class: 'badge badge-neutral'}));
-            if (devLabel) badges.append(node('span', devLabel, {class: 'muted'}));
-            metaRow.append(badges, node('span', formatTimestamp(row.created_at), {class: 'muted'}));
+            const ctxMeta = [childName, devLabel].filter(Boolean).join(' · ');
+            if (ctxMeta) badges.append(node('span', ctxMeta, {class: 'muted'}));
+            metaRow.append(badges, node('span', formatTimestamp(row.created_at), {class: 'muted', style: 'font-size:12px;'}));
 
-            const description = node('p', row.reason, {class: 'request-reason'});
+            const description = node('div', row.reason, {class: 'inbox-child-message'});
             const action = node('select', undefined, {'aria-label': 'Chọn cách xử lý yêu cầu'});
             for (const [value, label] of [
                 ['add_15m', 'Đồng ý: Thêm 15 phút'],
@@ -1170,7 +1169,7 @@ export function renderUnifiedRequestsInbox(container, {
             appPicker.append(node('option', '— Chọn ứng dụng phát hiện trên thiết bị —', {value: ''}));
             for (const appItem of (deviceApps || [])) {
                 if (!appItem?.process_name || !appItem?.sha256) continue;
-                const label = `${appItem.display_name || friendlyAppName(appItem.process_name)} (${appItem.process_name})`;
+                const label = `${appItem.display_name || friendlyAppName(appItem.process_name)}`;
                 appPicker.append(node('option', label, {value: `${appItem.process_name}|${appItem.sha256}`}));
             }
             const process = node('input', undefined, {placeholder: 'Tên tệp ứng dụng (.exe)', 'aria-label': 'Tên ứng dụng được duyệt', hidden: ''});
@@ -1206,11 +1205,13 @@ export function renderUnifiedRequestsInbox(container, {
             process.addEventListener?.('input', updatePreview);
             updatePreview();
 
-            const ctrlRow = node('div', undefined, {class: 'form-row'});
+            const replyBox = node('div', undefined, {class: 'inbox-reply-area'});
+            const ctrlRow = node('div', undefined, {class: 'form-row', style: 'margin:8px 0 0;'});
             const feedback = node('input', undefined, {required: '', maxlength: '2000', placeholder: 'Nhập lời nhắn gửi con…', 'aria-label': 'Phản hồi gửi con'});
-            const submit = node('button', 'Xác nhận & gửi phản hồi', {type: 'submit'});
+            const submit = node('button', 'Gửi phản hồi', {type: 'submit'});
             ctrlRow.append(action, feedback, submit);
-            form.append(metaRow, description, extra, preview, ctrlRow);
+            replyBox.append(extra, preview, ctrlRow);
+            form.append(metaRow, description, replyBox);
 
             form.onsubmit = event => {
                 event.preventDefault();
@@ -1227,24 +1228,24 @@ export function renderUnifiedRequestsInbox(container, {
             };
             list.append(form);
         } else {
-            const card = node('article', undefined, {class: 'audit-item'});
-            const head = node('div', undefined, {class: 'audit-item-head'});
-            const left = node('div', undefined, {style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;'});
+            const card = node('article', undefined, {class: 'inbox-card'});
+            const head = node('div', undefined, {class: 'request-meta-row'});
+            const left = node('div', undefined, {class: 'inbox-meta-left'});
             left.append(
                 node('span', statusLabel, {class: `badge ${statusCls}`}),
-                node('span', kind.label, {class: `badge ${kind.cls}`}),
+                node('span', kind.label, {class: 'muted', style: 'font-weight:600;'}),
             );
             if (row.domain) left.append(node('span', `Trang web: ${row.domain}`, {class: 'badge badge-neutral'}));
-            if (childName) left.append(node('span', childName, {class: 'muted'}));
-            if (devLabel) left.append(node('span', `· ${devLabel}`, {class: 'muted'}));
-            head.append(left, node('span', formatTimestamp(row.created_at), {class: 'muted'}));
-            card.append(head, node('p', row.reason, {style: 'margin:4px 0;font-weight:600;'}));
+            const ctxMeta = [childName, devLabel].filter(Boolean).join(' · ');
+            if (ctxMeta) left.append(node('span', ctxMeta, {class: 'muted'}));
+            head.append(left, node('span', formatTimestamp(row.created_at), {class: 'muted', style: 'font-size:12px;'}));
+            card.append(head, node('div', row.reason, {class: 'inbox-child-message'}));
 
             if (row.feedback) {
-                const reply = node('div', undefined, {class: 'info-callout', style: 'margin-top:4px;'});
+                const reply = node('div', undefined, {class: 'inbox-parent-reply'});
                 reply.append(
-                    node('strong', `Phản hồi của phụ huynh · ${formatTimestamp(row.decided_at)}`),
-                    node('p', row.feedback),
+                    node('div', `Phản hồi của phụ huynh · ${formatTimestamp(row.decided_at)}`, {class: 'inbox-reply-meta'}),
+                    node('p', row.feedback, {style: 'margin:0;'}),
                 );
                 card.append(reply);
             }
@@ -1293,14 +1294,15 @@ export function renderDevicesList(container, {
     }
 
     const grid = node('div', undefined, {class: 'device-grid'});
+    const multiDevice = devices.length > 1;
     for (const dev of devices) {
         const isSelected = dev.id === selectedDeviceId;
         const devName = formatDeviceName(dev, devices, childName);
         const conn = deviceConnectionState(dev);
         const connCls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
-        const [lockLabel, lockCls] = LOCK_LABELS[dev.manual_lock_state || 'normal'] || LOCK_LABELS.normal;
+        const [lockLabel] = LOCK_LABELS[dev.manual_lock_state || 'normal'] || LOCK_LABELS.normal;
 
-        const card = node('article', undefined, {class: `device-card${isSelected ? ' is-selected' : ''}`});
+        const card = node('article', undefined, {class: `device-card${isSelected && multiDevice ? ' is-selected' : ''}`});
         const head = node('div', undefined, {class: 'device-card-head'});
         const titleLeft = node('div', undefined, {class: 'device-card-identity'});
         const iconBox = node('span', undefined, {class: 'device-card-icon', 'aria-hidden': 'true'});
@@ -1309,7 +1311,7 @@ export function renderDevicesList(container, {
         const titleWrap = node('div');
         titleWrap.append(
             node('div', devName, {class: 'device-card-title'}),
-            node('div', `Hồ sơ: ${childName || '—'} · Windows`, {class: 'device-card-sub'}),
+            node('div', dev.last_seen ? `Kết nối gần nhất: ${formatTimestamp(dev.last_seen)}` : 'Chưa kết nối lần đầu', {class: 'device-card-sub'}),
         );
         titleLeft.append(iconBox, titleWrap);
         head.append(titleLeft, node('span', conn.label, {class: `badge ${connCls}`}));
@@ -1318,33 +1320,26 @@ export function renderDevicesList(container, {
         const rows = node('div', undefined, {class: 'device-status-rows'});
         const addRow = (k, vNode) => {
             const r = node('div', undefined, {class: 'device-status-row'});
-            r.append(node('span', k, {class: 'device-status-key'}), vNode instanceof Node ? vNode : node('strong', String(vNode)));
+            r.append(node('span', k, {class: 'device-status-key'}), vNode instanceof Node ? vNode : node('span', String(vNode), {class: 'device-status-val'}));
             rows.append(r);
         };
-        addRow('Kết nối gần nhất', dev.last_seen ? formatTimestamp(dev.last_seen) : 'Chưa kết nối');
 
         const polIssuedMs = dev.latest_policy_issued_at ? Date.parse(dev.latest_policy_issued_at) : 0;
         const seenMs = dev.last_seen ? dev.last_seen * 1000 : 0;
-        const polSyncBadge = dev.latest_policy_version == null
-            ? node('span', 'Chưa áp dụng quy tắc', {class: 'badge badge-pending'})
-            : (seenMs && polIssuedMs && seenMs >= polIssuedMs
-                ? node('span', 'Đã đồng bộ', {class: 'badge badge-applied'})
-                : node('span', 'Chờ đồng bộ', {class: 'badge badge-pending'}));
-        addRow('Đồng bộ quy tắc', polSyncBadge);
-        addRow('Trạng thái thực thi', node('span', lockLabel, {class: `badge ${lockCls}`}));
-        addRow('Mã PIN Góc của con', dev.has_pin
-            ? node('span', 'Đã thiết lập', {class: 'badge badge-online'})
-            : node('span', 'Chưa đặt mã PIN', {class: 'badge badge-warning'}));
+        const polSyncLabel = dev.latest_policy_version == null
+            ? 'Chưa áp dụng quy tắc'
+            : (seenMs && polIssuedMs && seenMs >= polIssuedMs ? 'Đã đồng bộ' : 'Chờ đồng bộ');
+        addRow('Quy tắc', polSyncLabel);
+        addRow('Thực thi', lockLabel);
+        addRow('Mã PIN Góc của con', dev.has_pin ? 'Đã thiết lập' : 'Chưa đặt');
         if (dev.pending_commands_count > 0) {
             addRow('Lệnh đang chờ', node('span', `${dev.pending_commands_count} lệnh chờ máy con`, {class: 'badge badge-pending'}));
         }
         card.append(rows);
 
         const actions = node('div', undefined, {class: 'device-card-actions'});
-        if (isSelected) {
-            actions.append(node('span', '✓ Đang chọn', {class: 'badge badge-applied', style: 'padding:7px 12px;font-size:13px;'}));
-        } else {
-            const selBtn = node('button', 'Chọn thiết bị', {type: 'button', class: 'btn-secondary'});
+        if (multiDevice && !isSelected) {
+            const selBtn = node('button', 'Chọn thiết bị', {type: 'button', class: 'btn-secondary btn-sm'});
             selBtn.onclick = () => onSelectDevice?.(dev.id);
             actions.append(selBtn);
         }
@@ -1353,26 +1348,29 @@ export function renderDevicesList(container, {
         if (typeof onOpenPin === 'function') {
             pinControl = node('button', dev.has_pin ? 'Đổi mã PIN' : 'Đặt mã PIN', {
                 type: 'button',
-                class: 'btn-secondary',
+                class: 'btn-secondary btn-sm',
             });
             pinControl.onclick = () => onOpenPin(dev.id);
         } else {
             pinControl = node('a', dev.has_pin ? 'Đổi mã PIN' : 'Đặt mã PIN', {
                 href: `v1-auth.html?device_id=${encodeURIComponent(dev.id)}`,
-                class: 'nav-link',
+                class: 'nav-link btn-sm',
             });
         }
-        const copyBtn = node('button', 'Sao chép liên kết con', {type: 'button', class: 'btn-secondary'});
+        const copyBtn = node('button', 'Liên kết đăng nhập cho con', {
+            type: 'button',
+            class: 'btn-secondary btn-sm',
+            title: 'Sao chép đường dẫn Góc của con đã điền sẵn thiết bị này',
+        });
         copyBtn.onclick = () => onCopyChildLink?.(dev.id);
         actions.append(pinControl, copyBtn);
 
-        // Focused per-device menu for infrequent / disruptive actions
         if (typeof onRepairDevice === 'function' || typeof onRevokeDevice === 'function') {
             const menuKey = `${dev.id}:menu`;
             const menuAttrs = {class: 'device-action-menu', 'data-details-key': menuKey};
             if (openKeys.has(menuKey)) menuAttrs.open = '';
             const menu = node('details', undefined, menuAttrs);
-            menu.append(node('summary', 'Tùy chọn khác', {class: 'device-menu-trigger'}));
+            menu.append(node('summary', 'Khác ▾', {class: 'device-menu-trigger', 'aria-label': `Tùy chọn khác cho ${devName}`}));
             const panel = node('div', undefined, {class: 'device-menu-panel'});
             if (typeof onRepairDevice === 'function') {
                 const repairBtn = node('button', 'Ghép đôi lại thiết bị', {type: 'button', class: 'device-menu-item'});
@@ -1395,21 +1393,20 @@ export function renderDevicesList(container, {
         }
         card.append(actions);
 
-        // Expandable technical details (internal ID, policy version, timestamps)
         const techKey = `${dev.id}:tech`;
         const techAttrs = {class: 'rule-details device-tech-details', 'data-details-key': techKey};
         if (openKeys.has(techKey)) techAttrs.open = '';
         const tech = node('details', undefined, techAttrs);
-        tech.append(node('summary', 'Thông tin kỹ thuật'));
+        tech.append(node('summary', 'Chi tiết kỹ thuật'));
         const techBody = node('div', undefined, {class: 'device-tech-rows'});
         const addTech = (k, v) => {
             const line = node('div', undefined, {class: 'device-tech-row'});
             line.append(node('span', k, {class: 'muted'}), node('code', String(v || '—')));
             techBody.append(line);
         };
-        addTech('Mã định danh thiết bị', dev.id);
+        addTech('Mã thiết bị', dev.id);
         addTech('Phiên bản quy tắc', dev.latest_policy_version != null ? `v${dev.latest_policy_version}` : 'Chưa có');
-        if (dev.latest_policy_issued_at) addTech('Thời điểm lưu quy tắc', formatTimestamp(dev.latest_policy_issued_at));
+        if (dev.latest_policy_issued_at) addTech('Lưu quy tắc lúc', formatTimestamp(dev.latest_policy_issued_at));
         tech.append(techBody);
         card.append(tech);
 
@@ -1422,7 +1419,7 @@ export function renderEnrollmentRecords(container, auditRows, {devices = [], chi
     container.replaceChildren();
     const enrollments = [...(auditRows || [])].reverse().filter(row => row.action === 'device_enrolled');
     if (!enrollments.length) {
-        container.append(node('p', 'Chưa có lượt xác nhận ghép đôi nào cho hồ sơ này.', {class: 'empty-state'}));
+        container.append(node('p', 'Chưa có lịch sử ghép đôi.', {class: 'empty-state-compact'}));
         return;
     }
     const labelFor = devId => {
@@ -1431,20 +1428,27 @@ export function renderEnrollmentRecords(container, auditRows, {devices = [], chi
         return dev ? formatDeviceName(dev, devices, childName) : 'Thiết bị đã gỡ kết nối';
     };
     container.append(responsiveTable(
-        ['Thời điểm xác nhận', 'Người thực hiện', 'Thiết bị', 'Địa chỉ mạng'],
-        enrollments.map(row => [
-            formatTimestamp(row.ts),
-            ROLE_LABELS[row.actor?.role] || row.actor?.role || 'Phụ huynh',
-            labelFor(row.after?.device_id),
-            row.source_ip || '—',
-        ]),
+        ['Thời điểm', 'Thiết bị', 'Người xác nhận', 'Kỹ thuật'],
+        enrollments.map(row => {
+            const tech = node('details', undefined, {class: 'rule-details'});
+            tech.append(
+                node('summary', 'Chi tiết'),
+                node('code', row.source_ip || '—', {style: 'font-size:11.5px;'}),
+            );
+            return [
+                formatTimestamp(row.ts),
+                labelFor(row.after?.device_id),
+                ROLE_LABELS[row.actor?.role] || row.actor?.role || 'Phụ huynh',
+                tech,
+            ];
+        }),
     ));
 }
 
 export function renderCommandHistoryTable(container, rows) {
     container.replaceChildren();
     if (!rows || !rows.length) {
-        container.append(node('p', 'Chưa có lệnh điều khiển nào được gửi tới thiết bị này.', {class: 'empty-state'}));
+        container.append(node('p', 'Chưa có lệnh điều khiển nào.', {class: 'empty-state-compact'}));
         return;
     }
     const ordered = [...rows].reverse();
@@ -1469,7 +1473,7 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
         return row.action === actionFilter;
     });
     if (!filtered.length) {
-        container.append(node('p', 'Chưa có thay đổi nào khớp với bộ lọc hiện tại.', {class: 'empty-state'}));
+        container.append(node('p', 'Chưa có thay đổi nào khớp với bộ lọc hiện tại.', {class: 'empty-state-compact'}));
         return;
     }
 
@@ -1479,28 +1483,22 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
         return found ? formatDeviceName(found, devices, childName) : 'Máy tính của con';
     };
 
-    const list = node('div', undefined, {class: 'audit-list'});
+    const list = node('div', undefined, {class: 'audit-timeline'});
     for (const row of filtered) {
         const info = describeAuditEntry(row, {deviceLabelFn});
-        const item = node('article', undefined, {class: 'audit-item'});
+        const item = node('article', undefined, {class: 'audit-timeline-item'});
         const head = node('div', undefined, {class: 'audit-item-head'});
-        const left = node('div', undefined, {style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;'});
-        left.append(node('strong', info.title));
-        if (info.version != null) {
-            left.append(node('span', `Phiên bản ${info.version}`, {class: 'badge badge-neutral'}));
-        }
-        head.append(left, node('span', info.timeLabel, {class: 'muted'}));
-
-        const targetDev = info.deviceId ? deviceLabelFn(info.deviceId) : '';
-        const meta = node('div', undefined, {class: 'audit-item-meta'});
-        meta.append(
-            node('span', `Người thay đổi: ${info.actorLabel}`),
-            node('span', `Áp dụng cho: ${childName || 'Hồ sơ trẻ'}${targetDev ? ` · ${targetDev}` : ''}`),
+        head.append(
+            node('strong', info.title, {class: 'audit-timeline-title'}),
+            node('span', info.timeLabel, {class: 'muted', style: 'font-size:12px;'}),
         );
 
-        item.append(head, node('p', info.summary, {style: 'margin:0;font-size:13.5px;'}), meta);
+        const targetDev = info.deviceId ? deviceLabelFn(info.deviceId) : '';
+        const metaParts = [info.actorLabel, `${childName || 'Hồ sơ của con'}${targetDev ? ` · ${targetDev}` : ''}`];
+        const meta = node('div', metaParts.join(' · '), {class: 'audit-item-meta'});
 
-        // Structured, human-readable Before/After change items (no raw JSON dumps!)
+        item.append(head, node('p', info.summary, {class: 'audit-timeline-summary'}), meta);
+
         if (info.items.length) {
             const changesWrap = node('div', undefined, {class: 'audit-changes-list'});
             for (const change of info.items) {
@@ -1509,18 +1507,17 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
                 const vals = node('div', undefined, {class: 'audit-change-values'});
                 if (change.before) {
                     vals.append(
-                        node('span', `Trước: ${change.before}`, {class: 'audit-val-before'}),
+                        node('span', change.before, {class: 'audit-val-before'}),
                         node('span', '→', {class: 'audit-val-arrow', 'aria-hidden': 'true'}),
                     );
                 }
-                vals.append(node('span', change.before ? `Sau: ${change.after}` : change.after, {class: 'audit-val-after'}));
+                vals.append(node('span', change.after, {class: 'audit-val-after'}));
                 line.append(vals);
                 changesWrap.append(line);
             }
             item.append(changesWrap);
         }
 
-        // Expandable technical details (source IP, policy version, redacted device reference)
         const details = node('details', undefined, {class: 'rule-details'});
         details.append(node('summary', 'Chi tiết kỹ thuật'));
         const techGrid = node('div', undefined, {class: 'device-tech-rows'});

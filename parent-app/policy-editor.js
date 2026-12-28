@@ -38,6 +38,24 @@ export const DEFAULTS_6_11 = {
     unclassified: {action: 'allow', daily_limit_seconds: null},
 };
 
+const FRIENDLY_TIMEZONES = {
+    'Asia/Ho_Chi_Minh': 'Giờ Việt Nam (UTC+7)',
+    'Asia/Saigon': 'Giờ Việt Nam (UTC+7)',
+    'Asia/Bangkok': 'Giờ Đông Dương (UTC+7)',
+    'Asia/Singapore': 'Giờ Singapore (UTC+8)',
+    'Asia/Tokyo': 'Giờ Nhật Bản (UTC+9)',
+    'UTC': 'Giờ UTC (UTC+0)',
+    'America/New_York': 'Giờ miền Đông Hoa Kỳ (New York)',
+    'America/Los_Angeles': 'Giờ Thái Bình Dương (Los Angeles)',
+    'Europe/London': 'Giờ Luân Đôn (Anh)',
+};
+
+export function formatFriendlyTimezone(iana) {
+    const raw = String(iana || '').trim();
+    if (!raw) return 'Giờ Việt Nam (UTC+7)';
+    return FRIENDLY_TIMEZONES[raw] || raw;
+}
+
 export function formatSlotClock(slotIndex) {
     if (slotIndex === 48) return '24:00';
     const clamped = Math.max(0, Math.min(47, Math.floor(slotIndex)));
@@ -862,11 +880,11 @@ export class PolicyEditor {
         holder.replaceChildren();
         const fromSel = node('select', undefined, {'aria-label': 'Chọn ngày nguồn để sao chép lịch'});
         DAY_NAMES.forEach((name, idx) => fromSel.append(node('option', name, {value: String(idx)})));
-        const btnWeekdays = node('button', 'Sang T2–T6', {type: 'button', class: 'btn-secondary'});
+        const btnWeekdays = node('button', 'Sang T2–T6', {type: 'button', class: 'btn-secondary btn-sm'});
         btnWeekdays.onclick = () => this.copyDaySchedule(Number(fromSel.value), [0, 1, 2, 3, 4]);
-        const btnWeekend = node('button', 'Sang T7–CN', {type: 'button', class: 'btn-secondary'});
+        const btnWeekend = node('button', 'Sang T7–CN', {type: 'button', class: 'btn-secondary btn-sm'});
         btnWeekend.onclick = () => this.copyDaySchedule(Number(fromSel.value), [5, 6]);
-        const btnAll = node('button', 'Sang cả tuần', {type: 'button', class: 'btn-secondary'});
+        const btnAll = node('button', 'Sang cả tuần', {type: 'button', class: 'btn-secondary btn-sm'});
         btnAll.onclick = () => this.copyDaySchedule(Number(fromSel.value), [0, 1, 2, 3, 4, 5, 6]);
         holder.append(node('span', 'Sao chép lịch của:', {class: 'muted'}), fromSel, btnWeekdays, btnWeekend, btnAll);
     }
@@ -1237,7 +1255,10 @@ export class PolicyEditor {
         form.elements.key_id.value = p.key_id;
         form.elements.schools.value = p.nt6_allowlist.school_portals.join('\n');
         const tzEl = document.querySelector('#timezone');
-        if (tzEl) tzEl.textContent = p.timezone;
+        if (tzEl) {
+            tzEl.textContent = formatFriendlyTimezone(p.timezone);
+            tzEl.title = p.timezone || '';
+        }
         const stateText = result.published
             ? (p.issued_at ? `Cập nhật gần nhất ${formatViDateTime(p.issued_at)}` : '')
             : 'Đang dùng cấu hình mặc định 6–11 tuổi (chưa áp dụng)';
