@@ -24,7 +24,7 @@ The baseline documentation still marked interactive desktop acceptance NOT TESTE
 
 - **MT-09:** **VERIFIED PASS on Windows ARM64** (`4c90f36`, all 14 criteria passed in live interactive testing on `WIN-PVDT5LE5C5D` + zero Event Log errors + 5 clean `session_changed` transitions; native Windows `AMD64` re-verification remains required under `F-P0-05`).
 - **Phase 2 (`MT-02`, `MT-08`, `MT-03`, `MT-01`):** **`MT-02` & `MT-08` VERIFIED PASS on Windows ARM64** (all 6 interactive Edge/reboot/offline/reconnect checks passed on `WIN-PVDT5LE5C5D` + automated PASS on macOS & Windows ARM64); **`MT-01` & `MT-03`** automated PASS (`4e502ad`, `668b431`, `9f2d5c5`, `47f9554`, `b2ba217`) with interactive install/uninstall acceptance deferred to Phase 5; native Windows `AMD64` (`F-P0-05`) remains OPEN.
-- **Phase 3 (`MT-04`, `MT-05`, `MT-06`, `UX-04`, reporting part of `UX-08`):** **Implemented, built & deployed in-place on both Windows ARM64 VMs from `1ca3caf`** (`705efee`, `8e8f880`, `fe4b3d9`); additive `v1_activity_metadata` migration + data preservation + live 2-VM DNS burst coalescing/urgent sync + macOS (`517 passed`) & Windows ARM64 (`238 passed` Python; `42/42` Node) automated checks **PASS**; interactive Windows desktop checks pending user walkthrough; native Windows `AMD64` (`F-P0-05`) remains OPEN.
+- **Phase 3 (`MT-04`, `MT-05`, `MT-06`, `UX-04`, reporting part of `UX-08`):** **VERIFIED PASS on Windows ARM64** (`705efee`, `8e8f880`, `fe4b3d9`; all 6 interactive two-VM checks passed on `1ca3caf` + additive `v1_activity_metadata` migration + macOS `517 passed` & Windows ARM64 `238 passed` Python / `42/42` Node); native Windows `AMD64` (`F-P0-05`) and Phase 5 final install/uninstall checks (`MT-01`, `MT-03`) remain OPEN.
 - **F-P0-05:** Native Windows 10/11 AMD64 release gate remains OPEN. ARM64 UTM and headless browser verification cannot close it.
 - The earlier Inno Setup `READYLABEL1` build failure was fixed in `2dc6706` by using `WizardForm.ReadyLabel.Caption`; do not treat it as a newly open manual-test defect without fresh evidence.
 - The earlier `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` failure was reported outside Phase 8B.1 scope. Check its status during appropriate regression verification; do not misclassify it as a newly confirmed manual-test failure or assume it is still failing.
@@ -398,7 +398,7 @@ Expose meaningful last synchronization information where appropriate.
 
 #### Phase 3 Remediation & Verification Status (`MT-04`, `MT-05`, `MT-06`, `UX-04`, reporting `UX-08` — 2026-12-28)
 
-- **Status:** **Implemented & full automated regression PASS on macOS; interactive Windows ARM64 verification PENDING rebuilt Server/Agent/Extension artifacts (Phase 5 or on request); native Windows 10/11 `AMD64` (`F-P0-05`) remains OPEN.**
+- **Status:** **VERIFIED PASS on Windows ARM64 (`WIN-OGK-SERVER` + `WIN-PVDT5LE5C5D` deployed from `1ca3caf`)** — all 6 interactive two-VM checks (`MT-04`, `MT-05`, `MT-06`, `UX-04`, `UX-08` reporting identity, and `MT-09` regression spot-check) passed alongside full macOS & Windows ARM64 automated verification. **Native Windows 10/11 `AMD64` (`F-P0-05`) and Phase 5 final integrated install/uninstall checks (`MT-01`, `MT-03`) remain OPEN.**
 - **Commits on `feature/setup-onboarding`:**
   - `705efee` (`MT-04`, `MT-05`): `shared/contracts/events.py`, `backend/app/core_models.py`, `backend/app/core_schemas.py`, `backend/app/routers/core.py`, `backend/app/services/core.py`, `backend/app/services/core_reports.py`, `backend/app/services/browser_timing.py`, `backend/app/services/lifecycle.py`, `backend/app/services/retention.py`, `browser-extension/worker.js`, `agent/dns_proxy.py`, `agent/service_runtime.py`, `agent/local_cache.py`, `parent-app/parent-views.js` + regression tests
   - `8e8f880` (`MT-06`, `UX-04`): `agent/sync_engine.py`, `agent/service_runtime.py`, `agent/notice_manager.py`, `agent/child_tray.py`, `parent-app/script.js` + regression tests
@@ -431,10 +431,17 @@ Expose meaningful last synchronization information where appropriate.
     - **Windows ARM64 `pytest` (`C:\OGK-P3-Build`):** **`238/238`** passed (`test_v1_dashboards`, `test_lifecycle`, `test_contracts`, `test_pin_extension`, `test_agent_enforcement`, `test_dns_proxy`, and `test_agent_service` `mt05`/`mt06`/`mt09`; 1 transient Defender AV `%TEMP%` `os.replace` flake on `test_foreground_coalescing_1_hour_volume_and_rapid_switch_fractional_attribution` passed cleanly in `3.88s` on immediate re-run).
     - **Windows ARM64 `node --test`:** **`42/42`** passed, `0` failed.
     - **Isolated multi-device, retention & erasure check:** Confirmed simultaneous blocks on 2 distinct devices are NOT merged, independent blocks `>30s` apart are NOT merged, 90-day `retention.cleanup()` prunes `v1_activity_metadata` alongside `v1_activity`, and `DELETE /api/v1/children/{id}` erases `v1_activity_metadata` cleanly under `PRAGMA foreign_keys=ON`.
-- **Remaining Limitations & Manual Acceptance Pending:**
-  - Interactive desktop walkthrough on the deployed ARM64 two-VM environment for `MT-04` (with `wikipedia.org`/`reddit.com`), `MT-05`, `MT-06`, `UX-04`, `UX-08`, and `MT-09` spot-check is staged and ready for user verification.
+- **Interactive Two-VM Manual Verification (`1ca3caf`, Windows ARM64 — 6/6 PASS):**
+  1. `MT-04`: Browser navigation blocks (`wikipedia.org`, `reddit.com`) reported accurately and separated from 30-second DNS episodes without double-counting; historical rows preserved honestly.
+  2. `MT-05`: Zero premature native popups during Edge address-bar autocomplete while extension is active (including after New Tab idle >15s).
+  3. `MT-06`: Application block reporting arrived in Parent Dashboard within the 10–30 second online target with `Đồng bộ gần nhất`.
+  4. `UX-04`: Native notification history displayed local Vietnamese time (`UTC+7`), not UTC.
+  5. `UX-08` (reporting identity): `putty.exe` and renamed `test-app.exe` (matching SHA-256) merged cleanly into one `PuTTY` entry preserving observed executable names.
+  6. `MT-09` regression spot-check: Administrator (`khanh`) ↔ Standard User (`OGKChild`) switching kept `OGKAgentService` `Running` and tray visible.
+- **Remaining Limitations & Open Release Gates:**
   - In DNS-only fallback mode (when the browser extension is disabled/absent), an `A`/`AAAA` prefetch query from an unprotected browser can still trigger a DNS-only fallback notice (rate-limited to 30s and non-focus-stealing) because DNS alone cannot distinguish speculative `A`/`AAAA` lookups from intentional navigation without weakening DNS-only transparency.
-  - Native Windows `AMD64` acceptance (`F-P0-05`) and Phase 5 clean-install/uninstall checks (`MT-01`, `MT-03`) remain **OPEN**.
+  - Final integrated clean-install/uninstall acceptance (`MT-01`, `MT-03`) remains **PENDING** until Phase 5.
+  - Native Windows `AMD64` acceptance (`F-P0-05`) remains **OPEN**.
 
 ## 6. P2 — Mandatory UX improvements
 
