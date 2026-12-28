@@ -295,21 +295,46 @@ The Parent Dashboard checklist derives its state strictly from live server data 
 | `OGK-Agent-Windows.zip` | 29,287,410 B | `8632ec4ce18fa93788a987ab9d62f25c02e6c467cbff25b1beea6c56c88b0ab5` |
 | `OGK-Browser-Extension.zip` | 33,121 B | `1fc6ac9d2022f640b463d198fdf7c1c58e7b23f8a038587e1894278d88dbb008` |
 
-### Phase 8B UX/UI Backlog (Recorded — Deferred Until After Phase 8A Review)
-The following UX/UI polish items from the manual two-VM review are logged for **Phase 8B** and were intentionally NOT implemented during Phase 8A:
-1. Generic Server and Agent installer artwork (default Inno Setup banners/sidebar graphics).
-2. Inconsistent localization, including remaining English installation progress messages in Inno Setup.
-3. Redundant installer text and excessive whitespace on installer pages.
-4. Layout and text-clipping problems in the Server Control Center (`server_tray.py`).
-5. Certificate verification terminology and confusing trust confirmation dialogs.
-6. Overly technical `/kids/` download page presentation for non-technical parents.
-7. Missing first-time browser extension installation guidance flow in the web onboarding UI.
-8. Completed pairing page still displaying previous pairing instructions after pairing succeeds.
-9. Inline Child PIN dialog remaining in edit mode after successful PIN creation.
-10. Long technical device UUID prominently displayed during Child login (`/child/`).
-11. Missing clear post-installation navigation directly to Child Web and Browser Extension setup.
-12. Extension popup messaging clarity and onboarding presentation improvements.
-13. End-to-end consistency of Vietnamese terminology, visual identity, and interaction patterns across Server, Agent, Parent Web, Child Web, and Extension.
+### Phase 8B UX/UI Backlog & Phase 8B.1 Implementation Checkpoint
+All 13 UX/UI polish items from the manual two-VM review were implemented at source level in **Phase 8B.1** on `feature/setup-onboarding` (keeping Phase 8A commits `d4eff00`/`9881603`, `main` `17b5cd2`, and `MMT-Report` untouched; zero SSH/VM modifications performed while Parent VM account is locked):
+
+- **Phase 8B.1 Commits:**
+  1. `386d9bf` — **Branded Windows Installers & Localization (`design-system/generate.py`, `packaging/assets/*.bmp`, `packaging/installer-server.iss`, `packaging/installer-agent.iss`):**
+     - Added zero-dependency deterministic 24-bit BMP generation to `design-system/generate.py` (17 generated assets verified by `--check`) producing distinct OpenGuard Kids branded artwork (`164×314` sidebar + `55×58` header) for Server and Agent installers.
+     - Replaced invalid `StatusExtractingFiles` with valid Inno Setup 6 Vietnamese `[Messages]` keys (`StatusExtractFiles`, `StatusCreateDirs`, `StatusCreateIcons`, `StatusCreateRegistryEntries`, `StatusRunProgram`, `StatusRollback`, `ApplicationsFound`, etc.), removed redundant copy, added `[Code]` `InitializeWizard()` fresh-vs-upgrade messaging preserving existing data, and explicitly clarified that protection starts only after pairing and initial policy confirmation.
+  2. `01d19b9` — **Desktop GUIs & Certificate Trust Presentation (`backend/scripts/server_preflight.py`, `backend/scripts/server_tray.py`, `backend/scripts/server_gui.py`, `agent/setup_wizard.py`, `agent/extension_guide.py`):**
+     - Added `read_cert_fingerprints()` & `read_ca_windows_sha1()` and `CREATE_NO_WINDOW` for Windows read-only `certutil`/`netsh` probes (eliminating console flashes without suppressing OS security dialogs).
+     - Upgraded Server Control Center (`server_tray.py`) with a DPI-safe scrollable body, dynamic `wraplength`, separate Parent-local vs LAN (`/parent/`, `/kids/`) URL rows with one-click Copy actions, collapsible SHA-256 & Windows SHA-1 technical details, and explicit explanation of why Windows Security Warning displays SHA-1 while OGK displays SHA-256.
+     - Refined Server Step 4 and Agent Step 2 cert verification (plain Vietnamese explanation, Copy SHA-256, collapsible SPKI/signing-key details, matching Windows SHA-1 shown before OS confirmation).
+     - Separated Step 4 **5-item Core Agent Protection** from the **Browser Extension next step** (prominent CTA to `agent/extension_guide.py`); upgraded `extension_guide.py` with interactive **Microsoft Edge** / **Google Chrome** step tabs, `manifest.json` folder guidance, stale-origin recovery, and completion verification cues.
+  3. `20ec1f0` & `07e6f21` — **Web Onboarding & Extension Popup (`backend/app/kids_app.py`, `backend/app/assets/v1.css`, `parent-app/binding-wizard.js`, `parent-app/onboarding-guide.js`, `parent-app/index.html`, `parent-app/script.js`, `child-app/index.html`, `child-app/v1.html`, `child-app/v1.js`, `child-app/extension-connect.js`, `child-app/child.css`, `browser-extension/notices.*`):**
+     - Simplified `/kids/` to lead with the recommended Windows installer + `public-trust.zip` + 3 ordered steps + dedicated `#extension` section (Chrome/Edge + `manifest.json`), tucking fallback ZIP, `SHA256SUMS.txt`, PowerShell `Get-FileHash`, SPKI, and API URLs into `<details>`. Zero download streaming endpoints modified.
+     - Collapsed completed Step 1 & Step 2 pairing instructions inside `<details id="binding-completed-steps">` once `boundDevice && policyPublished`, showing a focused completion state with PIN CTA and Extension guide link.
+     - Refined Inline Child PIN Modal to distinguish initial creation vs update, hide redundant `<select>` for single-device children, and transition upon save to a dedicated **Success View** (hiding the edit form) displaying the Phase 8A LAN Child URL + Copy + **"Xong"** + **"Đổi lại mã PIN"**.
+     - Refined Child Login to hide pre-identified UUIDs behind a calm `✓ Đã nhận diện sẵn máy tính này` chip (with `Đổi mã thiết bị` fallback and `sessionStorage` only — preserving zero `localStorage`), focus `Mã PIN`, and add a *"Quên mã PIN?"* note.
+     - Added a context-sensitive Browser Extension setup/reconnect card + Chrome/Edge inline drawer to Child Home using silent `probeExtensionBridge()` (never falsely claiming uninstalled vs disabled) and refined `notices.html`/`notices.js` with a dedicated `#agent-note` separating browser extension state from independent core Agent protection.
+- **Phase 8B.1 Local Verification (macOS `arm64` — NOT native Windows graphical verification):**
+  - `design-system/generate.py --check`: **17/17 PASS** (locally verified).
+  - `node --test`: **38/38 PASS** (locally verified).
+  - `pytest` (full suite outside sandbox): **504 passed, 1 skipped** (`test_agent_provisioning.py:878` no `pwsh` on macOS), **1 pre-existing timezone-date-offset failure** in untouched `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` (locally verified).
+  - Local macOS Chrome headless responsive layout & UI transition checks (`/kids/`, `/parent/` PIN modal success view, `/child/` pre-identified login + Home extension drawer at `1280×800`, `768×800`, `390×844`): **PASS** (zero horizontal overflow; locally verified on macOS — Windows DPI/Inno/Tkinter/Edge verification deferred to Phase 8B.2).
+
+### Phase 8B.2 Deferred Two-VM Manual Acceptance Checklist
+Execute after Parent VM (`WIN-OGK-SERVER`) account access is restored and fresh Phase 8B.1 installers + extension artifacts are rebuilt from the final `feature/setup-onboarding` commit:
+
+| # | Acceptance Check | Scope | Expected Result |
+|---|---|---|---|
+| 1 | **Fresh Installer Branding & Localization** | Server + Agent `.exe` | Custom OGK shield/server & shield/monitor BMP artwork visible; zero English progress strings (`StatusExtractFiles` etc. in Vietnamese); fresh install copy never implies protection is active before setup completes. |
+| 2 | **In-Place Upgrade & Data Preservation** | Server + Agent `.exe` | Re-running installers over existing installations shows *"Nâng cấp"* copy and preserves parent accounts, children, paired devices, policies, and TLS certs untouched. |
+| 3 | **Windows Setup Wizards & DPI Scaling** | Server Wizard + Tray + Agent Wizard | Verify 100% and 125%/150% DPI scaling: zero clipped labels, scrollable Server Control Center, distinct Local vs LAN Copy buttons, zero cmd console flash on read-only cert probes. |
+| 4 | **Certificate Verification & Browser Trust Recovery** | Parent VM + Child VM | Confirm SHA-256 + matching Windows SHA-1 thumbprint match OS Security Warning dialog; verify user-authorized trust recovery in `OGK-Agent.exe extension-guide` (Run as Admin) removes Edge `"Not secure"` after Edge restart. |
+| 5 | **Parent-to-Child LAN Links (Phase 8A D1 + 8B.1 PIN Success)** | Parent Web on `localhost` | Creating/updating Child PIN transitions modal to dedicated success view (form hidden) showing `https://<server-lan-ip>:8008/child/?device_id=...` with working Copy + *"Đổi lại mã PIN"*. |
+| 6 | **Actual `/kids/` Downloads & SHA-256 Verification** | Child VM over LAN | Primary installer EXE, `public-trust.zip`, `#extension` ZIP, and collapsed fallback ZIP + `SHA256SUMS.txt` download with matching sizes & SHA-256s. |
+| 7 | **Pairing Completion & Policy Sync** | Parent + Child VMs | After pairing & initial policy v1 confirmation, completed Step 1/2 pairing instructions collapse cleanly; Agent Step 4 separates 5/5 core health from Browser Extension next step. |
+| 8 | **Child Login & Guided Extension Setup** | Child VM Edge | Opening LAN `?device_id=...` link hides raw UUID behind ready chip, focuses PIN input; after login, Child Home shows honest extension setup/reconnect card with Edge/Chrome `manifest.json` steps. |
+| 9 | **Trusted Origin Init, Stale-Origin Reset & Real Edge Sync** | Child VM Edge | First-time popup shows honest `not_connected` (never `browser_restarted`) + independent Agent note; stale `.1` origin triggers actionable `origin_mismatch` + popup *"Đổi địa chỉ máy chủ đã lưu"* recovery; connecting syncs policy v1 (`Đang bảo vệ`). |
+| 10 | **Website-Filtering Smoke Test & Interactive Edge Restart** | Child VM Edge | Blocked test domain redirects to `blocked.html`; closing & reopening interactive Edge shows accurate restart status, `#reconnect` points to `https://<server-lan-ip>:8008/child/?device_id=...`, and PIN reconnection restores `Đang bảo vệ`. |
+| 11 | **Native Windows AMD64 Release Gate (`F-P0-05`)** | Native x64 PC/VM | Remains **OPEN** — ARM64 UTM verification is smoke verification only and does NOT substitute for native AMD64 acceptance (Section 8 below). |
 
 ---
 
