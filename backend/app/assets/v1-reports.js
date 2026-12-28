@@ -350,10 +350,12 @@ export function buildSvgBarChart(rows, {
     valueFn,
     labelFn,
     tooltipFn,
+    missingFn = null,
     tone = 'primary',
     unit = 'phút',
     ariaLabel = 'Biểu đồ',
-    height = 210,
+    height = 200,
+    viewWidth = 560,
 } = {}) {
     const wrap = node('div', undefined, {class: 'svg-chart-wrap'});
     const list = Array.isArray(rows) ? rows : [];
@@ -362,12 +364,12 @@ export function buildSvgBarChart(rows, {
     const yMax = maxData > 0 ? niceAxisMax(maxData) : (unit === 'phút' ? 60 : 4);
     const ticks = [0, Math.round(yMax / 2), yMax];
 
-    const vw = 560;
+    const vw = Math.max(420, Number(viewWidth) || 560);
     const vh = height;
-    const padLeft = 44;
+    const padLeft = 42;
     const padRight = 14;
-    const padTop = 30;
-    const padBottom = 30;
+    const padTop = 34;
+    const padBottom = 28;
     const plotW = vw - padLeft - padRight;
     const plotH = vh - padTop - padBottom;
 
@@ -379,7 +381,7 @@ export function buildSvgBarChart(rows, {
     });
 
     // Unit caption at top-left
-    const unitText = createSvgEl('text', {x: padLeft - 6, y: 12, 'text-anchor': 'end', class: 'svg-chart-unit'});
+    const unitText = createSvgEl('text', {x: padLeft - 6, y: 14, 'text-anchor': 'end', class: 'svg-chart-unit'});
     unitText.textContent = unit;
     svg.append(unitText);
 
@@ -400,18 +402,18 @@ export function buildSvgBarChart(rows, {
     const tooltip = node('div', '', {class: 'svg-chart-tooltip', hidden: ''});
     const fillClass = tone === 'danger' ? 'svg-bar-rect tone-danger' : (tone === 'amber' ? 'svg-bar-rect tone-amber' : 'svg-bar-rect');
     const step = list.length > 0 ? plotW / list.length : plotW;
-    const barW = Math.min(34, Math.max(10, step * 0.52));
+    const barW = Math.min(34, Math.max(10, step * 0.48));
 
     list.forEach((row, idx) => {
         const val = values[idx];
+        const isMissing = missingFn ? Boolean(missingFn(row)) : (row?.has_telemetry === false && val === 0);
         const cx = padLeft + step * idx + step / 2;
         const barH = val > 0 ? Math.max(3, (val / yMax) * plotH) : 0;
         const x = cx - barW / 2;
         const y = padTop + plotH - barH;
-        const tipText = tooltipFn ? tooltipFn(row, val) : `${labelFn(row)}: ${val} ${unit}`;
+        const tipText = tooltipFn ? tooltipFn(row, val) : `${labelFn(row)}: ${isMissing ? 'Chưa có dữ liệu' : `${val} ${unit}`}`;
 
         const g = createSvgEl('g', {class: 'svg-bar-group', tabindex: '0', 'aria-label': tipText});
-        // Invisible hover hit zone spanning the column
         g.append(createSvgEl('rect', {
             x: (padLeft + step * idx).toFixed(1),
             y: padTop,
@@ -422,17 +424,31 @@ export function buildSvgBarChart(rows, {
         if (barH > 0) {
             const rect = createSvgEl('rect', {
                 x: x.toFixed(1), y: y.toFixed(1), width: barW.toFixed(1), height: barH.toFixed(1),
-                rx: 5, ry: 5, class: fillClass,
+                rx: 4, ry: 4, class: fillClass,
             });
             g.append(rect);
             if (list.length <= 10) {
                 const vTxt = createSvgEl('text', {
-                    x: cx.toFixed(1), y: Math.max(padTop + 10, y - 5).toFixed(1),
+                    x: cx.toFixed(1), y: Math.max(16, y - 6).toFixed(1),
                     'text-anchor': 'middle', class: 'svg-chart-val',
                 });
                 vTxt.textContent = String(val);
                 g.append(vTxt);
             }
+        } else if (isMissing) {
+            // Visually distinguish missing telemetry from a genuine measured value of 0
+            const dash = createSvgEl('line', {
+                x1: (cx - 6).toFixed(1), y1: (padTop + plotH - 4).toFixed(1),
+                x2: (cx + 6).toFixed(1), y2: (padTop + plotH - 4).toFixed(1),
+                class: 'svg-chart-missing-mark',
+            });
+            g.append(dash);
+        } else if (list.length <= 10) {
+            const zeroDot = createSvgEl('circle', {
+                cx: cx.toFixed(1), cy: (padTop + plotH - 2.5).toFixed(1), r: '2.2',
+                class: 'svg-chart-zero-dot',
+            });
+            g.append(zeroDot);
         }
         const titleEl = createSvgEl('title');
         titleEl.textContent = tipText;
@@ -453,7 +469,6 @@ export function buildSvgBarChart(rows, {
         }
         svg.append(g);
 
-        // X-axis label (thin out if > 10 points so labels never collide)
         const showLabel = list.length <= 10 || idx === 0 || idx === list.length - 1 || idx % 2 === 0;
         if (showLabel) {
             const xLbl = createSvgEl('text', {

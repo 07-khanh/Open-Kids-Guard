@@ -267,24 +267,21 @@
 
           <!-- Nội dung chính cho thiết bị đã cấu hình / đang hoạt động -->
           <div id="overview-active-content" class="panel-stack">
-            <section id="quota-overview" aria-label="Tình trạng hôm nay">
-              <div class="section-head">
-                <div>
-                  <h2>Tình trạng hôm nay</h2>
-                  <p id="overview-context-sub" class="section-sub"></p>
-                </div>
+            <div id="quota-overview" class="overview-summary-block" aria-label="Tình trạng hôm nay">
+              <div class="overview-summary-head">
+                <span id="overview-context-sub" class="overview-context-label"></span>
                 <span id="overview-policy-pill" class="badge badge-neutral">Chưa áp dụng quy tắc</span>
               </div>
               <div id="quota-cards" class="kpi-grid"></div>
-            </section>
+            </div>
 
-            <section id="overview-quick-controls" aria-label="Điều khiển nhanh thiết bị">
-              <div class="section-head">
+            <section id="overview-quick-controls" class="quick-controls-card" aria-label="Điều khiển nhanh thiết bị">
+              <div class="section-head" style="margin-bottom:10px;">
                 <div>
                   <h2>Điều khiển nhanh</h2>
-                  <p id="quick-controls-sub" class="section-sub">Thao tác áp dụng ngay khi thiết bị đang trực tuyến hoặc tự động chạy khi kết nối lại.</p>
+                  <p id="quick-controls-sub" class="section-sub" hidden></p>
                 </div>
-                <button type="button" id="toggle-exception-btn" class="link-btn" aria-expanded="false" aria-controls="exception-drawer">+ Cho phép ngoài lịch</button>
+                <button type="button" id="toggle-exception-btn" class="btn-tertiary btn-sm" aria-expanded="false" aria-controls="exception-drawer">+ Cho phép ngoài lịch</button>
               </div>
 
               <div class="quick-actions-grid">
@@ -294,17 +291,16 @@
                   </span>
                   <span class="quick-action-copy">
                     <span class="quick-action-title">Khóa ngay</span>
-                    <span class="quick-action-desc">Khóa màn hình thiết bị đang chọn</span>
                   </span>
                 </button>
 
-                <button type="button" data-command="unlock" class="quick-action-tile">
+                <button type="button" data-command="unlock" class="quick-action-tile" title="Chỉ gỡ trạng thái khóa thủ công; lịch và giới hạn ngày giữ nguyên">
                   <span class="quick-action-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
                   </span>
                   <span class="quick-action-copy">
                     <span class="quick-action-title">Mở khóa</span>
-                    <span class="quick-action-desc">Gỡ trạng thái khóa thủ công</span>
+                    <span class="quick-action-desc">Gỡ khóa thủ công</span>
                   </span>
                 </button>
 
@@ -314,14 +310,13 @@
                   </span>
                   <span class="quick-action-copy">
                     <span class="quick-action-title">Thêm 15 phút</span>
-                    <span class="quick-action-desc">Cộng thêm vào thời gian hôm nay</span>
                   </span>
                 </button>
               </div>
 
               <div id="exception-drawer" class="inline-disclosure-panel" hidden>
                 <form id="exception" class="form-row">
-                  <label>Cho phép thiết bị này dùng ngoài lịch đến<input type="datetime-local" name="expires" required></label>
+                  <label>Cho phép dùng ngoài lịch đến<input type="datetime-local" name="expires" required></label>
                   <button type="submit" class="btn-secondary">Áp dụng ngoại lệ</button>
                 </form>
               </div>
@@ -332,15 +327,15 @@
                 <section id="overview-chart-card" aria-label="Thời gian sử dụng gần đây"></section>
                 <section aria-label="Lịch sử điều khiển gần đây">
                   <div class="section-head">
-                    <h2>Lịch sử điều khiển gần đây</h2>
-                    <button type="button" class="link-btn" data-jump-tab="devices">Xem chi tiết thiết bị →</button>
+                    <h2>Lịch sử điều khiển</h2>
+                    <button type="button" class="link-btn" data-jump-tab="devices">Xem thiết bị →</button>
                   </div>
                   <div id="commands"></div>
                 </section>
               </div>
               <div class="overview-col">
                 <section id="overview-apps-card" aria-label="Ứng dụng dùng nhiều nhất"></section>
-                <section id="overview-requests-card" aria-label="Yêu cầu đang chờ"></section>
+                <section id="overview-requests-card" aria-label="Yêu cầu của con"></section>
               </div>
             </div>
           </div>
@@ -348,22 +343,23 @@
 
         <!-- 2. BÁO CÁO HOẠT ĐỘNG -->
         <div id="panel-reports" class="panel-stack" role="tabpanel" aria-labelledby="tab-reports" data-panel="reports" hidden>
-          <div class="filter-bar" aria-label="Bộ lọc báo cáo hoạt động">
-            <label>Khoảng thời gian
+          <div class="report-toolbar" aria-label="Bộ lọc báo cáo hoạt động">
+            <div class="report-toolbar-controls">
               <select id="range" aria-label="Khoảng thời gian báo cáo">
                 <option value="7">7 ngày gần nhất</option>
                 <option value="28">28 ngày gần nhất</option>
                 <option value="90">90 ngày gần nhất</option>
               </select>
-            </label>
-            <label>Từ ngày (tùy chọn)
-              <input id="report-start" type="date" aria-label="Ngày bắt đầu báo cáo">
-            </label>
-            <label>Phạm vi thiết bị
               <select id="report-device-filter" aria-label="Lọc báo cáo theo thiết bị">
                 <option value="">Tất cả thiết bị của con</option>
               </select>
-            </label>
+              <button type="button" id="toggle-custom-start-btn" class="btn-tertiary btn-sm" aria-expanded="false" aria-controls="report-custom-start-wrap">Chọn ngày bắt đầu</button>
+              <div id="report-custom-start-wrap" class="report-custom-date" hidden>
+                <label class="report-date-label">Từ ngày<input id="report-start" type="date" aria-label="Ngày bắt đầu báo cáo"></label>
+                <button type="button" id="clear-report-start-btn" class="btn-tertiary btn-sm" title="Xóa ngày tùy chọn" aria-label="Xóa ngày bắt đầu tùy chọn">×</button>
+              </div>
+            </div>
+            <span id="report-sync-meta" class="report-sync-meta muted"></span>
           </div>
 
           <div class="subnav-tabs" role="tablist" aria-label="Chế độ xem báo cáo hoạt động" data-subnav="reports">

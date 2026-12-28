@@ -59,6 +59,10 @@ const reportsViewEl = document.querySelector('#reports-view');
 const reportRangeEl = document.querySelector('#range');
 const reportStartEl = document.querySelector('#report-start');
 const reportDeviceFilterEl = document.querySelector('#report-device-filter');
+const toggleCustomStartBtn = document.querySelector('#toggle-custom-start-btn');
+const reportCustomStartWrap = document.querySelector('#report-custom-start-wrap');
+const clearReportStartBtn = document.querySelector('#clear-report-start-btn');
+const reportSyncMetaEl = document.querySelector('#report-sync-meta');
 const devicesListEl = document.querySelector('#devices-list');
 const deviceCommandsListEl = document.querySelector('#device-commands-list');
 const enrollmentRecordsEl = document.querySelector('#enrollment-records');
@@ -208,6 +212,19 @@ profileModalBackdrop?.addEventListener('click', event => {
     if (event.target === profileModalBackdrop) closeProfileModal();
 });
 
+toggleCustomStartBtn?.addEventListener('click', () => {
+    if (!reportCustomStartWrap) return;
+    const willOpen = reportCustomStartWrap.hidden;
+    reportCustomStartWrap.hidden = !willOpen;
+    toggleCustomStartBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    if (willOpen) reportStartEl?.focus?.();
+});
+clearReportStartBtn?.addEventListener('click', () => {
+    if (reportStartEl) reportStartEl.value = '';
+    if (reportCustomStartWrap) reportCustomStartWrap.hidden = true;
+    toggleCustomStartBtn?.setAttribute('aria-expanded', 'false');
+    run(() => refreshTransparency({background: false}));
+});
 // Collapsible Schedule Exception Drawer on Overview
 toggleExceptionBtn?.addEventListener('click', () => {
     if (!exceptionDrawer) return;
@@ -898,8 +915,13 @@ function renderReportsView() {
     const devLabel = devFilter && matchedDev
         ? formatDeviceName(matchedDev, latestDevices, selectedChildName())
         : 'Tất cả thiết bị của con';
+    const activeReport = latestFilteredReport || latestReport;
+    if (reportSyncMetaEl) {
+        const syncedAt = activeReport?.last_synced_at || matchedDev?.last_seen || null;
+        reportSyncMetaEl.textContent = syncedAt ? `Đồng bộ gần nhất: ${formatTimestamp(syncedAt)}` : '';
+    }
     renderActivityReports(reportsViewEl, {
-        report: latestFilteredReport || latestReport,
+        report: activeReport,
         requests: latestRequests,
         devices: latestDevices,
         selectedDevice: matchedDev || null,
