@@ -11,10 +11,12 @@ verified SHA-256 digests computed via ExecutableHashes.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
+import threading
 import time
 
 from agent.app_enforcer import ExecutableHashes, IdentityFault, canonical_process_subject
@@ -22,7 +24,28 @@ from shared.contracts.base import process_name as _validate_process_name
 
 MAX_INVENTORY_ITEMS = 200
 MAX_NEW_HASHES_PER_SCAN = 30
+MAX_OBSERVED_NAMES = 16
 DEFAULT_SCAN_INTERVAL_SECONDS = 900.0  # 15 minutes
+
+
+def _merge_observed_names(primary: str, existing: Iterable[str], additions: Iterable[str] = ()) -> list[str]:
+    """Merge observed executable names case-insensitively and cap to backend contract (<=16)."""
+    by_lower: dict[str, str] = {}
+    for candidate in (*existing, *additions):
+        if not candidate:
+            continue
+        low = candidate.lower()
+        if low not in by_lower:
+            by_lower[low] = candidate
+    primary_low = primary.lower()
+    by_lower.setdefault(primary_low, primary)
+    primary_val = by_lower[primary_low]
+    others = sorted(
+        (v for k, v in by_lower.items() if k != primary_low),
+        key=lambda s: (s.lower(), s),
+    )
+    limited = [primary_val, *others[: max(0, MAX_OBSERVED_NAMES - 1)]]
+    return sorted(limited, key=lambda s: (s.lower(), s))
 
 # Protected Windows OS / OGK system executables excluded from parent-facing discovery
 # so non-technical parents cannot accidentally create rules against essential OS binaries.
@@ -412,19 +435,22 @@ class AppInventoryCollector:
         self.now_utc = now_utc
         self.monotonic = monotonic
         self.scan_interval_seconds = max(1.0, float(scan_interval_seconds))
+        self._lock = threading.RLock()
         self._installed: dict[str, dict] = {}  # sha256 -> entry
         self._running: dict[str, dict] = {}    # sha256 -> entry
         self._last_installed_scan: float | None = None
         self._dirty = True
+        self._version = 0
         self._last_uploaded_digest: str | None = None
+        self._peeked_versions: dict[str, int] = {}
 
     def observe_running(self, observations: list[tuple[str, str, str | None]]) -> bool:
         """Record (process_name, sha256, optional_exe_path) observed by AppEnforcer.scan().
 
         Returns True when the normalized inventory changed.
+        Never holds self._lock while probing executable PE metadata on disk.
         """
-        now_iso = self.now_utc().isoformat()
-        changed = False
+        validated: list[tuple[str, str, str | None]] = []
         for raw_name, sha256, exe_path in observations:
             if not raw_name or not isinstance(sha256, str) or len(sha256) != 64:
                 continue
@@ -441,49 +467,75 @@ class AppInventoryCollector:
                     continue
             if is_protected_system_executable(proc_name, exe_path):
                 continue
-            existing = self._running.get(digest)
-            if existing is None:
-                pe_name = None
-                if exe_path:
-                    try:
-                        pe_name = self.pe_name_provider(Path(exe_path))
-                    except Exception:
-                        pe_name = None
-                display = sanitize_display_name(pe_name, proc_name)
-                self._running[digest] = {
-                    'process_name': proc_name,
-                    'sha256': digest,
-                    'display_name': display,
-                    'observed_names': [proc_name],
-                    'last_seen': now_iso,
-                }
-                changed = True
-            else:
-                existing['last_seen'] = now_iso
-                if proc_name.lower() not in {n.lower() for n in existing['observed_names']}:
-                    existing['observed_names'] = sorted(
-                        set(existing['observed_names']) | {proc_name},
-                        key=lambda s: (s.lower(), s),
-                    )
+            validated.append((proc_name, digest, exe_path))
+
+        if not validated:
+            return False
+
+        # Identify new digests under lock, then probe PE display names outside lock.
+        with self._lock:
+            existing_digests = set(self._running.keys())
+        pe_names: dict[str, str | None] = {}
+        for proc_name, digest, exe_path in validated:
+            if digest in existing_digests or digest in pe_names:
+                continue
+            pe_name = None
+            if exe_path:
+                try:
+                    pe_name = self.pe_name_provider(Path(exe_path))
+                except Exception:
+                    pe_name = None
+            pe_names[digest] = pe_name
+
+        now_iso = self.now_utc().isoformat()
+        changed = False
+        with self._lock:
+            for proc_name, digest, _ in validated:
+                existing = self._running.get(digest)
+                if existing is None:
+                    display = sanitize_display_name(pe_names.get(digest), proc_name)
+                    self._running[digest] = {
+                        'process_name': proc_name,
+                        'sha256': digest,
+                        'display_name': display,
+                        'observed_names': [proc_name],
+                        'last_seen': now_iso,
+                    }
                     changed = True
-        if len(self._running) > MAX_INVENTORY_ITEMS:
-            # Keep most recently observed items bounded.
-            ordered = sorted(self._running.items(), key=lambda kv: kv[1]['last_seen'], reverse=True)
-            self._running = dict(ordered[:MAX_INVENTORY_ITEMS])
-        if changed:
-            self._dirty = True
+                else:
+                    existing['last_seen'] = now_iso
+                    merged_names = _merge_observed_names(
+                        existing['process_name'],
+                        existing['observed_names'],
+                        (proc_name,),
+                    )
+                    if merged_names != existing['observed_names']:
+                        existing['observed_names'] = merged_names
+                        changed = True
+            if len(self._running) > MAX_INVENTORY_ITEMS:
+                # Keep most recently observed items bounded.
+                ordered = sorted(self._running.items(), key=lambda kv: kv[1]['last_seen'], reverse=True)
+                self._running = dict(ordered[:MAX_INVENTORY_ITEMS])
+            if changed:
+                self._version += 1
+                self._dirty = True
         return changed
 
     def scan_installed(self, *, force: bool = False) -> bool:
-        """Refresh installed-app metadata with bounded hashing per scan."""
+        """Refresh installed-app metadata with bounded hashing per scan.
+
+        Never holds self._lock while walking registry/disk or computing SHA-256.
+        """
         now_mono = self.monotonic()
-        if (
-            not force
-            and self._last_installed_scan is not None
-            and (now_mono - self._last_installed_scan) < self.scan_interval_seconds
-        ):
-            return False
-        self._last_installed_scan = now_mono
+        with self._lock:
+            if (
+                not force
+                and self._last_installed_scan is not None
+                and (now_mono - self._last_installed_scan) < self.scan_interval_seconds
+            ):
+                return False
+            self._last_installed_scan = now_mono
+            hashes = self.hashes
         now_iso = self.now_utc().isoformat()
         next_installed: dict[str, dict] = {}
         new_hashes = 0
@@ -503,14 +555,15 @@ class AppInventoryCollector:
             if is_protected_system_executable(proc_name, str(exe_path)):
                 continue
             # Respect bounded per-scan new hashing budget (cached entries are free).
-            cache_key = os.path.normcase(str(exe_path.absolute()))
-            already_cached = cache_key in self.hashes._cache
+            already_cached = hashes.is_cached(exe_path) if hasattr(hashes, 'is_cached') else (
+                os.path.normcase(str(exe_path.absolute())) in hashes._cache
+            )
             if not already_cached:
                 if new_hashes >= MAX_NEW_HASHES_PER_SCAN:
                     continue
                 new_hashes += 1
             try:
-                digest = self.hashes.digest(exe_path).lower()
+                digest = hashes.digest(exe_path).lower()
             except (IdentityFault, OSError):
                 continue
             display = sanitize_display_name(raw_display, proc_name)
@@ -524,19 +577,20 @@ class AppInventoryCollector:
                     'last_seen': now_iso,
                 }
             else:
-                if proc_name.lower() not in {n.lower() for n in existing['observed_names']}:
-                    existing['observed_names'] = sorted(
-                        set(existing['observed_names']) | {proc_name},
-                        key=lambda s: (s.lower(), s),
-                    )
-        if next_installed != self._installed:
-            self._installed = next_installed
-            self._dirty = True
-            return True
+                existing['observed_names'] = _merge_observed_names(
+                    existing['process_name'],
+                    existing['observed_names'],
+                    (proc_name,),
+                )
+        with self._lock:
+            if next_installed != self._installed:
+                self._installed = next_installed
+                self._version += 1
+                self._dirty = True
+                return True
         return False
 
-    def snapshot(self) -> list[dict]:
-        """Return the merged, path-free, SHA-256-deduplicated inventory list."""
+    def _snapshot_locked(self) -> list[dict]:
         merged: dict[str, dict] = {}
         for digest, item in self._installed.items():
             merged[digest] = {
@@ -545,15 +599,18 @@ class AppInventoryCollector:
                 'display_name': item['display_name'],
                 'source': 'installed',
                 'available': True,
-                'observed_names': list(item['observed_names']),
+                'observed_names': _merge_observed_names(item['process_name'], item['observed_names']),
                 'last_seen': item['last_seen'],
             }
         for digest, item in self._running.items():
             if digest in merged:
                 target = merged[digest]
                 target['source'] = 'both'
-                names = set(target['observed_names']) | set(item['observed_names'])
-                target['observed_names'] = sorted(names, key=lambda s: (s.lower(), s))
+                target['observed_names'] = _merge_observed_names(
+                    target['process_name'],
+                    target['observed_names'],
+                    item['observed_names'],
+                )
                 if item['last_seen'] > target['last_seen']:
                     target['last_seen'] = item['last_seen']
             else:
@@ -563,7 +620,7 @@ class AppInventoryCollector:
                     'display_name': item['display_name'],
                     'source': 'running',
                     'available': True,
-                    'observed_names': list(item['observed_names']),
+                    'observed_names': _merge_observed_names(item['process_name'], item['observed_names']),
                     'last_seen': item['last_seen'],
                 }
         items = sorted(
@@ -572,24 +629,43 @@ class AppInventoryCollector:
         )
         return items[:MAX_INVENTORY_ITEMS]
 
-    def peek_if_changed(self, *, force: bool = False) -> tuple[list[dict], str] | None:
-        """Return (items, signature) if inventory needs uploading without clearing dirty state yet."""
-        if force:
-            self._dirty = True
-        items = self.snapshot()
+    @staticmethod
+    def _signature_for(items: list[dict]) -> str:
         sig_items = [
             (i['sha256'], i['process_name'], i['display_name'], i['source'], tuple(i['observed_names']))
             for i in items
         ]
-        sig = repr(sig_items)
-        if not force and not self._dirty and sig == self._last_uploaded_digest:
-            return None
-        return items, sig
+        return repr(sig_items)
+
+    def snapshot(self) -> list[dict]:
+        """Return a fresh, merged, path-free, SHA-256-deduplicated inventory copy."""
+        with self._lock:
+            return self._snapshot_locked()
+
+    def peek_if_changed(self, *, force: bool = False) -> tuple[list[dict], str] | None:
+        """Return (items, signature) if inventory needs uploading without clearing dirty state yet."""
+        with self._lock:
+            if force:
+                self._dirty = True
+            items = self._snapshot_locked()
+            sig = self._signature_for(items)
+            if not force and not self._dirty and sig == self._last_uploaded_digest:
+                return None
+            if len(self._peeked_versions) >= 8:
+                self._peeked_versions.clear()
+            self._peeked_versions[sig] = self._version
+            return items, sig
 
     def mark_uploaded(self, sig: str) -> None:
-        """Record successful upload of the given snapshot signature."""
-        self._dirty = False
-        self._last_uploaded_digest = sig
+        """Record successful upload of the given snapshot signature without losing concurrent updates."""
+        with self._lock:
+            self._last_uploaded_digest = sig
+            peeked_ver = self._peeked_versions.pop(sig, None)
+            current_sig = self._signature_for(self._snapshot_locked())
+            if current_sig == sig and (peeked_ver is None or peeked_ver == self._version):
+                self._dirty = False
+            else:
+                self._dirty = True
 
     def consume_if_changed(self, *, force: bool = False) -> list[dict] | None:
         pending = self.peek_if_changed(force=force)

@@ -6,7 +6,7 @@ Shared server snapshots are baselines, never copied into the local usage counter
 import asyncio
 import time
 from datetime import datetime, timedelta
-from uuid import UUID, uuid5, NAMESPACE_URL
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -14,12 +14,48 @@ from pydantic import TypeAdapter
 from websockets.exceptions import WebSocketException
 
 from shared.contracts.commands import Command, CommandAcknowledgement, HeartbeatRequest, HeartbeatResponse
+from shared.contracts.events import ActivityBatch, DeliveredEvent
 from shared.contracts.policy import SignedPolicyEnvelope, verify_policy, policy_signing_bytes
 
 
 # Bounded tolerance for benign LAN HTTP/WSS RTT lag between server_time anchoring
 # on heartbeat and immediate WSS command delivery (matches TrustedClock.reconcile).
 COMMAND_TIME_SKEW_TOLERANCE = timedelta(seconds=5)
+
+
+def _parse_iso_dt(value) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+
+
+def _http_error_detail(exc: httpx.HTTPStatusError) -> str:
+    """Extract normalized lowercase server error detail without logging raw user payloads."""
+    try:
+        body = exc.response.json()
+        if isinstance(body, dict) and 'detail' in body:
+            detail = body['detail']
+            if isinstance(detail, str):
+                return detail.strip().lower()
+            return str(detail).strip().lower()
+    except Exception:
+        pass
+    try:
+        return (exc.response.text or '').strip().lower()[:160]
+    except Exception:
+        return ''
+
+
+def _is_network_or_server_error(exc: Exception) -> bool:
+    if isinstance(exc, (httpx.TransportError, OSError, AmbiguousRefreshError)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return code >= 500 or code in {401, 408, 429}
+    return False
 
 
 class AmbiguousRefreshError(RuntimeError):
@@ -64,8 +100,21 @@ class CommandProcessor:
                 if command.period_id != self.period_id():
                     status, error = 'failed', 'quota_period_mismatch'
                 else:
+                    snap = self.cache.get('quota')
+                    snap_time = _parse_iso_dt(snap.get('server_time')) if isinstance(snap, dict) else None
+                    already_in_snap = bool(
+                        isinstance(snap, dict)
+                        and snap.get('period_id') == str(command.period_id)
+                        and snap_time is not None
+                        and command.issued_at <= snap_time
+                    )
                     state['grants'][str(command.command_id)] = {
-                        'period_id': str(command.period_id), 'seconds': 900}
+                        'period_id': str(command.period_id),
+                        'seconds': 900,
+                        'issued_at': command.issued_at.isoformat(),
+                        'sequence': int(command.sequence),
+                        'pending_snapshot': not already_in_snap,
+                    }
             elif command.action == 'schedule_exception':
                 if command.sequence > state.get('schedule_sequence', 0):
                     state['schedule_sequence'] = command.sequence
@@ -111,9 +160,13 @@ class SyncEngine:
         self.urgent_flush_debounce_seconds = max(0.0, float(urgent_flush_debounce_seconds))
         self.policy = None
         self.online = False
+        self.policy_sync_ok = True
+        self.last_policy_sync_error = None
         self.ws_connected = False
         self.wiped = False
         self._wiping = False
+        self._last_outbox_hb_probe = float('-inf')
+        self._outbox_deferred = False
         self.io_guard = asyncio.Lock()
         self.quota_guard = asyncio.Lock()
         self.delivery_guard = asyncio.Lock()
@@ -276,32 +329,193 @@ class SyncEngine:
                 self.on_wipe_complete()
             return True
 
+    def _log_diag(self, event: str, **fields) -> None:
+        if self._diagnostic_log is not None:
+            self._diagnostic_log(event, **fields)
+
+    def _request_connectivity_check(self) -> None:
+        """Throttle heartbeat wakeups triggered by outbox network/5xx errors."""
+        now_mono = time.monotonic()
+        if now_mono - self._last_outbox_hb_probe >= self.retry_seconds:
+            self._last_outbox_hb_probe = now_mono
+            self.wakeup.set()
+
+    def _is_recoverable_422(self, kind: str, detail: str, payload: dict | None = None) -> bool:
+        if 'future' in detail:
+            return True
+        if kind == 'security' and 'retention window' in detail and isinstance(payload, dict):
+            ev_ts = _parse_iso_dt(payload.get('ts'))
+            if self.clock.uncertain:
+                return True
+            if ev_ts is not None and ev_ts > self.clock.now():
+                return True
+        return False
+
+    def _is_permanent_409(self, detail: str) -> bool:
+        return 'conflict' in detail
+
+    async def _upload_security_rows(self) -> tuple[bool, bool]:
+        """Upload security events; isolate per-item on HTTP 422/409 without blocking valid rows."""
+        uploaded = False
+        deferred = False
+        skipped_ids: set[str] = set()
+        while True:
+            rows = [r for r in self.cache.rows('security') if r[0] not in skipped_ids]
+            if not rows:
+                break
+            try:
+                response = await self.request('POST', 'security/batch', {'events': [event for _, event in rows]})
+                if response != {'accepted': [event['security_event_id'] for _, event in rows]}:
+                    raise ValueError('security receipt mismatch')
+                self.cache.discard([delivery_id for delivery_id, _ in rows])
+                uploaded = True
+                continue
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                if code not in {422, 409}:
+                    raise
+                # Isolate offending item(s) one-by-one so valid security events still deliver.
+                for delivery_id, event in rows:
+                    try:
+                        single = await self.request('POST', 'security/batch', {'events': [event]})
+                        if single != {'accepted': [event['security_event_id']]}:
+                            raise ValueError('security receipt mismatch')
+                        self.cache.discard([delivery_id])
+                        uploaded = True
+                    except httpx.HTTPStatusError as item_exc:
+                        item_code = item_exc.response.status_code
+                        if item_code not in {422, 409}:
+                            raise
+                        detail = _http_error_detail(item_exc)
+                        if item_code == 422 and not self._is_recoverable_422('security', detail, event):
+                            self.cache.quarantine('security', [(delivery_id, 'http_422')])
+                            self._log_diag('outbox_item_quarantined', kind='security', status_code=422)
+                        elif item_code == 409 and self._is_permanent_409(detail):
+                            self.cache.quarantine('security', [(delivery_id, 'http_409_conflict')])
+                            self._log_diag('outbox_item_quarantined', kind='security', status_code=409)
+                        else:
+                            deferred = True
+                            skipped_ids.add(delivery_id)
+                            self._log_diag('outbox_item_deferred', kind='security', status_code=item_code)
+                            if item_code == 422 and 'future' in detail:
+                                self._request_connectivity_check()
+                if deferred or not uploaded:
+                    break
+        return uploaded, deferred
+
+    async def _upload_activity_rows(self) -> tuple[bool, bool]:
+        """Upload activity batches; bisect/isolate per-item on whole-batch HTTP 422/409."""
+        uploaded = False
+        deferred = False
+        skipped_ids: set[str] = set()
+        while True:
+            raw_rows = [r for r in self.cache.rows('activity') if r[0] not in skipped_ids]
+            if not raw_rows:
+                break
+            batch = ActivityBatch(
+                batch_id=uuid4(),
+                device_id=self.identity['device_id'],
+                child_id=self.identity['child_id'],
+                events=tuple(
+                    DeliveredEvent(idempotency_key=key, **value) if 'event' in value else
+                    DeliveredEvent(idempotency_key=key, event=value)
+                    for key, value in raw_rows
+                ),
+            )
+            try:
+                quarantined = self.cache.receipt(
+                    batch, await self.request('POST', 'events/batch', batch.model_dump(mode='json'))
+                )
+                if quarantined:
+                    self._log_diag('outbox_events_quarantined', count=len(quarantined))
+                uploaded = True
+                continue
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                if code not in {422, 409}:
+                    raise
+                for key, value in raw_rows:
+                    single_batch = ActivityBatch(
+                        batch_id=uuid4(),
+                        device_id=self.identity['device_id'],
+                        child_id=self.identity['child_id'],
+                        events=(
+                            DeliveredEvent(idempotency_key=key, **value) if 'event' in value else
+                            DeliveredEvent(idempotency_key=key, event=value),
+                        ),
+                    )
+                    try:
+                        quarantined = self.cache.receipt(
+                            single_batch,
+                            await self.request('POST', 'events/batch', single_batch.model_dump(mode='json')),
+                        )
+                        if quarantined:
+                            self._log_diag('outbox_events_quarantined', count=len(quarantined))
+                        uploaded = True
+                    except httpx.HTTPStatusError as item_exc:
+                        item_code = item_exc.response.status_code
+                        if item_code not in {422, 409}:
+                            raise
+                        detail = _http_error_detail(item_exc)
+                        if item_code == 422 and not self._is_recoverable_422('activity', detail):
+                            self.cache.quarantine('activity', [(key, 'http_422')])
+                            self._log_diag('outbox_item_quarantined', kind='activity', status_code=422)
+                        elif item_code == 409 and self._is_permanent_409(detail):
+                            self.cache.quarantine('activity', [(key, 'http_409_conflict')])
+                            self._log_diag('outbox_item_quarantined', kind='activity', status_code=409)
+                        else:
+                            deferred = True
+                            skipped_ids.add(key)
+                            self._log_diag('outbox_item_deferred', kind='activity', status_code=item_code)
+                            if item_code == 422 and 'future' in detail:
+                                self._request_connectivity_check()
+                if deferred or not uploaded:
+                    break
+        return uploaded, deferred
+
     async def upload(self):
         uploaded = False
+        deferred = False
         if not self.clock.uncertain:
             self.cache.maintain(self.clock.now())
             for kind in self.bridge.transparency:
                 self.bridge.transparency[kind] = self.cache.get('transparency:' + kind, [])
         gaps = self.cache.get('collection_gaps')
         if gaps:
-            await self.request('POST', 'agent/collection-health', {'gaps': gaps})
-        while rows := self.cache.rows('security'):
-            response = await self.request('POST', 'security/batch', {'events': [event for _, event in rows]})
-            if response != {'accepted': [event['security_event_id'] for _, event in rows]}:
-                raise ValueError('security receipt mismatch')
-            self.cache.discard([delivery_id for delivery_id, _ in rows])
-            uploaded = True
-        while batch := self.cache.batch(self.identity['device_id'], self.identity['child_id']):
-            quarantined = self.cache.receipt(
-                batch, await self.request('POST', 'events/batch', batch.model_dump(mode='json'))
-            )
-            if quarantined and self._diagnostic_log is not None:
-                self._diagnostic_log('outbox_events_quarantined', count=len(quarantined))
-            uploaded = True
+            try:
+                await self.request('POST', 'agent/collection-health', {'gaps': gaps})
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {422, 409}:
+                    deferred = True
+                    self._log_diag('outbox_collection_health_rejected', status_code=exc.response.status_code)
+                else:
+                    raise
+        sec_uploaded, sec_deferred = await self._upload_security_rows()
+        uploaded = uploaded or sec_uploaded
+        deferred = deferred or sec_deferred
+        act_uploaded, act_deferred = await self._upload_activity_rows()
+        uploaded = uploaded or act_uploaded
+        deferred = deferred or act_deferred
         for delivery_id, appeal in self.cache.rows('appeal', limit=100):
-            await self.request('POST', 'agent/appeals', appeal)
-            self.cache.discard([delivery_id])
-            uploaded = True
+            try:
+                await self.request('POST', 'agent/appeals', appeal)
+                self.cache.discard([delivery_id])
+                uploaded = True
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                if code == 422:
+                    self.cache.quarantine('appeal', [(delivery_id, 'http_422')])
+                    self._log_diag('outbox_item_quarantined', kind='appeal', status_code=422)
+                elif code == 409:
+                    detail = _http_error_detail(exc)
+                    if self._is_permanent_409(detail):
+                        self.cache.quarantine('appeal', [(delivery_id, 'http_409_conflict')])
+                        self._log_diag('outbox_item_quarantined', kind='appeal', status_code=409)
+                    else:
+                        deferred = True
+                        self._log_diag('outbox_item_deferred', kind='appeal', status_code=409)
+                else:
+                    raise
         if self.app_inventory is not None:
             force_inv = self._inventory_force_refresh
             self._inventory_force_refresh = False
@@ -313,8 +527,15 @@ class SyncEngine:
                     await self.request('POST', 'agent/app-inventory', {'apps': items})
                     self.app_inventory.mark_uploaded(sig)
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code not in {404, 405}:
+                code = exc.response.status_code
+                if code in {404, 405}:
+                    pass
+                elif code in {422, 409}:
+                    deferred = True
+                    self._log_diag('outbox_inventory_rejected', status_code=code)
+                else:
                     raise
+        self._outbox_deferred = deferred
         return uploaded
 
     def schedule_allowed(self):
@@ -393,19 +614,77 @@ class SyncEngine:
             return False
         return self.extension_handles_notice()
 
+    def _unreflected_local_grants(self, current_period: str, snapshot: dict | None) -> int:
+        """Sum applied current-period local grants not yet reflected in `snapshot`."""
+        grants = self.cache.get('command_state', {}).get('grants', {})
+        if not isinstance(grants, dict) or not grants:
+            return 0
+        snapshot_matches = isinstance(snapshot, dict) and snapshot.get('period_id') == current_period
+        if not snapshot_matches:
+            return sum(
+                int(entry['seconds'])
+                for entry in grants.values()
+                if isinstance(entry, dict)
+                and entry.get('period_id') == current_period
+                and isinstance(entry.get('seconds'), (int, float))
+                and entry['seconds'] > 0
+            )
+        synced_ids = set(snapshot.get('synced_grant_ids') or ())
+        snap_time = _parse_iso_dt(snapshot.get('server_time'))
+        total = 0
+        for cmd_id, entry in grants.items():
+            if not isinstance(entry, dict) or entry.get('period_id') != current_period:
+                continue
+            secs = entry.get('seconds')
+            if not isinstance(secs, (int, float)) or secs <= 0:
+                continue
+            if cmd_id in synced_ids:
+                continue
+            issued_at = _parse_iso_dt(entry.get('issued_at'))
+            if snap_time is not None and issued_at is not None:
+                # Server inserts QuotaGrant at command creation (issued_at), so any
+                # snapshot with server_time >= issued_at already includes this grant.
+                if issued_at <= snap_time:
+                    continue
+                total += int(secs)
+            elif entry.get('pending_snapshot') is True:
+                total += int(secs)
+        return total
+
+    def daily_limit_seconds(self) -> int:
+        """Effective daily quota limit consistent across enforcement and Child Tray."""
+        with self.counter.locked():
+            period = self.counter.state.period
+            counter_policy = self.counter.policy
+        current_period = str(uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{period}"))
+        day = datetime.fromisoformat(period).weekday()
+        base = int(counter_policy.weekend_seconds if day >= 5 else counter_policy.weekday_seconds)
+        snapshot = self.cache.get('quota')
+        unreflected = self._unreflected_local_grants(current_period, snapshot)
+        if isinstance(snapshot, dict) and snapshot.get('period_id') == current_period:
+            eff = snapshot.get('limit_seconds')
+            if eff is None:
+                eff = snapshot.get('effective_limit_seconds')
+            if isinstance(eff, (int, float)) and eff >= 0:
+                return int(eff) + unreflected
+        return base + unreflected
+
     def remaining(self):
         with self.counter.locked():
             period = self.counter.state.period
             used_seconds = self.counter.state.used_seconds
             counter_policy = self.counter.policy
-        period_uuid = uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{period}")
+        current_period = str(uuid5(NAMESPACE_URL, f"mmt-quota:{self.identity['child_id']}:{period}"))
         snapshot = self.cache.get('quota')
-        if snapshot and snapshot['period_id'] == str(period_uuid):
+        unreflected = self._unreflected_local_grants(current_period, snapshot)
+        if isinstance(snapshot, dict) and snapshot.get('period_id') == current_period:
             delta = max(0, used_seconds - snapshot['local_baseline'])
-            return max(0, snapshot['remaining_seconds'] - delta)
+            if 'limit_seconds' in snapshot and 'used_seconds' in snapshot:
+                return max(0, (snapshot['limit_seconds'] + unreflected) - (snapshot['used_seconds'] + delta))
+            return max(0, snapshot['remaining_seconds'] + unreflected - delta)
         day = datetime.fromisoformat(period).weekday()
         quota = counter_policy.weekend_seconds if day >= 5 else counter_policy.weekday_seconds
-        return max(0, quota - used_seconds)
+        return max(0, quota + unreflected - used_seconds)
 
     async def cycle(self, *, include_uploads=True):
         if not self.online or self.clock.uncertain:
@@ -421,7 +700,20 @@ class SyncEngine:
             # Fetch the effective zone before the first heartbeat. Otherwise a
             # policy changed during an outage can leave peers retrying different
             # period IDs forever. Old cumulative periods are already reconciled.
-            self.accept_policy(await self.request('GET', 'policy'))
+            try:
+                self.accept_policy(await self.request('GET', 'policy'))
+                self.policy_sync_ok = True
+                self.last_policy_sync_error = None
+            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError) as exc:
+                if self.policy is None or _is_network_or_server_error(exc):
+                    raise
+                self.policy_sync_ok = False
+                self.last_policy_sync_error = type(exc).__name__
+                self._log_diag(
+                    'policy_sync_failed',
+                    error_type=type(exc).__name__,
+                    status_code=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+                )
             from agent.local_cache import SQLiteCounterStore
             self.counter.reconcile_server_state(
                 instant=instant,
@@ -437,9 +729,30 @@ class SyncEngine:
             self.accept_policy(value)
         response = await self.quota_heartbeat()
         if response.latest_policy_version != self.policy.policy_version:
-            self.accept_policy(await self.request('GET', 'policy'))
+            try:
+                self.accept_policy(await self.request('GET', 'policy'))
+                self.policy_sync_ok = True
+                self.last_policy_sync_error = None
+            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError) as exc:
+                # Heartbeat just succeeded: Server is reachable, but policy sync failed.
+                # Keep previous verified policy active and preserve self.online=True while
+                # logging the sync failure for prompt retry.
+                self.policy_sync_ok = False
+                self.last_policy_sync_error = type(exc).__name__
+                self._log_diag(
+                    'policy_sync_failed',
+                    error_type=type(exc).__name__,
+                    status_code=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+                    target_version=response.latest_policy_version,
+                )
+        else:
+            self.policy_sync_ok = True
+            self.last_policy_sync_error = None
         for command in response.commands:
-            await self.deliver(command.model_dump(mode='json'))
+            try:
+                await self.deliver(command.model_dump(mode='json'))
+            except ValueError as exc:
+                self._log_diag('command_delivery_failed', error_type=type(exc).__name__)
             if self.wiped:
                 return
         if include_uploads:
@@ -502,8 +815,16 @@ class SyncEngine:
             raise ValueError('quota period mismatch')
         # Freeze local baseline at the amount SENT, not the usage after the
         # network roundtrip: usage accrued in flight remains unacknowledged.
-        self.cache.put('quota', {**response.quota.model_dump(mode='json'),
-                                'local_baseline': usage})
+        synced_grants = sorted(
+            cid for cid, entry in self.cache.get('command_state', {}).get('grants', {}).items()
+            if isinstance(entry, dict) and entry.get('period_id') == str(payload.period_id)
+        )
+        self.cache.put('quota', {
+            **response.quota.model_dump(mode='json'),
+            'local_baseline': usage,
+            'server_time': response.server_time.isoformat(),
+            'synced_grant_ids': synced_grants,
+        })
         self.cache.discard(ack.command_id for ack in payload.acknowledgements)
         was_offline = not self.online
         self.online = True
@@ -560,9 +881,14 @@ class SyncEngine:
             pass
         if value['action'] == 'add_15m' and ack.status == 'applied':
             # Obtain the authoritative shared budget immediately, even while
-            # another task drains an offline outbox. Never add 900 locally and
-            # then add it a second time when the server snapshot arrives.
-            await self.quota_heartbeat()
+            # another task drains an offline outbox. If the network drops right
+            # after command delivery, local remaining() honors the unreflected
+            # grant safely until the next heartbeat refreshes the server snapshot.
+            try:
+                await self.quota_heartbeat()
+            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError) as exc:
+                self._log_diag('post_grant_heartbeat_deferred', error_type=type(exc).__name__)
+                self.wakeup.set()
         return ack
 
     async def heartbeat_loop(self):
@@ -575,15 +901,15 @@ class SyncEngine:
             except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError) as exc:
                 self.online = False
                 failed = True
-                if self._diagnostic_log is not None:
-                    self._diagnostic_log(
-                        'heartbeat_failed',
-                        error_type=type(exc).__name__,
-                        detail=str(exc)[:180],
-                    )
+                self._log_diag(
+                    'heartbeat_failed',
+                    error_type=type(exc).__name__,
+                    status_code=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+                    detail=str(exc)[:180],
+                )
             if self.wiped:
                 return
-            if failed:
+            if failed or not self.policy_sync_ok:
                 interval = self.retry_seconds
             elif self.ws_connected:
                 interval = self.heartbeat_seconds
@@ -607,18 +933,43 @@ class SyncEngine:
             failed = False
             try:
                 await self.sync_outbox_and_views(force_views=False)
-                consecutive_failures = 0
-            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError):
-                self.online = False
+                if self._outbox_deferred:
+                    consecutive_failures += 1
+                    failed = True
+                else:
+                    consecutive_failures = 0
+            except (httpx.HTTPError, OSError, ValueError, AmbiguousRefreshError) as exc:
+                # Never clobber heartbeat-owned self.online from outbox_loop.
+                # For genuine network/5xx/auth failures, wake heartbeat_loop (throttled)
+                # so the authoritative heartbeat path verifies server connectivity.
                 failed = True
                 consecutive_failures += 1
+                status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                if _is_network_or_server_error(exc):
+                    self._log_diag(
+                        'outbox_network_error',
+                        error_type=type(exc).__name__,
+                        status_code=status_code,
+                        failures=consecutive_failures,
+                    )
+                    self._request_connectivity_check()
+                else:
+                    self._log_diag(
+                        'outbox_rejected',
+                        error_type=type(exc).__name__,
+                        status_code=status_code,
+                        failures=consecutive_failures,
+                    )
             if self.wiped:
                 return
             if failed:
                 backoff = min(60.0, self.retry_seconds * (2 ** min(consecutive_failures - 1, 3)))
-                # While offline, avoid spinning on every enqueued event; wait out backoff
-                # (reconnect via heartbeat_loop still wakes outbox promptly once online).
-                await asyncio.sleep(backoff)
+                # Wait out backoff, but still allow an explicit reconnect wakeup
+                # (when heartbeat transitions offline -> online) to resume promptly.
+                try:
+                    await asyncio.wait_for(self.outbox_wakeup.wait(), timeout=backoff)
+                except TimeoutError:
+                    pass
             else:
                 try:
                     await asyncio.wait_for(self.outbox_wakeup.wait(), timeout=self.outbox_interval_seconds)

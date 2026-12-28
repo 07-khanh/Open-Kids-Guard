@@ -224,6 +224,46 @@ class LocalCache:
             events=tuple(DeliveredEvent(idempotency_key=key, **value) if 'event' in value else
                          DeliveredEvent(idempotency_key=key, event=value) for key, value in rows))
 
+    def quarantine(self, kind, items):
+        """Move rejected/conflicted outbox rows into encrypted quarantine without silent deletion.
+
+        Preserves the original encrypted payload, delivery ID (idempotency), original
+        outbox_age timestamp (30-day retention), queue_size accounting, and profile wipe
+        coverage, while unblocking subsequent active uploads of `kind`.
+        """
+        entries = [(str(delivery_id), str(reason)) for delivery_id, reason in items]
+        if not entries:
+            return []
+        q_kind = f'quarantine:{kind}'
+        moved = []
+        with self.lock, self.db:
+            if self.db.execute("SELECT 1 FROM state WHERE key='wiped'").fetchone():
+                return []
+            counts = self.get('quarantined_events', {})
+            for delivery_id, reason in entries:
+                row = self.db.execute(
+                    'SELECT value FROM outbox WHERE id=? AND kind=?', (delivery_id, kind)
+                ).fetchone()
+                if row is None:
+                    continue
+                age_row = self.db.execute(
+                    'SELECT added FROM outbox_age WHERE id=?', (delivery_id,)
+                ).fetchone()
+                added = age_row[0] if age_row else self.get('queue_time', 0)
+                # Delete + re-insert keeps queue_size triggers accurate without schema changes.
+                self.db.execute('DELETE FROM outbox WHERE id=?', (delivery_id,))
+                self.db.execute('INSERT INTO outbox VALUES (?,?,?)', (delivery_id, q_kind, row[0]))
+                self.db.execute('INSERT INTO outbox_age VALUES (?,?)', (delivery_id, added))
+                key = f'{kind}:{reason}'
+                counts[key] = counts.get(key, 0) + 1
+                moved.append((delivery_id, reason))
+            if moved:
+                self.db.execute(
+                    'INSERT OR REPLACE INTO state VALUES (?, ?)',
+                    ('quarantined_events', self.seal('quarantined_events', counts)),
+                )
+        return moved
+
     def receipt(self, batch, value):
         receipt = BatchReceipt.model_validate(value)
         expected = {item.idempotency_key for item in batch.events}
@@ -235,22 +275,12 @@ class LocalCache:
         if accepted:
             self.discard(accepted)
         if quarantined:
-            # Record durable aggregate evidence of server-quarantined events (e.g.
-            # conflict / deleted_profile) and remove them from the active outbox so
-            # one invalid row cannot head-of-line block subsequent uploads or appeals.
-            with self.lock, self.db:
-                counts = self.get('quarantined_events', {})
-                for item in quarantined:
-                    key = 'activity:' + str(item.status)
-                    counts[key] = counts.get(key, 0) + 1
-                self.db.execute(
-                    'INSERT OR REPLACE INTO state VALUES (?, ?)',
-                    ('quarantined_events', self.seal('quarantined_events', counts)),
-                )
-                self.db.executemany(
-                    'DELETE FROM outbox WHERE id=?',
-                    [(str(item.idempotency_key),) for item in quarantined],
-                )
+            # Preserve encrypted payload + idempotency + 30-day retention under
+            # quarantine:activity so one invalid row cannot head-of-line block uploads.
+            self.quarantine(
+                'activity',
+                [(str(item.idempotency_key), str(item.status)) for item in quarantined],
+            )
         return [(str(item.idempotency_key), str(item.status)) for item in quarantined]
 
     def wipe(self, tombstone):

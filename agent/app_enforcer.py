@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,10 +62,16 @@ class ExecutableHashes:
     def __init__(self, *, clock_ns=time.time_ns, racy_window_ns=RACY_WINDOW_NS,
                  use_birthtime=None):
         self._cache = {}
+        self._lock = threading.RLock()
         self._clock_ns = clock_ns
         self._racy_window_ns = racy_window_ns
         self._use_birthtime = (os.name == "nt") if use_birthtime is None else bool(use_birthtime)
         self._path_fields = self.WINDOWS_FIELDS if self._use_birthtime else self.POSIX_FIELDS
+
+    def is_cached(self, filename) -> bool:
+        key = os.path.normcase(str(Path(filename).absolute()))
+        with self._lock:
+            return key in self._cache
 
     def _path_signature(self, stat):
         if self._use_birthtime:
@@ -116,7 +123,8 @@ class ExecutableHashes:
             now_ns = self._clock_ns()
             before = self._path_signature(path.stat())
             key = os.path.normcase(str(path.absolute()))
-            cached = self._cache.get(key)
+            with self._lock:
+                cached = self._cache.get(key)
             if (cached and cached[0] == before
                     and now_ns >= cached[2]
                     and self._cacheable(before, cached[2])):
@@ -145,10 +153,11 @@ class ExecutableHashes:
         except OSError as exc:
             raise IdentityFault("executable_identity_unavailable") from exc
         cached_at = self._clock_ns()
-        if self._cacheable(opened, cached_at):
-            self._cache[key] = opened, digest, cached_at
-        else:
-            self._cache.pop(key, None)
+        with self._lock:
+            if self._cacheable(opened, cached_at):
+                self._cache[key] = opened, digest, cached_at
+            else:
+                self._cache.pop(key, None)
         return digest
 
 
@@ -226,9 +235,15 @@ class AppTiming:
 
 
 class AppEnforcer:
+    DEFAULT_FAULT_COOLDOWN_SECONDS = 60.0
+    DEFAULT_MAX_FAULT_ENTRIES = 256
+
     def __init__(self, rules=(), *, hashes=None, emergency_hashes=frozenset(),
                  used_seconds=lambda name: 0, group_rules=(),
-                 used_hash=lambda digest: 0, used_group=lambda group: 0):
+                 used_hash=lambda digest: 0, used_group=lambda group: 0,
+                 fault_cooldown_seconds=DEFAULT_FAULT_COOLDOWN_SECONDS,
+                 monotonic=time.monotonic,
+                 max_fault_entries=DEFAULT_MAX_FAULT_ENTRIES):
         self.rules = tuple(rules)
         self.group_rules = {
             (r.group.value if hasattr(r.group, "value") else str(r.group)): r
@@ -243,6 +258,64 @@ class AppEnforcer:
         self.fault = lambda: None
         self._pid_digests = {}
         self._name_digests = {}
+        self._fault_cooldown_seconds = max(0.0, float(fault_cooldown_seconds))
+        self._monotonic = monotonic
+        self._max_fault_entries = max(1, int(max_fault_entries))
+        self._fault_last_at: dict[tuple, float] = {}
+        self._fault_notice_last_at: float | None = None
+
+    def _fault_key(self, process, exc: Exception) -> tuple:
+        pid = getattr(process, "pid", None)
+        if pid is None:
+            return ("obj", id(process), type(exc).__name__)
+        created = None
+        create_fn = getattr(process, "create_time", None)
+        if callable(create_fn):
+            try:
+                created = round(float(create_fn()), 3)
+            except Exception:
+                created = None
+        return ("pid", int(pid), created, type(exc).__name__)
+
+    def _prune_fault_cooldowns(self, now_mono: float) -> None:
+        if not self._fault_last_at:
+            return
+        cooldown = self._fault_cooldown_seconds
+        if cooldown > 0:
+            expired = [k for k, ts in self._fault_last_at.items() if now_mono - ts >= cooldown]
+            for key in expired:
+                self._fault_last_at.pop(key, None)
+        overflow = len(self._fault_last_at) - self._max_fault_entries
+        if overflow > 0:
+            oldest = sorted(self._fault_last_at.items(), key=lambda kv: kv[1])[:overflow]
+            for key, _ in oldest:
+                self._fault_last_at.pop(key, None)
+
+    def _record_scan_fault(self, process, exc: Exception, notice) -> None:
+        now_mono = self._monotonic()
+        self._prune_fault_cooldowns(now_mono)
+        key = self._fault_key(process, exc)
+        last_at = self._fault_last_at.get(key)
+        cooldown = self._fault_cooldown_seconds
+        should_emit_fault = (
+            last_at is None
+            or cooldown <= 0
+            or (now_mono - last_at) >= cooldown
+        )
+        if not should_emit_fault:
+            return
+        self._fault_last_at[key] = now_mono
+        if len(self._fault_last_at) > self._max_fault_entries:
+            self._prune_fault_cooldowns(now_mono)
+        self.fault()
+        should_emit_notice = (
+            self._fault_notice_last_at is None
+            or cooldown <= 0
+            or (now_mono - self._fault_notice_last_at) >= cooldown
+        )
+        if should_emit_notice:
+            self._fault_notice_last_at = now_mono
+            notice(AppDecision("mmt-agent.exe", "Không thể xác minh hoặc chặn ứng dụng: lỗi thực thi"))
 
     def resolve_digest(self, name, *, pid=None, processes=None):
         """Resolve a foreground executable's SHA-256 without storing paths."""
@@ -377,10 +450,10 @@ class AppEnforcer:
                         blocked(subject)
             except psutil.NoSuchProcess:
                 continue
-            except (psutil.AccessDenied, OSError):
-                self.fault()
-                notice(AppDecision("mmt-agent.exe", "Không thể xác minh hoặc chặn ứng dụng: lỗi thực thi"))
+            except (psutil.AccessDenied, OSError) as exc:
+                self._record_scan_fault(process, exc, notice)
                 continue
+        self._prune_fault_cooldowns(self._monotonic())
         self._pid_digests = seen_pids
         self._name_digests = seen_names
         if on_observed is not None and observed:

@@ -79,8 +79,14 @@ class SecureTransport:
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         transport = httpx.AsyncHTTPTransport(verify=self.context, trust_env=False, retries=0)
         # HTTPX 0.28/httpcore 1.0 adapter. Covered by a real TLS integration test.
-        transport._pool = httpcore.AsyncConnectionPool(ssl_context=self.context,
-            network_backend=PinnedBackend(self.pins), max_connections=10)
+        # Keep pooled keep-alive expiry well below Uvicorn's timeout_keep_alive=15s
+        # so heartbeat/outbox loops never reuse server-closed sockets (RemoteProtocolError).
+        transport._pool = httpcore.AsyncConnectionPool(
+            ssl_context=self.context,
+            network_backend=PinnedBackend(self.pins),
+            max_connections=10,
+            keepalive_expiry=5.0,
+        )
         self.client = httpx.AsyncClient(base_url=self.base, transport=transport,
             timeout=10, follow_redirects=False, trust_env=False)
 

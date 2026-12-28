@@ -135,27 +135,7 @@ class AgentService:
             return self.counter.state.period
 
     def _current_daily_limit_seconds(self) -> int:
-        with self.counter.locked():
-            day = datetime.fromisoformat(self.counter.state.period).weekday()
-            base = self.counter.policy.weekend_seconds if day >= 5 else self.counter.policy.weekday_seconds
-        current_period = str(self.engine.period_id())
-        snapshot = self.cache.get('quota')
-        if snapshot and snapshot.get('period_id') == current_period:
-            eff = snapshot.get('limit_seconds')
-            if eff is None:
-                eff = snapshot.get('effective_limit_seconds')
-            if isinstance(eff, (int, float)) and eff >= 0:
-                return int(eff)
-        grants = self.cache.get('command_state', {}).get('grants', {})
-        local_grant = sum(
-            int(entry.get('seconds', 0))
-            for entry in grants.values()
-            if isinstance(entry, dict)
-            and entry.get('period_id') == current_period
-            and isinstance(entry.get('seconds'), (int, float))
-            and entry['seconds'] > 0
-        )
-        return int(base) + local_grant
+        return self.engine.daily_limit_seconds()
 
     def on_policy(self, policy):
         self.bridge.policy_id, self.bridge.timezone = policy.policy_id, policy.timezone
