@@ -606,7 +606,14 @@ def request_time(payload: s.RequestReason, device=Depends(auth.agent), db=Depend
     db.add(record)
     db.flush()
     from ..services.dashboard import track_request
-    track_request(db, record, device.id)
+    track_request(
+        db,
+        record,
+        device.id,
+        target_type=payload.target_type or ('domain' if payload.domain else ('app' if payload.process_name else None)),
+        appeal_subject=payload.domain or payload.process_name,
+        block_kind=payload.block_kind,
+    )
     return {'id': record.id}
 
 

@@ -2195,6 +2195,105 @@ test('Phase 4B.2 Child Web UI consistency: login, hero, extension, schedule, rep
     assert.deepEqual(legacyFormatted.lines, []);
 });
 
+test('Phase 5A Step 2 (P5-P1-04 & P5-P2-07): honest site_limit/schedule inbox actions and per-day browser telemetry display', async () => {
+    const {
+        classifyRequestKind,
+        renderUnifiedRequestsInbox,
+        renderActivityReports,
+    } = await moduleAt('parent-app/parent-views.js');
+    const walk = root => {
+        const out = [root];
+        for (const child of root.childNodes || []) {
+            if (child && typeof child === 'object') out.push(...walk(child));
+        }
+        return out;
+    };
+
+    // 1. P5-P1-04: site_limit (expired) and schedule (curfew) expose only honest reply/deny actions
+    assert.equal(classifyRequestKind('Xin thêm giờ', {request_kind: 'site_limit', block_kind: 'expired', domain: 'youtube.com'}).workflowKind, 'site_limit');
+    assert.equal(classifyRequestKind('Ngoài giờ', {request_kind: 'schedule', block_kind: 'curfew'}).workflowKind, 'schedule');
+
+    const inbox = new Element('div');
+    renderUnifiedRequestsInbox(inbox, {
+        filter: 'pending',
+        childName: 'Bé An',
+        devices: [{id: 'd1', name: 'PC'}],
+        requests: [
+            {
+                request_id: 'req-exp',
+                status: 'pending',
+                device_id: 'd1',
+                request_kind: 'site_limit',
+                block_kind: 'expired',
+                target_type: 'domain',
+                domain: 'youtube.com',
+                reason: 'Cho con thêm thời gian xem YouTube',
+                created_at: 1700000500,
+            },
+            {
+                request_id: 'req-curf',
+                status: 'pending',
+                device_id: 'd1',
+                request_kind: 'schedule',
+                block_kind: 'curfew',
+                reason: 'Cho con dùng thêm ngoài lịch',
+                created_at: 1700000400,
+            },
+        ],
+        onSubmitReview: () => {},
+    });
+    const actions = walk(inbox)
+        .filter(n => n.attributes?.['data-review-action'])
+        .map(n => n.attributes['data-review-action']);
+    assert.deepEqual(actions, ['reply', 'deny', 'reply', 'deny']);
+    assert.match(inbox.textContent, /Trang web:/);
+    assert.match(inbox.textContent, /youtube\.com/);
+    assert.match(inbox.textContent, /Hết giờ trang web/);
+    assert.match(inbox.textContent, /Ngoài giờ cho phép/);
+
+    // 2. P5-P2-07: per-day has_browser_telemetry renders '—' on days without browser telemetry and '0' on days with it
+    const reportEl = new Element('div');
+    renderActivityReports(reportEl, {
+        subtab: 'usage',
+        report: {
+            days: 2,
+            start: '2026-06-19',
+            has_telemetry: true,
+            has_browser_telemetry: true,
+            daily: [
+                {
+                    day: '2026-06-19',
+                    overall_seconds: 1200,
+                    app_seconds: 1200,
+                    domain_seconds: 0,
+                    blocked_apps: 0,
+                    blocked_web_navigations: 0,
+                    has_telemetry: true,
+                    has_browser_telemetry: false,
+                },
+                {
+                    day: '2026-06-20',
+                    overall_seconds: 1800,
+                    app_seconds: 1200,
+                    domain_seconds: 600,
+                    blocked_apps: 0,
+                    blocked_web_navigations: 0,
+                    has_telemetry: true,
+                    has_browser_telemetry: true,
+                },
+            ],
+            weekly: [],
+        },
+    });
+    const trs = walk(reportEl).filter(n => n.tag === 'tr').slice(1); // skip header
+    // Reversed order: 2026-06-20 first (has browser telemetry -> '0'), 2026-06-19 second (no browser telemetry -> '—')
+    const day20Cells = trs[0].childNodes.map(td => td.textContent);
+    const day19Cells = trs[1].childNodes.map(td => td.textContent);
+    assert.equal(day20Cells[5], '0');
+    assert.equal(day19Cells[5], '—');
+});
+
+
 
 
 

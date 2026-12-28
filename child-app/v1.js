@@ -192,19 +192,22 @@ function setRequestContext(ctx) {
     }
     const blockKind = String(ctx?.blockKind || ctx?.kind || '').trim();
     const isTimeBlock = ['expired', 'daily'].includes(blockKind);
+    const isCurfewBlock = blockKind === 'curfew';
     activeRequestContext = {
         targetType: 'domain',
         domain,
         blockKind: ['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'].includes(blockKind) ? blockKind : '',
     };
     if (requestContextTitle) {
-        requestContextTitle.textContent = isTimeBlock
-            ? 'Đang xin thêm thời gian cho trang web'
-            : 'Trang web đang báo chặn nhầm';
+        requestContextTitle.textContent = isCurfewBlock
+            ? 'Đang xin sử dụng ngoài khung giờ'
+            : (isTimeBlock
+                ? 'Đang xin thêm thời gian cho trang web'
+                : 'Trang web đang báo chặn nhầm');
     }
     if (requestContextDomain) requestContextDomain.textContent = domain;
     if (requestContextChip) requestContextChip.hidden = false;
-    setRequestMode(isTimeBlock ? 'time' : 'appeal');
+    setRequestMode((isTimeBlock || isCurfewBlock) ? 'time' : 'appeal');
 }
 
 requestContextClear?.addEventListener('click', () => setRequestContext(null));
@@ -375,9 +378,11 @@ function captureLaunchParams() {
                     blockKind: kind || 'blocked',
                 }));
             } catch {}
-            const defaultNote = (kind === 'expired' || kind === 'daily')
-                ? 'Bố mẹ cho con thêm thời gian để tiếp tục dùng trang này nhé.'
-                : 'Con cần mở trang web này để học tập hoặc tra cứu.';
+            const defaultNote = kind === 'curfew'
+                ? 'Bố mẹ cho con sử dụng thêm ngoài khung giờ để hoàn thành việc học nhé.'
+                : ((kind === 'expired' || kind === 'daily')
+                    ? 'Bố mẹ cho con thêm thời gian để tiếp tục dùng trang này nhé.'
+                    : 'Con cần mở trang web này để học tập hoặc tra cứu.');
             try { sessionStorage.setItem('mmt_pending_appeal', defaultNote); } catch {}
         } else {
             const modeHint = kind === 'expired' || kind === 'daily' ? 'time' : 'appeal';

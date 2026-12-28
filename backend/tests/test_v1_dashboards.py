@@ -31,13 +31,19 @@ def child_login(client, tokens):
 
 def test_report_intervals_daily_weekly_top_ten_separation_dedup_and_shared_overall(server, monkeypatch):
     client, sessions, ids = server
+    zone = ZoneInfo('Asia/Ho_Chi_Minh')
+    fixed_now = datetime(2026, 6, 15, 12, 0, tzinfo=zone).astimezone(timezone.utc)
+    monkeypatch.setattr(core, 'stamp', lambda: fixed_now)
     parent = login(client)
     tokens, _ = enroll(client, ids, parent)
     second, _ = enroll(client, ids, parent)
-    policy = publish(client, ids, tokens, parent)['policy']
-    publish(client, ids, second, parent)
-    zone = ZoneInfo('Asia/Ho_Chi_Minh')
-    today = core.stamp().astimezone(zone).date()
+    p1 = {**policy_data(ids, tokens), 'issued_at': fixed_now.isoformat(), 'expires_at': (fixed_now + timedelta(days=7)).isoformat()}
+    r1 = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=p1, headers=parent)
+    assert r1.status_code == 200, r1.text
+    policy = r1.json()['policy']
+    p2 = {**policy_data(ids, second), 'issued_at': fixed_now.isoformat(), 'expires_at': (fixed_now + timedelta(days=7)).isoformat()}
+    assert client.put(f'/api/v1/devices/{second["device_id"]}/policy', json=p2, headers=parent).status_code == 200
+    today = fixed_now.astimezone(zone).date()
     midnight = datetime.combine(today, datetime.min.time(), zone)
     rows = [(midnight+timedelta(seconds=30), 'domain_query', 'pbskids.org', 60),
             (midnight+timedelta(seconds=60), 'app_stop', 'lesson.exe', 60),
@@ -88,20 +94,31 @@ def test_report_intervals_daily_weekly_top_ten_separation_dedup_and_shared_overa
     assert client.get(path).status_code == 403
 
 
-def test_reports_household_zone_and_dst_interval_split(server):
+def test_reports_household_zone_and_dst_interval_split(server, monkeypatch):
     client, sessions, ids = server
+    # Deterministic UTC timestamp where UTC+7 (2026-06-15 09:30) and America/New_York
+    # (2026-06-14 22:30) fall on different calendar dates — verifies household timezone
+    # reporting without depending on the host machine's wall clock.
+    zone = ZoneInfo('America/New_York')
+    fixed_now = datetime(2026, 6, 15, 2, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(core, 'stamp', lambda: fixed_now)
     parent = login(client)
     tokens, _ = enroll(client, ids, parent)
-    policy = publish(client, ids, tokens, parent)['policy']
-    zone = ZoneInfo('America/New_York')
-    today = core.stamp().astimezone(zone).date()
+    pol_payload = {
+        **policy_data(ids, tokens),
+        'timezone': zone.key,
+        'issued_at': fixed_now.isoformat(),
+        'expires_at': (fixed_now + timedelta(days=7)).isoformat(),
+    }
+    pol_res = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=pol_payload, headers=parent)
+    assert pol_res.status_code == 200, pol_res.text
+    policy = pol_res.json()['policy']
+    today = fixed_now.astimezone(zone).date()
     midnight = datetime.combine(today, datetime.min.time(), zone)
-    batch(client, tokens, policy, [(midnight+timedelta(seconds=10), 'app_stop', 'study.exe', 20)])
-    with sessions.begin() as db:
-        db.get(m.Household, db.get(m.Account, ids['parent']).household_id).timezone = zone.key
+    batch(client, tokens, policy, [(midnight + timedelta(seconds=10), 'app_stop', 'study.exe', 20)])
     report = client.get(f'/api/v1/children/{ids["child"]}/reports').json()
     assert report['timezone'] == zone.key
-    assert [row['app_seconds'] for row in report['daily'][-2:]] == [10,10]
+    assert [row['app_seconds'] for row in report['daily'][-2:]] == [10, 10]
 
 
 def test_dashboard_routes_templates_policy_controls_csrf_and_owned_devices(server):
@@ -1255,9 +1272,10 @@ def test_phase4b1_request_aware_review_workflow_and_backend_validation(server):
     unlock_req = client.post(
         f'{base}/requests',
         headers=child_hdr,
-        json={'reason': 'Con xin mở khóa máy để nộp bài', 'target_type': 'unlock', 'block_kind': 'curfew'},
+        json={'reason': 'Con xin mở khóa máy để nộp bài', 'target_type': 'unlock'},
     ).json()
     parent = login(client)
+    assert unlock_req['request_kind'] == 'unlock'
     assert client.post(f'{base}/requests/{unlock_req["request_id"]}/review', headers=parent, json={'action': 'add_15m'}).status_code == 422
     assert client.post(f'{base}/requests/{unlock_req["request_id"]}/review', headers=parent, json={'action': 'unlock'}).status_code == 200
 

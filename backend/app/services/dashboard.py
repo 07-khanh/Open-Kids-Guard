@@ -97,14 +97,25 @@ _WEB_REASON_RE = re.compile(
 
 
 def classify_request_context(record, context):
-    """Return (request_kind, allowed_actions, structured_target) from trusted context or legacy text."""
+    """Return (request_kind, allowed_actions, structured_target) from trusted context or legacy text.
+
+    Only actions whose real system effect matches the child's request are permitted:
+    - Per-site/category daily limit (`expired`): `add_15m` only extends overall device quota
+      and `allow_domain` would permanently override rules; restrict honestly to `reply`/`deny`.
+    - Weekly schedule restriction (`curfew`): `unlock` only clears manual locks (not curfew);
+      restrict honestly to `reply`/`deny` while guiding parent to device schedule exceptions.
+    """
     target_type = context.target_type if context else None
     subject = (context.subject or '').strip() if context else ''
     block_kind = context.block_kind if context else None
 
-    if block_kind in {'expired', 'daily'} or target_type == 'time':
+    if block_kind == 'expired':
+        return 'site_limit', {'reply', 'deny'}, bool(subject or target_type == 'domain')
+    if block_kind == 'curfew':
+        return 'schedule', {'reply', 'deny'}, True
+    if block_kind == 'daily' or target_type == 'time':
         return 'time', {'add_15m', 'deny', 'reply'}, True
-    if block_kind == 'curfew' or target_type == 'unlock':
+    if target_type == 'unlock':
         return 'unlock', {'unlock', 'deny', 'reply'}, True
     if target_type == 'domain' and subject:
         return 'website', {'allow_domain', 'deny', 'reply'}, True
@@ -191,7 +202,7 @@ def request_view(db, record, *, state=_UNSET, context=_UNSET):
 
 def review(db, child, record, account, payload, ip):
     state = db.get(m.RequestState, record.id)
-    if state and state.status != 'pending':
+    if (state and state.status != 'pending') or (state is None and record.feedback):
         raise HTTPException(409, 'Request already decided; no second grant issued')
     if not state:
         state = m.RequestState(request_id=record.id, status='pending')

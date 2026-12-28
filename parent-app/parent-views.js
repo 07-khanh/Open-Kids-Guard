@@ -177,16 +177,22 @@ function buildUnifiedRankList(items, {
 
 export function classifyRequestKind(reason, row = null) {
     const rk = row?.request_kind || '';
+    if (rk === 'site_limit' || row?.block_kind === 'expired') {
+        return {kind: 'time', workflowKind: 'site_limit', label: 'Hết giờ trang web', cls: 'badge-pending'};
+    }
+    if (rk === 'schedule' || row?.block_kind === 'curfew') {
+        return {kind: 'unlock', workflowKind: 'schedule', label: 'Ngoài giờ cho phép', cls: 'badge-pending'};
+    }
     if (rk === 'website' || (row?.domain && !['expired', 'daily', 'curfew'].includes(row?.block_kind))) {
         return {kind: 'appeal', workflowKind: 'website', label: 'Báo chặn nhầm', cls: 'badge-warning'};
     }
     if (rk === 'app' || (row?.target_type === 'app' && (row?.app_process_name || row?.subject))) {
         return {kind: 'appeal', workflowKind: 'app', label: 'Yêu cầu ứng dụng', cls: 'badge-warning'};
     }
-    if (rk === 'time' || ['expired', 'daily'].includes(row?.block_kind) || row?.target_type === 'time') {
+    if (rk === 'time' || row?.block_kind === 'daily' || row?.target_type === 'time') {
         return {kind: 'time', workflowKind: 'time', label: 'Xin thêm giờ', cls: 'badge-pending'};
     }
-    if (rk === 'unlock' || row?.block_kind === 'curfew' || row?.target_type === 'unlock') {
+    if (rk === 'unlock' || row?.target_type === 'unlock') {
         return {kind: 'unlock', workflowKind: 'unlock', label: 'Xin mở khóa', cls: 'badge-pending'};
     }
     if (rk === 'legacy_website') {
@@ -844,6 +850,7 @@ export function renderActivityReports(container, {
             ['Ngày', 'Tổng thời gian', 'Ứng dụng', 'Trang web', 'Chặn ứng dụng', 'Chặn trang web'],
             [...daily].reverse().map(row => {
                 const webBlk = row.blocked_web_navigations ?? row.blocked_domains ?? 0;
+                const dayHasBrowser = row.has_browser_telemetry ?? hasBrowserTelemetry;
                 const missing = row.has_telemetry === false && !row.overall_seconds && !row.app_seconds && !row.domain_seconds && !row.blocked_apps && !webBlk;
                 return [
                     formatViDate(row.day),
@@ -851,7 +858,7 @@ export function renderActivityReports(container, {
                     missing ? '—' : formatDurationHuman(row.app_seconds),
                     missing ? '—' : formatDurationHuman(row.domain_seconds),
                     missing ? '—' : String(row.blocked_apps),
-                    missing ? '—' : (!hasBrowserTelemetry && webBlk === 0 ? '—' : String(webBlk)),
+                    missing ? '—' : (!dayHasBrowser && webBlk === 0 ? '—' : String(webBlk)),
                 ];
             }),
         ));
@@ -1200,6 +1207,26 @@ export function renderUnifiedRequestsInbox(container, {
                     node('strong', row.domain, {class: 'inbox-target-val'}),
                 );
                 replyBox.append(targetBar);
+            } else if (wk === 'site_limit') {
+                if (row.domain) {
+                    const targetBar = node('div', undefined, {class: 'inbox-target-bar'});
+                    targetBar.append(
+                        node('span', 'Trang web:', {class: 'inbox-target-label'}),
+                        node('strong', row.domain, {class: 'inbox-target-val'}),
+                    );
+                    replyBox.append(targetBar);
+                }
+                replyBox.append(node('p', 'Hết giới hạn riêng của trang web/nhóm nội dung. Điều chỉnh hạn mức trong mục Ứng dụng & Trang web nếu muốn gia hạn, rồi phản hồi hoặc từ chối tại đây.', {class: 'muted', style: 'margin:0;font-size:12.5px;'}));
+            } else if (wk === 'schedule') {
+                if (row.domain) {
+                    const targetBar = node('div', undefined, {class: 'inbox-target-bar'});
+                    targetBar.append(
+                        node('span', 'Trang web:', {class: 'inbox-target-label'}),
+                        node('strong', row.domain, {class: 'inbox-target-val'}),
+                    );
+                    replyBox.append(targetBar);
+                }
+                replyBox.append(node('p', 'Yêu cầu ngoài khung giờ lịch tuần. Dùng mục Thiết bị để cấp ngoại lệ lịch tạm thời nếu cần, rồi phản hồi hoặc từ chối tại đây.', {class: 'muted', style: 'margin:0;font-size:12.5px;'}));
             } else if (wk === 'app') {
                 const candidates = Array.isArray(row.app_candidates) && row.app_candidates.length
                     ? row.app_candidates
@@ -1271,7 +1298,7 @@ export function renderUnifiedRequestsInbox(container, {
 
             const feedback = node('input', undefined, {
                 maxlength: '2000',
-                placeholder: wk === 'general' ? 'Nhập lời nhắn gửi con…' : 'Lời nhắn gửi con (không bắt buộc)…',
+                placeholder: ['general', 'site_limit', 'schedule'].includes(wk) ? 'Nhập lời nhắn gửi con…' : 'Lời nhắn gửi con (không bắt buộc)…',
                 'aria-label': 'Phản hồi gửi con',
             });
 
@@ -1358,6 +1385,10 @@ export function renderUnifiedRequestsInbox(container, {
                 node('span', kind.label, {class: 'muted', style: 'font-weight:600;'}),
             );
             if (row.domain) left.append(node('span', `Trang web: ${row.domain}`, {class: 'badge badge-neutral'}));
+            else if (row.app_process_name) {
+                const friendly = normalizeFriendlyAppLabel(row.app_display_name, row.app_process_name);
+                left.append(node('span', `Ứng dụng: ${friendly}`, {class: 'badge badge-neutral'}));
+            }
             const ctxMeta = [childName, devLabel].filter(Boolean).join(' · ');
             if (ctxMeta) left.append(node('span', ctxMeta, {class: 'muted'}));
             head.append(left, node('span', formatTimestamp(row.created_at), {class: 'muted', style: 'font-size:12px;'}));

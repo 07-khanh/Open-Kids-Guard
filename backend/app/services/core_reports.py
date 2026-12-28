@@ -16,9 +16,46 @@ from sqlalchemy import func, or_
 from agent.domain_filter import DomainTable, suffixes
 from shared.contracts.policy import SignedPolicyEnvelope
 from .. import core_models as m
-from . import core
+from . import core, core_auth as auth
 
 DNS_BLOCK_DEDUP_WINDOW_SECONDS = 30.0
+
+# Mirror backend/app/assets/v1-reports.js SYSTEM_OR_INTERNAL_APPS so Top-10 user
+# apps are never evicted by Windows shell/background executables prior to UI display.
+_SYSTEM_OR_INTERNAL_APPS = frozenset({
+    'ogk-agent.exe',
+    'ogk-server.exe',
+    'mmt-agent.exe',
+    'explorer.exe',
+    'searchhost.exe',
+    'shellexperiencehost.exe',
+    'startmenuexperiencehost.exe',
+    'applicationframehost.exe',
+    'lockapp.exe',
+    'logonui.exe',
+    'systemsettings.exe',
+    'textinputhost.exe',
+    'taskmgr.exe',
+    'dwm.exe',
+    'sihost.exe',
+    'runtimebroker.exe',
+    'backgroundtaskhost.exe',
+    'tabtip.exe',
+    'tabtip32.exe',
+    'iediagcmd.exe',
+    'qemu-ga.exe',
+    'vdagent.exe',
+    'vdservice.exe',
+    'spice-webdavd.exe',
+    'blnsvr.exe',
+})
+
+
+def _is_system_or_internal_app(subject: str | None) -> bool:
+    raw = str(subject or '').strip().lower()
+    if not raw:
+        return False
+    return raw in _SYSTEM_OR_INTERNAL_APPS or raw.endswith('desktopextension.exe')
 
 
 def _today_quota_summary(db, child, zone, today, today_period, today_used_seconds,
@@ -88,7 +125,7 @@ def report(db, child, start, days, device_id=None):
     daily = {day: dict(day=day.isoformat(), overall_seconds=0, attributed_seconds=0,
                       app_seconds=0, domain_seconds=0, blocked_apps=0, blocked_domains=0,
                       blocked_web_navigations=0, blocked_dns_requests=0, raw_blocked_dns_requests=0,
-                      has_telemetry=False) for day in dates}
+                      has_telemetry=False, has_browser_telemetry=False) for day in dates}
     # Recover date from deterministic period IDs without mutating quota/reset state.
     periods = {str(uuid5(NAMESPACE_URL, f'mmt-quota:{child.id}:{day.isoformat()}')): day for day in dates}
     usage_query = db.query(m.HeartbeatUsage).join(m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
@@ -220,6 +257,7 @@ def report(db, child, start, days, device_id=None):
                 apps[app_key] += seconds
                 app_usage_observed[app_key][row.subject] += seconds
             else:
+                daily[day]['has_browser_telemetry'] = True
                 domains[row.subject] += seconds
                 pol = _ensure_policy(row.policy_id)
                 rules = {r.domain: r for r in pol.domain_rules}
@@ -236,6 +274,7 @@ def report(db, child, start, days, device_id=None):
     #    confirmed browser navigations or added into primary website block totals.
     for i, _dev_id, subject, _ts_val in blocked_nav_events:
         day = dates[i]
+        daily[day]['has_browser_telemetry'] = True
         daily[day]['blocked_web_navigations'] += 1
         daily[day]['blocked_domains'] += 1
         blocked_navigations_counts[subject] += 1
@@ -253,6 +292,24 @@ def report(db, child, start, days, device_id=None):
         daily[day]['blocked_dns_requests'] += 1
         blocked_dns_counts[subject] += 1
 
+    now_ts = auth.now()
+    ext_q = db.query(m.ExtensionCredential.last_pulse).join(
+        m.Device, m.Device.id == m.ExtensionCredential.device_id
+    ).filter(
+        m.Device.child_id == child.id,
+        m.Device.revoked == 0,
+        m.ExtensionCredential.expires > now_ts,
+        m.ExtensionCredential.last_pulse.is_not(None),
+        m.ExtensionCredential.last_pulse >= boundaries[0],
+        m.ExtensionCredential.last_pulse < boundaries[-1],
+    )
+    if device_filter is not None:
+        ext_q = ext_q.filter(m.ExtensionCredential.device_id == device_filter)
+    for (pulse_ts,) in ext_q.all():
+        p_idx = bisect_right(boundaries, pulse_ts) - 1
+        if 0 <= p_idx < len(dates):
+            daily[dates[p_idx]]['has_browser_telemetry'] = True
+
     weekly = {}
     for day, value in daily.items():
         week = (day - timedelta(days=day.weekday())).isoformat()
@@ -263,14 +320,14 @@ def report(db, child, start, days, device_id=None):
                 overall_seconds=0, attributed_seconds=0, app_seconds=0,
                 domain_seconds=0, blocked_apps=0, blocked_domains=0,
                 blocked_web_navigations=0, blocked_dns_requests=0, raw_blocked_dns_requests=0,
-                has_telemetry=False,
+                has_telemetry=False, has_browser_telemetry=False,
             ),
         )
         for key, count in value.items():
             if key == 'day':
                 continue
-            if key == 'has_telemetry':
-                aggregate['has_telemetry'] = aggregate['has_telemetry'] or bool(count)
+            if key in {'has_telemetry', 'has_browser_telemetry'}:
+                aggregate[key] = aggregate[key] or bool(count)
             else:
                 aggregate[key] += count
     def ranked(values):
@@ -306,7 +363,11 @@ def report(db, child, start, days, device_id=None):
     def ranked_apps(values, metric_name, observed_map):
         entries = [_app_entry(app_key, metric_name, val, observed_map) for app_key, val in values.items()]
         entries.sort(key=lambda item: (-item[metric_name], item['subject'].lower(), item.get('sha256', '')))
-        return entries[:10]
+        user_entries = [e for e in entries if not _is_system_or_internal_app(e['subject'])][:10]
+        system_entries = [e for e in entries if _is_system_or_internal_app(e['subject'])][:10]
+        combined = user_entries + system_entries
+        combined.sort(key=lambda item: (-item[metric_name], item['subject'].lower(), item.get('sha256', '')))
+        return combined
     today_usage_rows = db.query(m.HeartbeatUsage.used_seconds).join(
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
         m.Device.child_id == child.id, m.HeartbeatUsage.period_id == today_period).all()
@@ -316,18 +377,8 @@ def report(db, child, start, days, device_id=None):
         db, child, zone, today, today_period, today_used, today_has_telemetry, best_policy=active_policy,
     )
     has_telemetry = any(v['has_telemetry'] for v in daily.values())
-    ext_q = db.query(m.ExtensionCredential.digest).join(
-        m.Device, m.Device.id == m.ExtensionCredential.device_id
-    ).filter(m.Device.child_id == child.id, m.Device.revoked == 0)
-    if device_filter is not None:
-        ext_q = ext_q.filter(m.ExtensionCredential.device_id == device_filter)
-    has_ext_cred = ext_q.first() is not None
     blocked_web_navigations_total = sum(v['blocked_web_navigations'] for v in daily.values())
-    has_browser_telemetry = (
-        blocked_web_navigations_total > 0
-        or any(v['domain_seconds'] > 0 for v in daily.values())
-        or has_ext_cred
-    )
+    has_browser_telemetry = any(v['has_browser_telemetry'] for v in daily.values())
     dev_seen_q = db.query(func.max(m.Device.last_seen)).filter(
         m.Device.child_id == child.id, m.Device.revoked == 0
     )

@@ -158,17 +158,20 @@ def build_extension_policy(db, device, *, server_host: str | None = None, used_s
         used = used_seconds(category, None) if cat_rule.daily_limit_seconds is not None else 0.0
         category_actions[category] = _effective_action(cat_rule, used)
 
-    # Emit every non-allow category entry, plus any more-specific allow entry whose
-    # ancestor in the directory is non-allow so JS evaluation matches DomainTable exactly.
+    # Emit every category entry whose effective action differs from unclassified_action,
+    # plus any more-specific entry whose ancestor in the directory has a different action
+    # so JS evaluation and MV3 DNR priority tiers match DomainFilter.decision() exactly
+    # (including allowlist mode where UNCLASSIFIED is block/ask and EDUCATION is allow).
+    unclassified_action = category_actions[DomainCategory.UNCLASSIFIED]
     category_entries = []
     for domain_name in sorted(table.categories):
         category = table.categories[domain_name]
         action = category_actions[category]
-        include = action != 'allow'
+        include = action != unclassified_action
         if not include:
             ancestors = list(suffixes(domain_name))[1:]
             include = any(
-                ancestor in table.categories and category_actions[table.categories[ancestor]] != 'allow'
+                ancestor in table.categories and category_actions[table.categories[ancestor]] != action
                 for ancestor in ancestors
             )
         if include:

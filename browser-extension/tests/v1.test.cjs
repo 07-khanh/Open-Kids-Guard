@@ -1102,6 +1102,47 @@ test('Phase 4B.4: compact popup states, browser-only history grouping/dedup, saf
     assert.equal(auth401.byId['#status-card'].attrs['data-tone'], 'danger');
 });
 
+test('P5-P1-03: policy_eval allows classified EDUCATION domains and NT6 exemptions when UNCLASSIFIED is block/ask', () => {
+    const sandbox = {URL, URLSearchParams, Date, Map, Set, Math};
+    vm.runInNewContext(policyEvalSource, sandbox);
+    const api = sandbox.MMTPolicyEval;
+
+    const snapshot = samplePolicy({
+        unclassified_action: 'block',
+        exempt_domains: ['bocongan.gov.vn', 'moet.gov.vn', 'school.example', 'tongdai111.vn'],
+        domain_rules: [
+            {domain: 'facebook.com', action: 'allow', category: 'social', include_subdomains: true},
+            {domain: 'gaming.facebook.com', action: 'block', category: 'games', include_subdomains: true},
+            {domain: 'tongdai111.vn', action: 'block', category: 'unclassified', include_subdomains: true},
+        ],
+        category_entries: [
+            {domain: 'khanacademy.org', action: 'allow', category: 'education'},
+            {domain: 'wikipedia.org', action: 'allow', category: 'education'},
+            {domain: 'sub.khanacademy.org', action: 'block', category: 'games'},
+        ],
+    });
+
+    // evaluateNavigationDecision parity
+    assert.equal(api.evaluateNavigationDecision('https://khanacademy.org/math', snapshot).blocked, false);
+    assert.equal(api.evaluateNavigationDecision('https://vi.wikipedia.org/wiki/Test', snapshot).blocked, false);
+    assert.equal(api.evaluateNavigationDecision('https://sub.khanacademy.org/', snapshot).blocked, true);
+    assert.equal(api.evaluateNavigationDecision('https://unknown-site.example/', snapshot).blocked, true);
+    assert.equal(api.evaluateNavigationDecision('https://facebook.com/', snapshot).blocked, false);
+    assert.equal(api.evaluateNavigationDecision('https://gaming.facebook.com/', snapshot).blocked, true);
+    assert.equal(api.evaluateNavigationDecision('https://tongdai111.vn/', snapshot).blocked, false);
+
+    // DNR priority tiers: allow category rule (>100) outranks UNCLASSIFIED catch-all (50),
+    // and subdomain category block (103) outranks apex allow (102).
+    const rules = api.buildV1DnrRules(snapshot, 'chrome-extension://ext/blocked.html');
+    const unclassRule = rules.find(r => r.priority === api.UNCLASSIFIED_PRIORITY);
+    const eduAllow = rules.find(r => r.action.type === 'allow' && r.condition.requestDomains?.includes('khanacademy.org'));
+    const subBlock = rules.find(r => r.action.type === 'redirect' && r.condition.requestDomains?.includes('sub.khanacademy.org'));
+    assert.ok(unclassRule);
+    assert.ok(eduAllow && eduAllow.priority > unclassRule.priority);
+    assert.ok(subBlock && subBlock.priority > eduAllow.priority);
+});
+
+
 
 
 
