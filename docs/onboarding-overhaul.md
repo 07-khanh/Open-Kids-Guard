@@ -228,6 +228,36 @@ The Parent Dashboard checklist derives its state strictly from live server data 
   - **Agent Graphical Installer (2):** `win_p6_agent_installer_welcome.png`, `win_p6_agent_installer_ready.png`
   - **Child 4-Step Wizard, Extension Guide & Maintenance (7):** `win_child_step1_server.png`, `win_child_step2_trust.png`, `win_child_step3_pair.png`, `win_child_step4_health.png`, `win_p4_extension_guide.png`, `win_child_maintenance.png`, `win_p4_maintenance_updated.png`
 
+### Phase 7 Checkpoint (Live Server VM Forensics, HTTPS Hang Fix, Clean Init, Browser TLS Trust & Cross-VM LAN Discovery)
+- **Live Read-Only Forensics on Failing `95deba1` Server VM (`WIN-OGK-SERVER`):**
+  - Captured read-only `GetThreadWaitChain`, `PeekNamedPipe` (zero bytes drained), `netstat`, certificate store, firewall, and SQLite metadata while `PID 5544` / `PID 9520` were deadlocked:
+    - `PID 9520` main thread (`TID 4292`, asyncio event loop) was blocked in kernel `WaitReason = Executive` (`WctStatusBlocked`).
+    - Parent `PID 5544` handle `0x4E4` held **4,253 bytes** jammed in the undrained 4 KB Windows anonymous `stderr` pipe: 253-byte Uvicorn startup banner + 10 consecutive `WindowsProactorEventLoop` `_ProactorBasePipeTransport._call_connection_lost()` `ConnectionResetError: [WinError 10054]` tracebacks triggered by Edge resetting untrusted/idle TLS sockets.
+    - `ogk.db` contained `Demo child` (`...0003`) and 2 unpaired placeholder devices (`...0004`, `...0005`, `v1_device_tokens = 0`) created by `setup_server.py` calling `seed`.
+    - Active cert (`CN=localhost`, missing `KeyUsage`/`EKU`/`SKI`) was absent from `CurrentUser\Root`, and Step 4 ran `certutil` synchronously on the Tk UI thread with a 15 s timeout.
+- **Root-Cause Fixes Implemented on `feature/setup-onboarding`:**
+  1. **`a6d084b` — Eliminate HTTPS Deadlock, Remove Demo Seed & Harden Browser TLS Trust:**
+     - `backend/scripts/server_tray.py`: Removed `stderr=subprocess.PIPE` entirely; redirected child server `stdin=DEVNULL`, `stdout/stderr` to rotating disk log `state_dir/logs/server-runtime.log` (2 MB rotation, redacted tail in diagnostics). Added genuine 5-state application-level HTTPS health probing (`starting`, `healthy`, `unresponsive`, `error`, `stopped`) with periodic non-blocking Tray polling, consistent Local + LAN URLs, and live Browser HTTPS trust status/button.
+     - `backend/serve.py`: Overrode `TLSConfig.get_loop_factory()` to select `asyncio.SelectorEventLoop` on `win32` (preventing CPython `ProactorEventLoop` `WinError 10054` callback floods), set `use_colors=False` and `timeout_keep_alive=15`, and guarded `None` stdio in frozen `console=False` builds.
+     - `backend/app/security.py`: Monotonically cached `core_provisioned()` per `(database.DB_PATH, id(database.SessionLocal))` so `authorize_request` avoids synchronous SQLite I/O on the asyncio event loop for static/dashboard requests.
+     - `backend/scripts/database.py`, `backend/server_entry.py`, `backend/scripts/setup_server.py`, `backend/app/routers/core.py`, `parent-app/onboarding-guide.js`: Added clean production `init-household` (`--init-db`) creating parent account only (**0 children, 0 devices**, zero `Demo child`) while preserving `seed` for lab tests and `--create-schema` for upgrades; added `enrolled` flag to device responses and guarded `onboarding-guide.js` against counting unpaired placeholders.
+     - `backend/scripts/lab_tls.py`, `backend/scripts/server_preflight.py`, `backend/scripts/server_gui.py`: Added RFC 5280 `CN=OpenGuard Kids Family Server`, `KeyUsage` (`digitalSignature`, `keyCertSign`, `cRLSign`), `ExtendedKeyUsage (serverAuth)`, `SKI`, `AKI`; added `check_server_cert_trusted_windows()` thumbprint verification, async 90 s trust installation with Edge/Chrome restart guidance, and Windows `Public` network profile warning (keeping firewall least-privileged `Private`-only).
+  2. **`250f7b2` — Health Probe Route Fix:** Switched `probe_server_health()` from `HEAD /kids/` (which returned HTTP 405) to `HEAD /parent/` (HTTP 200 on provisioned servers), caught during live installed-EXE verification on `WIN-OGK-SERVER`.
+  3. **`52e76bd` & `55e991d` — Cross-VM Windows LAN Discovery Fixes:** Derived IPv4 subnet-directed broadcast (e.g., `192.168.64.255`) when Windows `psutil.net_if_addrs()` leaves `addr.broadcast=None`, added least-privileged `Private`-only `UDP 8890` firewall rule alongside `TCP 8008`, and handled Windows Winsock `SIO_UDP_CONNRESET` / `WSAECONNRESET (10054)` in `shared/lan_discovery_v1.py`. Verified live zero-config discovery from Child VM (`192.168.64.2`) finding Parent VM (`WIN-OGK-SERVER` at `192.168.64.3:8008`, `trusted=False`).
+- **Verification Evidence (`55e991d`, ARM64 VM smoke verification — `F-P0-05` native AMD64 gate remains OPEN):**
+  - **Automated Suites (macOS `arm64`):** `design-system/generate.py --check` **13/13 PASS**; `node --test` **35/35 PASS**; `pytest` **499 passed, 1 skipped** (`test_agent_provisioning.py:878` no `pwsh` on macOS) + 1 pre-existing timezone-date-offset failure in untouched `test_v1_dashboards.py:101` when run during `00:00–12:00 +07:00` (New York calendar day behind Ho Chi Minh).
+  - **Installed Frozen-EXE Verification on `WIN-OGK-SERVER` (`192.168.64.3`, ARM64 VM Prism x64 emulation):**
+    - Upgrade preservation over `95deba1` DB: **PASS** (all 3 existing child rows + `secrets.json` preserved untouched).
+    - Clean uninstall + clean install (`OGK-Server-Setup-arm64.exe`): **PASS** (`--init-db` created 1 parent, **0 children, 0 devices**; zero `Demo child`).
+    - Real Microsoft Edge trusted HTTPS (zero `--ignore-certificate-errors`): **PASS** on both `https://localhost:8008/parent/` (parent login + **0/5** empty onboarding verified) and `https://192.168.64.3:8008/parent/`.
+    - Cross-VM LAN (`192.168.64.2` → `192.168.64.3:8008`): TCP 8008 `True`, HTTPS `/kids/` HTTP `200` (`35ms`), zero-config UDP `8890` discovery found `WIN-OGK-SERVER (192.168.64.3:8008, prefix 2ac878f3, trusted=False)`.
+    - **30-Minute Installed-EXE Continuous HTTPS Soak Test (`1,807.4 s`, 30 samples):** **15,967 HTTPS requests**, **0 errors**, **12 full login/logout cycles**, **435 abrupt `SO_LINGER=0` TLS resets (29 bursts × 15)**, **`max_close_wait = 0`**, **`win10054_count = 0`**, **`traceback_count = 0`** across `1,004,626` B of `server-runtime.log`, flat RAM (`123.5 MB` → `114.1 MB`), flat handles (`309` → `291`), clean stop/restart (`5.6 ms` probe).
+  - **Rebuilt & Staged `55e991d` ARM64 VM Smoke Artifacts (`C:\OGK-UX-Review\` on both VMs, `verified_amd64: false`):**
+    - `OGK-Server-Setup-arm64.exe` (`83,518,380` B) — SHA-256: `d7e7696cb3e58798ef739d971153ccd2809ee178a543691069fdf6e9467a05ca`
+    - `OGK-Server-Windows-arm64.zip` (`88,074,631` B) — SHA-256: `9d1233c2d175167a27396efa1971f4f5a2c97c44b3000695af48cfaea25ef1ac`
+    - `OGK-Agent-Setup-arm64.exe` (`25,283,571` B) — SHA-256: `fcb4aaede72ef02d5db2b2f6c6e2c54c26f8ce4d7358d0e3ac7f87a3c1764e07`
+    - `OGK-Agent-Windows.zip` (`29,282,448` B) — SHA-256: `131df9e9361f906ade2e9fe2a5ce39013cf7b249babde88ecf1b76c9a424ed9c`
+
 ---
 
 ## 8. Native Windows 10/11 AMD64 Release Verification Handoff (Teammate Checklist)
