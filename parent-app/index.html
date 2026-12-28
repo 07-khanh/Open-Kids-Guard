@@ -58,7 +58,7 @@
       <div class="modal-head">
         <div>
           <h2 id="pin-modal-title">Mã PIN Góc của con</h2>
-          <p class="section-sub">Mã PIN 6–12 chữ số dùng riêng cho máy tính của con để đăng nhập Góc của con và kết nối tiện ích trình duyệt.</p>
+          <p class="section-sub">Dùng để con đăng nhập Góc của con và kết nối tiện ích trình duyệt. Đổi mã PIN sẽ đăng xuất các phiên cũ.</p>
         </div>
         <button id="pin-modal-close" type="button" class="icon-close-btn" aria-label="Đóng hộp thoại mã PIN">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -74,47 +74,47 @@
           <label>Tên đăng nhập<input name="username" required autocomplete="username" placeholder="parent"></label>
           <label>Mật khẩu phụ huynh<input type="password" name="password" required autocomplete="current-password"></label>
         </div>
-        <div class="action-bar" style="margin-top:8px;">
+        <div class="modal-actions-end">
           <button type="submit">Xác nhận &amp; tiếp tục</button>
         </div>
       </form>
 
       <form id="pin-modal-form" class="pin-form">
-        <div id="pin-modal-device-row" class="form-row">
+        <div id="pin-modal-device-row" class="form-row" style="margin:0;">
           <label>Thiết bị áp dụng
             <select id="pin-modal-device" name="device_id" aria-label="Chọn thiết bị đặt mã PIN"></select>
           </label>
         </div>
-        <div id="pin-modal-device-readonly" class="pin-device-readonly" hidden>
-          <span class="muted">Thiết bị áp dụng</span>
+        <div id="pin-modal-device-readonly" class="pin-context-box" hidden>
           <strong id="pin-modal-device-name"></strong>
+          <span id="pin-modal-device-meta" class="muted"></span>
         </div>
-        <div id="pin-modal-summary" class="info-callout" hidden></div>
-        <div class="form-row">
+        <div id="pin-modal-summary" class="pin-context-meta muted" hidden></div>
+        <div class="form-row" style="margin:0;">
           <label>Mã PIN mới (6–12 chữ số)
-            <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Nhập 6–12 chữ số">
+            <input type="password" name="pin" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="••••••">
           </label>
-          <label>Xác nhận mã PIN mới
-            <input type="password" name="pin_confirm" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="Nhập lại mã PIN">
+          <label>Nhập lại mã PIN
+            <input type="password" name="pin_confirm" required pattern="[0-9]{6,12}" inputmode="numeric" autocomplete="new-password" placeholder="••••••">
           </label>
         </div>
         <p id="pin-modal-feedback" class="form-feedback" role="status" aria-live="polite"></p>
-        <div class="action-bar" style="margin-top:8px;">
+        <div class="modal-actions-end">
+          <button type="button" id="pin-modal-cancel" class="btn-secondary">Hủy</button>
           <button type="submit" id="pin-modal-submit">Lưu mã PIN</button>
-          <button type="button" id="pin-modal-cancel" class="btn-secondary">Đóng</button>
         </div>
       </form>
 
       <div id="pin-modal-child-card" class="pin-child-card" hidden role="status" aria-live="polite">
         <strong id="pin-modal-success-title">✓ Đã lưu mã PIN cho Góc của con</strong>
-        <p id="pin-modal-success-desc" class="muted" style="margin-bottom:10px;">Mở liên kết dưới đây trên máy tính của con để điền sẵn thiết bị — con chỉ cần nhập mã PIN vừa đặt. Các phiên Góc của con cũ đã được thu hồi an toàn.</p>
+        <p id="pin-modal-success-desc" class="muted" style="margin-bottom:10px;">Mở liên kết dưới đây trên máy tính của con để điền sẵn thiết bị. Các phiên Góc của con cũ đã được thu hồi.</p>
         <div class="binding-url-pill" style="margin-top:8px;">
           <code id="pin-modal-child-url" class="binding-url-text"></code>
           <button type="button" id="pin-modal-copy-url" class="btn-secondary binding-copy-btn">Sao chép liên kết</button>
         </div>
-        <div class="action-bar" style="margin-top:12px;margin-bottom:0;">
-          <button type="button" id="pin-modal-done">Xong</button>
+        <div class="modal-actions-end" style="margin-top:12px;">
           <button type="button" id="pin-modal-edit-again" class="btn-secondary">Đổi lại mã PIN</button>
+          <button type="button" id="pin-modal-done">Xong</button>
         </div>
       </div>
     </div>
@@ -182,7 +182,7 @@
           </button>
           <button type="button" role="tab" class="sidebar-item" id="tab-apps-web" aria-selected="false" aria-controls="panel-apps-web" data-tab="apps-web">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
-            <span class="sidebar-item-label">Ứng dụng &amp; Website</span>
+            <span class="sidebar-item-label">Ứng dụng &amp; Trang web</span>
           </button>
           <button type="button" role="tab" class="sidebar-item" id="tab-requests" aria-selected="false" aria-controls="panel-requests" data-tab="requests">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -225,7 +225,7 @@
           </button>
           <div class="topbar-title-group">
             <h1 id="page-title">Tổng quan</h1>
-            <span id="device-conn-badge" class="badge badge-neutral" title="">Chưa chọn thiết bị</span>
+            <span id="device-conn-badge" class="badge badge-neutral" title="" hidden></span>
           </div>
         </div>
 
@@ -294,13 +294,12 @@
                   </span>
                 </button>
 
-                <button type="button" data-command="unlock" class="quick-action-tile" title="Chỉ gỡ trạng thái khóa thủ công; lịch và giới hạn ngày giữ nguyên">
+                <button type="button" data-command="unlock" class="quick-action-tile" title="Chỉ gỡ khóa thủ công; lịch và giới hạn ngày giữ nguyên">
                   <span class="quick-action-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
                   </span>
                   <span class="quick-action-copy">
                     <span class="quick-action-title">Mở khóa</span>
-                    <span class="quick-action-desc">Gỡ khóa thủ công</span>
                   </span>
                 </button>
 
@@ -315,8 +314,9 @@
               </div>
 
               <div id="exception-drawer" class="inline-disclosure-panel" hidden>
-                <form id="exception" class="form-row">
-                  <label>Cho phép dùng ngoài lịch đến<input type="datetime-local" name="expires" required></label>
+                <p class="muted" style="margin:0 0 8px;font-size:12.5px;">Cho phép dùng máy ngoài khung giờ lịch cố định đến thời điểm đã chọn (khác với “Mở khóa” chỉ gỡ trạng thái khóa thủ công).</p>
+                <form id="exception" class="form-row" style="margin:0;">
+                  <label>Mở ngoài lịch đến<input type="datetime-local" name="expires" required></label>
                   <button type="submit" class="btn-secondary">Áp dụng ngoại lệ</button>
                 </form>
               </div>
@@ -356,8 +356,9 @@
               <button type="button" id="toggle-custom-start-btn" class="btn-tertiary btn-sm" aria-expanded="false" aria-controls="report-custom-start-wrap">Chọn ngày bắt đầu</button>
               <div id="report-custom-start-wrap" class="report-custom-date" hidden>
                 <label class="report-date-label">Từ ngày<input id="report-start" type="date" aria-label="Ngày bắt đầu báo cáo"></label>
-                <button type="button" id="clear-report-start-btn" class="btn-tertiary btn-sm" title="Xóa ngày tùy chọn" aria-label="Xóa ngày bắt đầu tùy chọn">×</button>
+                <button type="button" id="clear-report-start-btn" class="btn-tertiary btn-sm" title="Quay về khoảng mặc định" aria-label="Xóa ngày bắt đầu tùy chọn">×</button>
               </div>
+              <span id="report-range-summary" class="report-range-summary muted"></span>
             </div>
             <span id="report-sync-meta" class="report-sync-meta muted"></span>
           </div>
@@ -426,7 +427,7 @@
               <div class="schedule-mode-head">
                 <div>
                   <h2>Lịch sử dụng hàng tuần</h2>
-                  <p class="section-sub">Múi giờ áp dụng: <strong id="timezone">Giờ Việt Nam (UTC+7)</strong></p>
+                  <p class="section-sub"><strong id="timezone">Giờ Việt Nam (UTC+7)</strong></p>
                 </div>
                 <div class="schedule-view-toggle" role="group" aria-label="Chế độ chỉnh sửa lịch">
                   <button type="button" class="schedule-view-btn" data-schedule-mode="matrix" aria-pressed="true">Lưới thời gian</button>
@@ -449,7 +450,7 @@
 
               <div id="schedule-editor-wrap" class="schedule-editor-wrap" data-mode="auto">
                 <div class="schedule-desktop">
-                  <p id="schedule-hover-hint" class="schedule-hover-hint">Nhấn hoặc kéo ngang trên lịch để bật/tắt khung giờ cho phép (mỗi ô là 30 phút).</p>
+                  <p id="schedule-hover-hint" class="schedule-hover-hint">Nhấn hoặc kéo để chọn giờ · 30 phút/ô</p>
                   <div id="schedule" class="schedule"></div>
                   <div id="schedule-desktop-copy" class="schedule-day-copy-bar"></div>
                 </div>
@@ -485,9 +486,9 @@
               <button type="submit">Lưu &amp; áp dụng</button>
             </div>
 
-            <div class="subnav-tabs" role="tablist" aria-label="Quản lý ứng dụng và website" data-subnav="apps-web">
+            <div class="subnav-tabs" role="tablist" aria-label="Quản lý ứng dụng và trang web" data-subnav="apps-web">
               <button type="button" role="tab" class="subnav-btn" aria-selected="true" data-subtab="apps">Ứng dụng</button>
-              <button type="button" role="tab" class="subnav-btn" aria-selected="false" data-subtab="websites">Website</button>
+              <button type="button" role="tab" class="subnav-btn" aria-selected="false" data-subtab="websites">Trang web</button>
               <button type="button" role="tab" class="subnav-btn" aria-selected="false" data-subtab="categories">Nhóm nội dung</button>
             </div>
 
@@ -543,10 +544,9 @@
                 <section class="safe-sites-card" aria-label="Trang học tập và an toàn luôn được phép">
                   <div class="section-head" style="margin-bottom:10px;">
                     <h2>Trang học tập &amp; an toàn</h2>
-                    <span class="badge badge-applied">Luôn mở</span>
                   </div>
                   <div class="safe-sites-block">
-                    <div class="safe-sites-label">Tài nguyên bảo vệ cố định (không thể chặn hoặc xóa)</div>
+                    <div class="safe-sites-label">Luôn mở cố định (không thể chặn hoặc xóa)</div>
                     <div class="protected-chips" aria-label="Các địa chỉ bảo vệ cố định">
                       <span class="protected-chip">Tổng đài 111 · tongdai111.vn</span>
                       <span class="protected-chip">Bộ GD&amp;ĐT · moet.gov.vn</span>
@@ -554,18 +554,18 @@
                       <span class="protected-chip">Cuộc gọi khẩn cấp</span>
                     </div>
                   </div>
-                  <label class="field-full" style="margin:10px 0 0;">Cổng trường học của con (mỗi dòng một tên miền)
+                  <label class="field-full" style="margin:12px 0 0;">Cổng trường học của con (mỗi dòng một tên miền)
                     <textarea name="schools" required rows="3" placeholder="moet.gov.vn&#10;truonghoc.edu.vn"></textarea>
                   </label>
                 </section>
 
                 <section aria-label="Tìm kiếm an toàn SafeSearch">
-                  <div class="section-head" style="margin-bottom:10px;">
+                  <div class="section-head" style="margin-bottom:8px;">
                     <h2>Tìm kiếm an toàn (SafeSearch)</h2>
-                    <span class="badge badge-applied">Đang bật</span>
+                    <span id="safesearch-overall-badge" class="badge badge-neutral">Theo quy tắc</span>
                   </div>
-                  <p class="section-sub" style="margin:0 0 10px;">Tự động lọc kết quả tìm kiếm không phù hợp trên các công cụ được hỗ trợ.</p>
-                  <div id="safesearch-status" class="safesearch-list"></div>
+                  <p class="section-sub" style="margin:0 0 10px;">Lọc kết quả tìm kiếm không phù hợp qua DNS khi thiết bị áp dụng quy tắc.</p>
+                  <div id="safesearch-status" class="safesearch-compact"></div>
                 </section>
               </div>
             </div>
@@ -580,6 +580,15 @@
                 <button type="button" id="reset-categories-6-11" class="btn-secondary btn-sm">Khôi phục mặc định 6–11 tuổi</button>
               </div>
               <div id="category-rules"></div>
+              <details class="info-disclosure" style="margin-top:12px;">
+                <summary>Phạm vi phân loại của từng nhóm nội dung</summary>
+                <ul>
+                  <li><strong>Giáo dục:</strong> cổng trường học, thư viện số, nền tảng học trực tuyến, từ điển.</li>
+                  <li><strong>Giải trí:</strong> video thiếu nhi, truyện tranh, nội dung giải trí lành mạnh.</li>
+                  <li><strong>Mạng xã hội &amp; Trò chơi:</strong> mạng xã hội, diễn đàn công cộng và trang trò chơi trực tuyến.</li>
+                  <li><strong>Chưa phân loại:</strong> trang web không thuộc các nhóm trên (mặc định cho phép).</li>
+                </ul>
+              </details>
             </section>
           </div>
 
@@ -693,30 +702,29 @@
                 <article class="privacy-card">
                   <h3>Thông tin được thu thập</h3>
                   <ul>
-                    <li>Tên ứng dụng và thời lượng sử dụng để tính giới hạn ngày và lập báo cáo.</li>
-                    <li>Danh sách tên ứng dụng và mã nhận diện tệp trên máy con giúp phụ huynh chọn quy tắc mà không cần nhập thủ công (không thu thập đường dẫn thư mục hay tệp cài đặt).</li>
-                    <li>Tên miền chính của trang web để lọc nội dung và thống kê theo nhóm.</li>
-                    <li>Lượt chặn và thời điểm phát sinh để phụ huynh và con trao đổi khi cần điều chỉnh.</li>
-                    <li>Yêu cầu của con và phản hồi của phụ huynh (được mã hóa khi lưu trữ).</li>
-                    <li>Nhật ký thay đổi quy tắc gồm người thực hiện, thời điểm, địa chỉ mạng và nội dung thay đổi.</li>
+                    <li><strong>Ứng dụng &amp; thời lượng:</strong> tên ứng dụng và thời gian sử dụng để tính giới hạn ngày và lập báo cáo.</li>
+                    <li><strong>Danh sách ứng dụng máy con:</strong> tên hiển thị và mã nhận diện tệp để tạo quy tắc an toàn (không thu thập đường dẫn hay tệp cài đặt).</li>
+                    <li><strong>Tên miền trang web:</strong> chỉ lưu tên miền chính để lọc nội dung và thống kê theo nhóm.</li>
+                    <li><strong>Lượt chặn &amp; yêu cầu:</strong> ghi nhận thời điểm chặn; yêu cầu của con và phản hồi của phụ huynh được mã hóa khi lưu trữ.</li>
+                    <li><strong>Nhật ký thay đổi:</strong> lưu người thực hiện, thời điểm, địa chỉ mạng và nội dung thay đổi quy tắc.</li>
                   </ul>
                 </article>
                 <article class="privacy-card">
-                  <h3>Thông tin không bao giờ thu thập</h3>
+                  <h3>Thông tin không thu thập</h3>
                   <ul>
-                    <li>Không lưu đường dẫn trang web chi tiết (URL đầy đủ) hay từ khóa tìm kiếm.</li>
-                    <li>Không ghi lại tiêu đề cửa sổ, nội dung gõ bàn phím hay đường dẫn thư mục cá nhân.</li>
-                    <li>Không chụp ảnh màn hình, quay màn hình, bật camera hay micro.</li>
-                    <li>Không đọc tin nhắn, email hay tài liệu cá nhân của con.</li>
-                    <li>Không gửi dữ liệu tới máy chủ bên thứ ba hay dịch vụ quảng cáo.</li>
+                    <li><strong>Không</strong> lưu URL chi tiết hay từ khóa tìm kiếm.</li>
+                    <li><strong>Không</strong> ghi tiêu đề cửa sổ, nội dung bàn phím hay đường dẫn thư mục cá nhân.</li>
+                    <li><strong>Không</strong> chụp/quay màn hình, bật camera hay micro.</li>
+                    <li><strong>Không</strong> đọc tin nhắn, email hay tài liệu cá nhân.</li>
+                    <li><strong>Không</strong> gửi dữ liệu tới máy chủ bên thứ ba hoặc dịch vụ quảng cáo.</li>
                   </ul>
                 </article>
                 <article class="privacy-card">
-                  <h3>Quyền truy cập dữ liệu</h3>
+                  <h3>Quyền truy cập &amp; minh bạch</h3>
                   <ul>
-                    <li>Chỉ tài khoản phụ huynh sở hữu hồ sơ và chính con (ở chế độ chỉ xem trong Góc của con) được xem báo cáo của con.</li>
-                    <li>Tài khoản quản trị hệ thống không tự động có quyền xem hoạt động của con.</li>
-                    <li>Con luôn thấy rõ các quy tắc đang áp dụng và lịch sử thay đổi quy tắc.</li>
+                    <li><strong>Riêng tư gia đình:</strong> chỉ phụ huynh sở hữu hồ sơ và chính con (chỉ xem trong Góc của con) được xem báo cáo.</li>
+                    <li><strong>Tách biệt quản trị:</strong> tài khoản quản trị hệ thống không tự động xem được hoạt động của con.</li>
+                    <li><strong>Minh bạch với con:</strong> con luôn thấy rõ quy tắc đang áp dụng và lịch sử thay đổi.</li>
                   </ul>
                 </article>
               </div>

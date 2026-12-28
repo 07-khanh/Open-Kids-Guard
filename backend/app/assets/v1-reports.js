@@ -13,11 +13,21 @@ export const friendlyDuration = seconds => {
 };
 
 export function formatMinutesCompact(seconds) {
-    const mins = Math.max(0, Math.round((Number(seconds) || 0) / 60));
+    const raw = Math.max(0, Number(seconds) || 0);
+    if (raw === 0) return '0 phút';
+    const mins = Math.round(raw / 60);
+    if (mins === 0) return '< 1 phút';
     const hrs = Math.floor(mins / 60);
     const rem = mins % 60;
-    if (hrs > 0) return rem > 0 ? `${hrs}g ${rem}p` : `${hrs} giờ`;
+    if (hrs > 0) return rem > 0 ? `${hrs} giờ ${rem} phút` : `${hrs} giờ`;
     return `${mins} phút`;
+}
+
+export function formatDurationHuman(seconds, {showSecondsUnderMinute = false} = {}) {
+    const raw = Math.max(0, Number(seconds) || 0);
+    if (raw === 0) return '0 phút';
+    if (showSecondsUnderMinute && raw < 60) return `${Math.round(raw)} giây`;
+    return formatMinutesCompact(raw);
 }
 
 export function formatViDate(isoDay) {
@@ -96,6 +106,18 @@ const KNOWN_APPS = {
     'spotify.exe': 'Spotify',
     'telegram.exe': 'Telegram',
     'putty.exe': 'PuTTY',
+    'puttygen.exe': 'PuTTYgen',
+    'pageant.exe': 'Pageant',
+    'psftp.exe': 'PuTTY SFTP',
+    'windowsterminal.exe': 'Windows Terminal',
+    'wt.exe': 'Windows Terminal',
+    'snippingtool.exe': 'Snipping Tool',
+    'screenclippinghost.exe': 'Snipping Tool',
+    'photos.exe': 'Microsoft Photos',
+    'explorer.exe': 'File Explorer',
+    'taskmgr.exe': 'Task Manager',
+    'ogk-agent.exe': 'OpenGuard Kids Agent',
+    'ogk-server.exe': 'OpenGuard Kids Server',
 };
 
 export function friendlyAppName(processName) {
@@ -103,7 +125,13 @@ export function friendlyAppName(processName) {
     if (!raw) return 'Ứng dụng';
     const lower = raw.toLowerCase();
     if (KNOWN_APPS[lower]) return KNOWN_APPS[lower];
-    const base = raw.replace(/\.exe$/i, '').replace(/[_-]+/g, ' ').trim();
+    const base = raw
+        .replace(/\.exe$/i, '')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
     if (!base) return raw;
     return base.charAt(0).toUpperCase() + base.slice(1);
 }
@@ -148,6 +176,72 @@ function diffScheduleDays(oldSched, newSched) {
     return changed;
 }
 
+function formatRuleEffect(rule) {
+    if (!rule) return 'Không có';
+    const act = RULE_ACTION_LABELS[rule.action] || rule.action;
+    if (rule.action === 'allow' && rule.daily_limit_seconds != null) {
+        return `${act} (${formatMinutesCompact(rule.daily_limit_seconds)}/ngày)`;
+    }
+    return act;
+}
+
+function diffPolicyRuleLists(oldList, newList, {keyFn, labelFn, kindNoun}) {
+    const oldMap = new Map();
+    for (const r of oldList || []) {
+        const k = keyFn(r);
+        if (k) oldMap.set(k, r);
+    }
+    const newMap = new Map();
+    for (const r of newList || []) {
+        const k = keyFn(r);
+        if (k) newMap.set(k, r);
+    }
+    const changes = [];
+    const headlines = [];
+    for (const [k, next] of newMap.entries()) {
+        const prev = oldMap.get(k);
+        const target = labelFn(next);
+        if (!prev) {
+            const act = RULE_ACTION_LABELS[next.action] || next.action;
+            const limitNote = next.action === 'allow' && next.daily_limit_seconds != null
+                ? ` (${formatMinutesCompact(next.daily_limit_seconds)}/ngày)`
+                : '';
+            headlines.push(`${act} ${kindNoun} ${target}${limitNote}`);
+            changes.push({label: `${kindNoun.charAt(0).toUpperCase() + kindNoun.slice(1)} ${target}`, before: null, after: formatRuleEffect(next)});
+        } else if (
+            prev.action !== next.action
+            || (prev.daily_limit_seconds ?? null) !== (next.daily_limit_seconds ?? null)
+            || (prev.group ?? null) !== (next.group ?? null)
+            || (prev.category ?? null) !== (next.category ?? null)
+        ) {
+            const beforeStr = formatRuleEffect(prev);
+            const afterStr = formatRuleEffect(next);
+            if (beforeStr !== afterStr) {
+                headlines.push(`${RULE_ACTION_LABELS[next.action] || next.action} ${kindNoun} ${target}`);
+                changes.push({label: `${kindNoun.charAt(0).toUpperCase() + kindNoun.slice(1)} ${target}`, before: beforeStr, after: afterStr});
+            } else if ((prev.group ?? null) !== (next.group ?? null)) {
+                const oldG = prev.group ? (GROUP_LABELS[prev.group] || prev.group) : 'Không phân nhóm';
+                const newG = next.group ? (GROUP_LABELS[next.group] || next.group) : 'Không phân nhóm';
+                headlines.push(`Đổi nhóm ${kindNoun} ${target}`);
+                changes.push({label: `Nhóm của ${target}`, before: oldG, after: newG});
+            } else if ((prev.category ?? null) !== (next.category ?? null)) {
+                const oldC = CATEGORY_LABELS[prev.category] || prev.category || '—';
+                const newC = CATEGORY_LABELS[next.category] || next.category || '—';
+                headlines.push(`Đổi nhóm nội dung ${target}`);
+                changes.push({label: `Nhóm nội dung ${target}`, before: oldC, after: newC});
+            }
+        }
+    }
+    for (const [k, prev] of oldMap.entries()) {
+        if (!newMap.has(k)) {
+            const target = labelFn(prev);
+            headlines.push(`Xóa quy tắc ${kindNoun} ${target}`);
+            changes.push({label: `${kindNoun.charAt(0).toUpperCase() + kindNoun.slice(1)} ${target}`, before: formatRuleEffect(prev), after: 'Đã xóa quy tắc'});
+        }
+    }
+    return {changes, headlines};
+}
+
 /**
  * Produce a clean, human-readable structured breakdown of an audit log record.
  * Never exposes secrets, PIN values, or null-filled raw JSON snapshots.
@@ -156,8 +250,9 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
     const action = row?.action || '';
     const before = row?.before || null;
     const after = row?.after || null;
-    const title = ACTION_LABELS[action] || action;
+    let title = ACTION_LABELS[action] || action;
     const items = [];
+    const headlines = [];
     let summary = '';
     const version = after?.policy?.policy_version ?? null;
     const prevVersion = before?.policy?.policy_version ?? null;
@@ -169,129 +264,163 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
             const newWd = Math.round((newPol.daily_quotas?.weekday_seconds || 0) / 60);
             const newWe = Math.round((newPol.daily_quotas?.weekend_seconds || 0) / 60);
             if (!oldPol) {
-                summary = `Áp dụng bộ quy tắc lần đầu (Ngày thường ${newWd} phút, Cuối tuần ${newWe} phút)`;
+                title = 'Áp dụng bộ quy tắc ban đầu';
+                summary = `Ngày thường ${formatMinutesCompact(newWd * 60)} · Cuối tuần ${formatMinutesCompact(newWe * 60)}`;
                 items.push(
                     {label: 'Giới hạn ngày thường (T2–T6)', before: 'Chưa áp dụng', after: `${newWd} phút/ngày`},
                     {label: 'Giới hạn cuối tuần (T7–CN)', before: 'Chưa áp dụng', after: `${newWe} phút/ngày`},
                 );
                 const hrs = countAllowedHours(newPol.weekly_schedule);
                 if (hrs != null) {
-                    items.push({label: 'Lịch sử dụng hàng tuần', before: 'Chưa áp dụng', after: `${hrs} giờ cho phép/tuần`});
+                    items.push({label: 'Lịch sử dụng hàng tuần', before: 'Chưa áp dụng', after: `${hrs} giờ mở/tuần`});
                 }
             } else {
                 const oldWd = Math.round((oldPol.daily_quotas?.weekday_seconds || 0) / 60);
                 const oldWe = Math.round((oldPol.daily_quotas?.weekend_seconds || 0) / 60);
                 if (oldWd !== newWd) {
-                    items.push({label: 'Giới hạn thời gian ngày thường', before: `${oldWd} phút`, after: `${newWd} phút`});
+                    headlines.push(`Đổi giới hạn ngày thường: ${oldWd} → ${newWd} phút`);
+                    items.push({label: 'Giới hạn ngày thường', before: `${oldWd} phút`, after: `${newWd} phút`});
                 }
                 if (oldWe !== newWe) {
-                    items.push({label: 'Giới hạn thời gian cuối tuần', before: `${oldWe} phút`, after: `${newWe} phút`});
+                    headlines.push(`Đổi giới hạn cuối tuần: ${oldWe} → ${newWe} phút`);
+                    items.push({label: 'Giới hạn cuối tuần', before: `${oldWe} phút`, after: `${newWe} phút`});
                 }
                 const changedDays = diffScheduleDays(oldPol.weekly_schedule, newPol.weekly_schedule);
                 if (changedDays.length) {
                     const oldHrs = countAllowedHours(oldPol.weekly_schedule);
                     const newHrs = countAllowedHours(newPol.weekly_schedule);
                     const daysLabel = changedDays.length === 7
-                        ? 'Cả tuần'
+                        ? 'cả tuần'
                         : (changedDays.length === 5 && changedDays[0] === 'Thứ 2' && changedDays[4] === 'Thứ 6'
                             ? 'Thứ 2 – Thứ 6'
                             : changedDays.join(', '));
+                    headlines.push(`Cập nhật lịch sử dụng (${daysLabel})`);
                     items.push({
-                        label: `Lịch sử dụng hàng tuần (${daysLabel})`,
+                        label: `Lịch sử dụng (${daysLabel})`,
                         before: oldHrs != null ? `${oldHrs} giờ/tuần` : '—',
                         after: newHrs != null ? `${newHrs} giờ/tuần` : '—',
                     });
                 }
-                const oldApps = (oldPol.app_rules || []).length;
-                const newApps = (newPol.app_rules || []).length;
                 if (JSON.stringify(oldPol.app_rules || []) !== JSON.stringify(newPol.app_rules || [])) {
-                    items.push({label: 'Quy tắc ứng dụng', before: `${oldApps} quy tắc`, after: `${newApps} quy tắc`});
+                    const appDiff = diffPolicyRuleLists(oldPol.app_rules, newPol.app_rules, {
+                        keyFn: r => String(r?.sha256 || r?.process_name || '').toLowerCase(),
+                        labelFn: r => friendlyAppName(r?.process_name),
+                        kindNoun: 'ứng dụng',
+                    });
+                    if (appDiff.changes.length) {
+                        headlines.push(...appDiff.headlines);
+                        items.push(...appDiff.changes);
+                    } else {
+                        const oldApps = (oldPol.app_rules || []).length;
+                        const newApps = (newPol.app_rules || []).length;
+                        headlines.push('Cập nhật quy tắc ứng dụng');
+                        items.push({label: 'Quy tắc ứng dụng', before: `${oldApps} quy tắc`, after: `${newApps} quy tắc`});
+                    }
                 }
                 if (JSON.stringify(oldPol.app_group_rules || []) !== JSON.stringify(newPol.app_group_rules || [])) {
                     const fmtGroups = list => (list || []).length
                         ? list.map(g => `${GROUP_LABELS[g.group] || g.group}: ${g.daily_limit_seconds == null ? 'Không giới hạn' : `${Math.round(g.daily_limit_seconds / 60)} phút`}`).join(', ')
                         : 'Không có';
+                    headlines.push('Cập nhật giới hạn nhóm ứng dụng');
                     items.push({
-                        label: 'Giới hạn theo nhóm ứng dụng',
+                        label: 'Giới hạn nhóm ứng dụng',
                         before: fmtGroups(oldPol.app_group_rules),
                         after: fmtGroups(newPol.app_group_rules),
                     });
                 }
-                const oldDoms = (oldPol.domain_rules || []).length;
-                const newDoms = (newPol.domain_rules || []).length;
                 if (JSON.stringify(oldPol.domain_rules || []) !== JSON.stringify(newPol.domain_rules || [])) {
-                    items.push({label: 'Quy tắc trang web', before: `${oldDoms} trang web`, after: `${newDoms} trang web`});
+                    const domDiff = diffPolicyRuleLists(oldPol.domain_rules, newPol.domain_rules, {
+                        keyFn: r => String(r?.domain || '').toLowerCase(),
+                        labelFn: r => String(r?.domain || ''),
+                        kindNoun: 'trang web',
+                    });
+                    if (domDiff.changes.length) {
+                        headlines.push(...domDiff.headlines);
+                        items.push(...domDiff.changes);
+                    } else {
+                        const oldDoms = (oldPol.domain_rules || []).length;
+                        const newDoms = (newPol.domain_rules || []).length;
+                        headlines.push('Cập nhật quy tắc trang web');
+                        items.push({label: 'Quy tắc trang web', before: `${oldDoms} trang web`, after: `${newDoms} trang web`});
+                    }
                 }
                 const oldCats = Object.fromEntries((oldPol.category_rules || []).map(c => [c.category, c]));
                 for (const c of (newPol.category_rules || [])) {
                     const prev = oldCats[c.category];
                     if (!prev || prev.action !== c.action || prev.daily_limit_seconds !== c.daily_limit_seconds) {
-                        const fmtCat = r => {
-                            if (!r) return 'Mặc định';
-                            const act = RULE_ACTION_LABELS[r.action] || r.action;
-                            return r.action === 'allow' && r.daily_limit_seconds != null
-                                ? `${act} (${Math.round(r.daily_limit_seconds / 60)} phút/ngày)`
-                                : act;
-                        };
+                        const catLabel = CATEGORY_LABELS[c.category] || c.category;
+                        headlines.push(`Cập nhật nhóm ${catLabel}: ${formatRuleEffect(c)}`);
                         items.push({
-                            label: `Nhóm nội dung: ${CATEGORY_LABELS[c.category] || c.category}`,
-                            before: fmtCat(prev),
-                            after: fmtCat(c),
+                            label: `Nhóm nội dung ${catLabel}`,
+                            before: prev ? formatRuleEffect(prev) : 'Mặc định',
+                            after: formatRuleEffect(c),
                         });
                     }
                 }
                 const oldSchools = (oldPol.nt6_allowlist?.school_portals || []).join(', ');
                 const newSchools = (newPol.nt6_allowlist?.school_portals || []).join(', ');
                 if (oldSchools !== newSchools) {
-                    items.push({label: 'Trang trường học luôn được phép', before: oldSchools || 'Không có', after: newSchools || 'Không có'});
+                    headlines.push('Cập nhật cổng trường học');
+                    items.push({label: 'Cổng trường học luôn mở', before: oldSchools || 'Không có', after: newSchools || 'Không có'});
                 }
-                const verStr = prevVersion != null ? `phiên bản ${prevVersion} → ${version}` : `phiên bản ${version}`;
-                summary = items.length
-                    ? `Cập nhật ${verStr}: ${items.slice(0, 2).map(i => i.label).join(', ')}${items.length > 2 ? ` và ${items.length - 2} mục khác` : ''}`
-                    : `Áp dụng lại quy tắc (${verStr} · Ngày thường ${newWd} phút, Cuối tuần ${newWe} phút)`;
+                if (headlines.length === 1) {
+                    title = headlines[0];
+                    summary = '';
+                } else if (headlines.length > 1) {
+                    title = headlines.slice(0, 2).join(' · ') + (headlines.length > 2 ? ` (+${headlines.length - 2})` : '');
+                    summary = '';
+                } else {
+                    title = 'Áp dụng lại bộ quy tắc';
+                    summary = `Ngày thường ${formatMinutesCompact(newWd * 60)} · Cuối tuần ${formatMinutesCompact(newWe * 60)}`;
+                }
             }
+        } else {
+            summary = 'Cập nhật quy tắc sử dụng (không lưu chi tiết trước/sau)';
         }
     } else if (action === 'override_granted') {
         if (after?.grant_seconds) {
             const mins = Math.round(after.grant_seconds / 60);
-            summary = `Tặng thêm +${mins} phút vào thời gian sử dụng hôm nay`;
-            items.push({label: 'Thời gian tặng thêm', before: '0 phút', after: `+${mins} phút (hết hạn cuối ngày)`});
+            title = `Tặng thêm +${mins} phút hôm nay`;
+            summary = '';
+            items.push({label: 'Thời gian tặng thêm', before: null, after: `+${mins} phút (hết hạn cuối ngày)`});
         } else if (after?.schedule_expires_at) {
             const until = formatViDateTime(after.schedule_expires_at);
-            summary = `Cho phép dùng máy ngoài lịch đến ${until}`;
+            title = `Cho phép dùng ngoài lịch đến ${until}`;
+            summary = '';
             items.push({label: 'Ngoại lệ lịch sử dụng', before: 'Theo lịch cố định', after: `Mở đến ${until}`});
         }
     } else if (action === 'command_issued') {
         const cmdName = CMD_NAMES[after?.command_action] || after?.command_action || 'Lệnh điều khiển';
-        summary = `Gửi lệnh "${cmdName}" tới thiết bị`;
-        items.push({label: 'Thao tác điều khiển', before: null, after: cmdName});
+        title = `Gửi lệnh: ${cmdName}`;
+        summary = '';
     } else if (action === 'request_reviewed') {
         const prevSt = REQUEST_STATUS[before?.request_status]?.[0] || 'Đang chờ';
         const nextSt = REQUEST_STATUS[after?.request_status]?.[0] || 'Đã xử lý';
         const act = after?.command_action ? (CMD_NAMES[after.command_action] || after.command_action) : '';
-        summary = act ? `Phản hồi yêu cầu: ${nextSt} (${act})` : `Phản hồi yêu cầu: ${nextSt}`;
+        title = act ? `${nextSt} yêu cầu · ${act}` : `Phản hồi yêu cầu của con (${nextSt})`;
+        summary = '';
         items.push({label: 'Trạng thái yêu cầu', before: prevSt, after: act ? `${nextSt} · ${act}` : nextSt});
     } else if (action === 'credentials_reset') {
-        const targetDev = deviceLabelFn && after?.device_id ? deviceLabelFn(after.device_id) : 'thiết bị';
-        summary = `Đã thiết lập hoặc đặt lại mã PIN Góc của con cho ${targetDev}`;
-        items.push({label: 'Mã PIN Góc của con', before: 'Mã cũ (đã thu hồi phiên trước đó)', after: 'Đã cập nhật mã PIN mới (ẩn để bảo mật)'});
+        const targetDev = deviceLabelFn && after?.device_id ? deviceLabelFn(after.device_id) : '';
+        title = targetDev ? `Cập nhật mã PIN Góc của con (${targetDev})` : 'Cập nhật mã PIN Góc của con';
+        summary = 'Đã thu hồi các phiên Góc của con cũ để bảo mật.';
     } else if (action === 'device_enrolled') {
-        summary = 'Thiết bị mới đã kết nối vào hồ sơ của con';
-        items.push({label: 'Trạng thái thiết bị', before: 'Chưa kết nối', after: 'Đã ghép đôi và kích hoạt'});
+        title = 'Kết nối thiết bị mới';
+        summary = '';
     } else if (action === 'device_revoked') {
-        summary = 'Đã gỡ kết nối thiết bị và thu hồi phiên đăng nhập';
-        items.push({label: 'Trạng thái thiết bị', before: 'Đang hoạt động', after: 'Đã thu hồi quyền truy cập'});
+        title = 'Gỡ kết nối & thu hồi thiết bị';
+        summary = '';
     } else if (action === 'pairing_created') {
-        summary = 'Đã tạo mã kết nối thiết bị tạm thời (hiệu lực 10 phút)';
-        items.push({label: 'Mã kết nối', before: null, after: 'Đã cấp mã dùng một lần (ẩn để bảo mật)'});
+        title = 'Tạo mã kết nối thiết bị';
+        summary = 'Mã dùng một lần (hiệu lực 10 phút).';
     } else if (action === 'child_created') {
-        summary = 'Đã tạo hồ sơ của con trong gia đình';
-        items.push({label: 'Hồ sơ của con', before: null, after: 'Đã khởi tạo'});
+        title = 'Tạo hồ sơ của con';
+        summary = '';
     } else if (action === 'data_deleted') {
-        summary = 'Đã xóa toàn bộ dữ liệu hồ sơ của con theo yêu cầu phụ huynh';
-        items.push({label: 'Dữ liệu hồ sơ', before: 'Đang lưu trữ', after: 'Đã xóa trên máy chủ & gửi lệnh xóa trên máy con'});
+        title = 'Xóa dữ liệu hồ sơ của con';
+        summary = 'Đã xóa dữ liệu trên máy chủ và gửi lệnh xóa cục bộ tới máy con.';
     } else {
-        summary = title;
+        summary = '';
     }
 
     return {
@@ -317,7 +446,7 @@ export function summarizeAuditChange(row) {
         const we = Math.round((newPol.daily_quotas?.weekend_seconds || 0) / 60);
         return `Quy tắc ${ver}: Ngày thường ${wd} phút, Cuối tuần ${we} phút`;
     }
-    return info.summary;
+    return info.summary || info.title;
 }
 
 /**

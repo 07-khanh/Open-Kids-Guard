@@ -636,7 +636,7 @@ export class PolicyEditor {
         const scheduleEl = document.querySelector('#schedule');
         if (!scheduleEl || !this.slots) return;
         const hoverHint = document.querySelector('#schedule-hover-hint');
-        const defaultHint = 'Nhấn hoặc kéo ngang trên lịch để bật/tắt khung giờ cho phép (mỗi ô là 30 phút).';
+        const defaultHint = 'Nhấn hoặc kéo để chọn giờ · 30 phút/ô';
 
         const grid = node('div', undefined, {
             class: 'sched-grid',
@@ -656,7 +656,7 @@ export class PolicyEditor {
             mark.style.left = `${(h / 24) * 100}%`;
             axisTrack.append(mark);
         }
-        headRow.append(axisTrack, node('span', 'Tổng', {class: 'sched-total-head', role: 'columnheader'}));
+        headRow.append(axisTrack, node('span', 'Giờ mở', {class: 'sched-total-head', role: 'columnheader', title: 'Tổng khung giờ được phép dùng trong ngày (khác với giới hạn thời lượng hàng ngày)'}));
         grid.append(headRow);
 
         this._gridCells = new Array(336);
@@ -822,13 +822,13 @@ export class PolicyEditor {
                 startSel.onchange = onIntervalChange;
                 endSel.onchange = onIntervalChange;
 
-                const removeBtn = node('button', 'Xóa', {type: 'button', class: 'btn-secondary'});
+                const removeBtn = node('button', 'Xóa', {type: 'button', class: 'btn-danger-ghost btn-sm'});
                 removeBtn.onclick = () => {
                     const updated = intervals.filter((_, i) => i !== idx);
                     this.setDayIntervals(dayIdx, updated);
                 };
                 row.append(
-                    node('span', 'Từ', {class: 'muted'}),
+                    node('span', 'Từ', {class: 'interval-label'}),
                     startSel,
                     node('span', 'đến', {class: 'interval-sep'}),
                     endSel,
@@ -840,7 +840,7 @@ export class PolicyEditor {
         holder.append(list);
 
         const actionsBar = node('div', undefined, {class: 'action-bar'});
-        const addBtn = node('button', '+ Thêm khung giờ', {type: 'button', class: 'btn-soft'});
+        const addBtn = node('button', '+ Thêm khung giờ', {type: 'button', class: 'btn-secondary btn-sm'});
         addBtn.onclick = () => {
             let nextStart = 14, nextEnd = 42;
             if (intervals.length) {
@@ -855,20 +855,20 @@ export class PolicyEditor {
             }
             this.setDayIntervals(dayIdx, [...intervals, {start: nextStart, end: nextEnd}]);
         };
-        const fullDayBtn = node('button', 'Mở cả ngày', {type: 'button', class: 'btn-secondary'});
+        const fullDayBtn = node('button', 'Mở cả ngày', {type: 'button', class: 'btn-tertiary btn-sm'});
         fullDayBtn.onclick = () => this.setDayIntervals(dayIdx, [{start: 0, end: 48}]);
-        const lockDayBtn = node('button', 'Khóa cả ngày', {type: 'button', class: 'btn-secondary'});
+        const lockDayBtn = node('button', 'Khóa cả ngày', {type: 'button', class: 'btn-tertiary btn-sm'});
         lockDayBtn.onclick = () => this.setDayIntervals(dayIdx, []);
         actionsBar.append(addBtn, fullDayBtn, lockDayBtn);
         holder.append(actionsBar);
 
         const copyBar = node('div', undefined, {class: 'schedule-day-copy-bar'});
-        copyBar.append(node('span', `Sao chép lịch ${DAY_NAMES[dayIdx]} sang:`, {class: 'muted'}));
-        const copyWeekdays = node('button', 'Ngày thường (T2–T6)', {type: 'button', class: 'btn-secondary'});
+        copyBar.append(node('span', `Sao chép ${DAY_NAMES[dayIdx]} sang:`, {class: 'muted'}));
+        const copyWeekdays = node('button', 'T2–T6', {type: 'button', class: 'btn-secondary btn-sm'});
         copyWeekdays.onclick = () => this.copyDaySchedule(dayIdx, [0, 1, 2, 3, 4]);
-        const copyWeekend = node('button', 'Cuối tuần (T7–CN)', {type: 'button', class: 'btn-secondary'});
+        const copyWeekend = node('button', 'T7–CN', {type: 'button', class: 'btn-secondary btn-sm'});
         copyWeekend.onclick = () => this.copyDaySchedule(dayIdx, [5, 6]);
-        const copyAll = node('button', 'Cả tuần', {type: 'button', class: 'btn-secondary'});
+        const copyAll = node('button', 'Cả tuần', {type: 'button', class: 'btn-secondary btn-sm'});
         copyAll.onclick = () => this.copyDaySchedule(dayIdx, [0, 1, 2, 3, 4, 5, 6]);
         copyBar.append(copyWeekdays, copyWeekend, copyAll);
         holder.append(copyBar);
@@ -893,32 +893,40 @@ export class PolicyEditor {
         const holder = document.querySelector('#safesearch-status');
         if (!holder) return;
         holder.replaceChildren();
-        for (const item of entries || []) {
-            const box = node('div', undefined, {class: 'safesearch-item'});
+        const items = entries || [];
+        if (!items.length) {
+            holder.append(node('p', 'Chưa cấu hình SafeSearch.', {class: 'empty-state-compact'}));
+            return;
+        }
+        const rowList = node('div', undefined, {class: 'safesearch-rows'});
+        const techLines = [];
+        for (const item of items) {
             const title = item.provider === 'google' ? 'Google SafeSearch' : (item.provider === 'bing' ? 'Bing SafeSearch' : item.provider);
-            const head = node('div', undefined, {class: 'safesearch-item-head'});
-            head.append(
-                node('strong', title),
-                node('span', 'Đang lọc', {class: 'muted', style: 'font-size:12px;'}),
+            const row = node('div', undefined, {class: 'safesearch-row'});
+            row.append(
+                node('span', title, {class: 'safesearch-provider'}),
+                node('span', `${(item.query_domains || []).length || 1} tên miền`, {class: 'muted', style: 'font-size:12px;'}),
             );
-            box.append(head);
+            rowList.append(row);
             const domainsList = (item.query_domains || []).join(', ');
-            if (domainsList || item.cname) {
-                const tech = node('details', undefined, {class: 'rule-details'});
-                tech.append(node('summary', 'Chi tiết kỹ thuật'));
-                const body = node('div', undefined, {class: 'safesearch-tech-body'});
-                if (domainsList) {
-                    body.append(node('div', `Tên miền áp dụng: ${domainsList}`, {class: 'muted'}));
+            techLines.push({title, domainsList, cname: item.cname || ''});
+        }
+        holder.append(rowList);
+        if (techLines.some(t => t.domainsList || t.cname)) {
+            const tech = node('details', undefined, {class: 'rule-details', style: 'margin-top:8px;'});
+            tech.append(node('summary', 'Chi tiết kỹ thuật'));
+            const body = node('div', undefined, {class: 'safesearch-tech-body'});
+            for (const t of techLines) {
+                const line = node('div', undefined, {class: 'safesearch-tech-item'});
+                line.append(node('strong', `${t.title}: `));
+                if (t.domainsList) line.append(document.createTextNode(t.domainsList));
+                if (t.cname) {
+                    line.append(document.createTextNode(' → '), node('code', t.cname));
                 }
-                if (item.cname) {
-                    const line = node('div', 'Ánh xạ chuyển hướng: ', {class: 'muted'});
-                    line.append(node('code', item.cname));
-                    body.append(line);
-                }
-                tech.append(body);
-                box.append(tech);
+                body.append(line);
             }
-            holder.append(box);
+            tech.append(body);
+            holder.append(tech);
         }
     }
 
@@ -953,7 +961,9 @@ export class PolicyEditor {
         };
 
         const syncLimitAvailability = row => {
-            if (!row.action || !row.daily_limit_seconds) return;
+            if (!row.action) return;
+            row.action.setAttribute('data-action', row.action.value || '');
+            if (!row.daily_limit_seconds) return;
             const allowsLimit = row.action.value === 'allow';
             row.daily_limit_seconds.disabled = !allowsLimit;
             row.daily_limit_seconds.placeholder = allowsLimit ? 'Không giới hạn' : '—';
@@ -1016,10 +1026,10 @@ export class PolicyEditor {
                     const catKey = row.category.value;
                     const item = node('div', undefined, {class: 'category-table-row'});
                     const info = node('div', undefined, {class: 'category-row-info'});
-                    info.append(
-                        node('div', OPTION_LABELS[catKey] || catKey, {class: 'category-row-title'}),
-                        node('div', CATEGORY_DESCRIPTIONS[catKey] || '', {class: 'category-row-desc'}),
-                    );
+                    info.append(node('span', OPTION_LABELS[catKey] || catKey, {
+                        class: 'category-row-title',
+                        title: CATEGORY_DESCRIPTIONS[catKey] || '',
+                    }));
                     const limWrap = node('div', undefined, {
                         class: `category-limit-cell${row.action.value === 'allow' ? '' : ' field-disabled'}`,
                     });
@@ -1056,7 +1066,7 @@ export class PolicyEditor {
                     node('span', 'Ứng dụng'),
                     node('span', 'Quy tắc'),
                     node('span', 'Nhóm'),
-                    node('span', 'Giới hạn (phút)'),
+                    node('span', 'Giới hạn (phút/ngày)'),
                     node('span', 'Thao tác', {class: 'rules-col-actions'}),
                 );
                 tableBox.append(head);
@@ -1089,14 +1099,16 @@ export class PolicyEditor {
                     grpCell.append(row.group);
                     const limCell = node('div', undefined, {
                         class: `rules-cell${row.action.value === 'allow' ? '' : ' field-disabled'}`,
-                        'data-label': 'Giới hạn (phút)',
+                        'data-label': 'Giới hạn (phút/ngày)',
                     });
                     limCell.append(row.daily_limit_seconds);
 
                     const opsCell = node('div', undefined, {class: 'rules-cell-actions'});
-                    const detailBtn = node('button', row._expanded ? 'Thu gọn' : 'Chi tiết', {
+                    const detailBtn = node('button', row._expanded ? '▴' : '▾', {
                         type: 'button',
-                        class: 'btn-tertiary btn-sm',
+                        class: 'btn-tertiary btn-icon-compact',
+                        title: row._expanded ? 'Thu gọn chi tiết kỹ thuật' : 'Xem hoặc sửa tên tệp & SHA-256',
+                        'aria-label': row._expanded ? `Thu gọn chi tiết kỹ thuật cho ${displayName}` : `Chi tiết kỹ thuật cho ${displayName}`,
                         'aria-expanded': row._expanded ? 'true' : 'false',
                     });
                     detailBtn.onclick = () => {
@@ -1127,7 +1139,7 @@ export class PolicyEditor {
                     node('span', 'Tên miền'),
                     node('span', 'Quy tắc'),
                     node('span', 'Nhóm nội dung'),
-                    node('span', 'Giới hạn (phút)'),
+                    node('span', 'Giới hạn (phút/ngày)'),
                     node('span', 'Thao tác', {class: 'rules-col-actions'}),
                 );
                 tableBox.append(head);
@@ -1143,7 +1155,7 @@ export class PolicyEditor {
                     catCell.append(row.category);
                     const limCell = node('div', undefined, {
                         class: `rules-cell${row.action.value === 'allow' ? '' : ' field-disabled'}`,
-                        'data-label': 'Giới hạn (phút)',
+                        'data-label': 'Giới hạn (phút/ngày)',
                     });
                     limCell.append(row.daily_limit_seconds);
                     const opsCell = node('div', undefined, {class: 'rules-cell-actions'});

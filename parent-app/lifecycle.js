@@ -10,7 +10,7 @@ const WIPE_STATUS_LABELS = {
 export async function loadWipes(api, holder) {
     const rows = await api.call('deletions');
     if (!rows.length) {
-        holder.replaceChildren(node('p', 'Chưa có yêu cầu xóa dữ liệu nào đang chờ hoặc đã hoàn tất.', {class: 'empty-state'}));
+        holder.replaceChildren(node('p', 'Chưa có yêu cầu xóa dữ liệu.', {class: 'empty-state-compact'}));
         return;
     }
     const headers = ['Yêu cầu xóa', 'Thiết bị', 'Trạng thái xóa'];

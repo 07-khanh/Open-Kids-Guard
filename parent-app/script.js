@@ -1,5 +1,5 @@
 import {API, isStaleSessionError, node, pages} from '/assets/v1-api.js';
-import {reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
+import {formatViDate, reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
 import {PolicyEditor} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {
@@ -62,6 +62,7 @@ const reportDeviceFilterEl = document.querySelector('#report-device-filter');
 const toggleCustomStartBtn = document.querySelector('#toggle-custom-start-btn');
 const reportCustomStartWrap = document.querySelector('#report-custom-start-wrap');
 const clearReportStartBtn = document.querySelector('#clear-report-start-btn');
+const reportRangeSummaryEl = document.querySelector('#report-range-summary');
 const reportSyncMetaEl = document.querySelector('#report-sync-meta');
 const devicesListEl = document.querySelector('#devices-list');
 const deviceCommandsListEl = document.querySelector('#device-commands-list');
@@ -89,6 +90,7 @@ const pinModalForm = document.querySelector('#pin-modal-form');
 const pinModalDeviceRow = document.querySelector('#pin-modal-device-row');
 const pinModalDeviceReadonly = document.querySelector('#pin-modal-device-readonly');
 const pinModalDeviceName = document.querySelector('#pin-modal-device-name');
+const pinModalDeviceMeta = document.querySelector('#pin-modal-device-meta');
 const pinModalDevice = document.querySelector('#pin-modal-device');
 const pinModalSummary = document.querySelector('#pin-modal-summary');
 const pinModalFeedback = document.querySelector('#pin-modal-feedback');
@@ -212,17 +214,21 @@ profileModalBackdrop?.addEventListener('click', event => {
     if (event.target === profileModalBackdrop) closeProfileModal();
 });
 
+function syncCustomDateControls(expanded) {
+    const show = Boolean(expanded || reportStartEl?.value);
+    if (reportCustomStartWrap) reportCustomStartWrap.hidden = !show;
+    if (toggleCustomStartBtn) {
+        toggleCustomStartBtn.hidden = show;
+        toggleCustomStartBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+    }
+}
 toggleCustomStartBtn?.addEventListener('click', () => {
-    if (!reportCustomStartWrap) return;
-    const willOpen = reportCustomStartWrap.hidden;
-    reportCustomStartWrap.hidden = !willOpen;
-    toggleCustomStartBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-    if (willOpen) reportStartEl?.focus?.();
+    syncCustomDateControls(true);
+    reportStartEl?.focus?.();
 });
 clearReportStartBtn?.addEventListener('click', () => {
     if (reportStartEl) reportStartEl.value = '';
-    if (reportCustomStartWrap) reportCustomStartWrap.hidden = true;
-    toggleCustomStartBtn?.setAttribute('aria-expanded', 'false');
+    syncCustomDateControls(false);
     run(() => refreshTransparency({background: false}));
 });
 // Collapsible Schedule Exception Drawer on Overview
@@ -238,7 +244,7 @@ const TAB_TITLES = {
     overview: 'Tổng quan',
     reports: 'Báo cáo hoạt động',
     'screen-time': 'Thời gian sử dụng',
-    'apps-web': 'Ứng dụng & Website',
+    'apps-web': 'Ứng dụng & Trang web',
     requests: 'Yêu cầu của con',
     devices: 'Thiết bị',
     'audit-privacy': 'Nhật ký & Quyền riêng tư',
@@ -459,22 +465,27 @@ function setPinModalFeedback(text, state = 'info') {
 }
 
 function updatePinModalSummary() {
-    if (!pinModalSummary || !pinModalDevice) return;
+    if (!pinModalDevice) return;
     const devId = pinModalDevice.value || '';
     const devRow = latestDevices.find(d => d.id === devId) || null;
+    const singleDevice = latestDevices.length === 1;
     if (!devRow) {
-        pinModalSummary.hidden = true;
-        pinModalSummary.replaceChildren();
+        if (pinModalSummary) { pinModalSummary.hidden = true; pinModalSummary.replaceChildren(); }
+        if (pinModalDeviceMeta) pinModalDeviceMeta.textContent = '';
         return;
     }
     const devName = formatDeviceName(devRow, latestDevices, selectedChildName());
     const conn = deviceConnectionState(devRow);
     const pinState = devRow.has_pin ? 'Đã có mã PIN (sẽ đặt lại)' : 'Chưa đặt mã PIN';
-    pinModalSummary.hidden = false;
-    pinModalSummary.replaceChildren(
-        node('strong', `${selectedChildName()} · ${devName}`),
-        node('p', `Trạng thái thiết bị: ${conn.label} · ${pinState}`),
-    );
+    const metaText = `${conn.label} · ${pinState}`;
+    if (singleDevice && pinModalDeviceReadonly) {
+        if (pinModalDeviceName) pinModalDeviceName.textContent = devName;
+        if (pinModalDeviceMeta) pinModalDeviceMeta.textContent = metaText;
+        if (pinModalSummary) { pinModalSummary.hidden = true; pinModalSummary.replaceChildren(); }
+    } else if (pinModalSummary) {
+        pinModalSummary.hidden = false;
+        pinModalSummary.textContent = metaText;
+    }
 }
 
 function closePinModal() {
@@ -501,8 +512,7 @@ function openPinModal(targetDeviceId = '') {
     } else {
         for (const dev of latestDevices) {
             const devName = formatDeviceName(dev, latestDevices, selectedChildName());
-            const conn = deviceConnectionState(dev);
-            pinModalDevice.append(node('option', `${devName} (${conn.label})`, {value: dev.id}));
+            pinModalDevice.append(node('option', devName, {value: dev.id}));
         }
         const preferred = targetDeviceId && latestDevices.some(d => d.id === targetDeviceId)
             ? targetDeviceId
@@ -700,7 +710,7 @@ function syncReportDeviceOptions(rows) {
     const childNm = selectedChildName();
     const options = [node('option', 'Tất cả thiết bị của con', {value: ''})];
     for (const row of rows || []) {
-        options.push(node('option', formatDeviceLabel(row, Date.now() / 1000, {devices: rows, childName: childNm}), {value: row.id}));
+        options.push(node('option', formatDeviceName(row, rows, childNm), {value: row.id}));
     }
     reportDeviceFilterEl.replaceChildren(...options);
     reportDeviceFilterEl.value = (rows || []).some(r => r.id === prev) ? prev : '';
@@ -713,38 +723,25 @@ function updatePolicySyncBadges() {
         badge.className = `badge ${editor.dirty ? 'badge-warning' : sync.cls}`;
         badge.textContent = editor.dirty ? 'Có thay đổi chưa lưu' : sync.label;
     }
+    const ssBadge = document.querySelector('#safesearch-overall-badge');
+    if (ssBadge) {
+        const published = Boolean(latestPolicyEnvelope?.published);
+        ssBadge.className = `badge ${published ? (sync.state === 'synced' ? 'badge-applied' : 'badge-pending') : 'badge-neutral'}`;
+        ssBadge.textContent = published ? (sync.state === 'synced' ? 'Đang áp dụng' : 'Chờ đồng bộ') : 'Chưa áp dụng';
+    }
 }
 
 function updateConnectionBadge() {
     if (!deviceConnBadge) return;
-    if (activeTab === 'reports') {
-        const devFilter = reportDeviceFilterEl?.value || '';
-        const matchedDev = devFilter ? latestDevices.find(d => d.id === devFilter) : null;
-        if (!devFilter) {
-            deviceConnBadge.className = 'badge badge-neutral';
-            deviceConnBadge.textContent = latestDevices.length > 1
-                ? `Tất cả thiết bị (${latestDevices.length})`
-                : (selectedChildName() ? `Hồ sơ ${selectedChildName()}` : 'Tất cả thiết bị');
-            deviceConnBadge.title = 'Đang xem báo cáo gộp theo hồ sơ của con';
-        } else if (matchedDev) {
-            const conn = deviceConnectionState(matchedDev);
-            const cls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
-            deviceConnBadge.className = `badge ${cls}`;
-            deviceConnBadge.textContent = `${formatDeviceName(matchedDev, latestDevices, selectedChildName())} · ${conn.label}`;
-            deviceConnBadge.title = matchedDev.last_seen ? `Kết nối gần nhất: ${formatTimestamp(matchedDev.last_seen)}` : 'Thiết bị chưa từng kết nối';
-        }
-    } else if (activeTab === 'requests' || activeTab === 'audit-privacy') {
+    // The topbar device selector already displays the active device's online/offline status.
+    // Only show this title badge when Reports is aggregating multiple devices (distinct scope).
+    if (activeTab === 'reports' && !(reportDeviceFilterEl?.value || '') && latestDevices.length > 1) {
+        deviceConnBadge.hidden = false;
         deviceConnBadge.className = 'badge badge-neutral';
-        deviceConnBadge.textContent = selectedChildName() ? `Hồ sơ ${selectedChildName()}` : 'Chưa chọn hồ sơ';
-        deviceConnBadge.title = 'Dữ liệu theo hồ sơ của con đang chọn';
+        deviceConnBadge.textContent = `Tổng hợp ${latestDevices.length} thiết bị`;
+        deviceConnBadge.title = 'Đang xem báo cáo gộp tất cả thiết bị của con';
     } else {
-        const conn = deviceConnectionState(latestSelectedDevice);
-        const cls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
-        deviceConnBadge.className = `badge ${cls}`;
-        deviceConnBadge.textContent = conn.label;
-        deviceConnBadge.title = latestSelectedDevice?.last_seen
-            ? `Kết nối gần nhất: ${formatTimestamp(latestSelectedDevice.last_seen)}`
-            : 'Thiết bị chưa từng kết nối';
+        deviceConnBadge.hidden = true;
     }
     if (pinSettingsLink) {
         pinSettingsLink.href = device.value
@@ -916,9 +913,19 @@ function renderReportsView() {
         ? formatDeviceName(matchedDev, latestDevices, selectedChildName())
         : 'Tất cả thiết bị của con';
     const activeReport = latestFilteredReport || latestReport;
+    if (reportRangeSummaryEl) {
+        const daysList = activeReport?.daily || [];
+        if (daysList.length >= 2) {
+            reportRangeSummaryEl.textContent = `${formatViDate(daysList[0].day)} – ${formatViDate(daysList.at(-1).day)}`;
+        } else if (daysList.length === 1) {
+            reportRangeSummaryEl.textContent = formatViDate(daysList[0].day);
+        } else {
+            reportRangeSummaryEl.textContent = '';
+        }
+    }
     if (reportSyncMetaEl) {
         const syncedAt = activeReport?.last_synced_at || matchedDev?.last_seen || null;
-        reportSyncMetaEl.textContent = syncedAt ? `Đồng bộ gần nhất: ${formatTimestamp(syncedAt)}` : '';
+        reportSyncMetaEl.textContent = syncedAt ? `Đồng bộ: ${formatTimestamp(syncedAt)}` : '';
     }
     renderActivityReports(reportsViewEl, {
         report: activeReport,
@@ -1186,6 +1193,7 @@ async function loadChild() {
     device.replaceChildren(); device.value = ''; deviceStatus.textContent = '';
     if (reportDeviceFilterEl) { reportDeviceFilterEl.replaceChildren(node('option', 'Tất cả thiết bị của con', {value: ''})); reportDeviceFilterEl.value = ''; }
     if (reportStartEl) reportStartEl.value = '';
+    syncCustomDateControls(false);
     renderCommandHistoryTable(document.querySelector('#commands'), []);
     renderCommandHistoryTable(deviceCommandsListEl, []);
     document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => {

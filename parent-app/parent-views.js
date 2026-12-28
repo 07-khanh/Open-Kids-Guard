@@ -8,6 +8,7 @@ import {node} from '/assets/v1-api.js';
 import {
     buildSvgBarChart,
     describeAuditEntry,
+    formatDurationHuman,
     formatMinutesCompact,
     formatViDate,
     formatViDateTime,
@@ -129,30 +130,50 @@ export function isSystemOrInternalApp(subject) {
     return SYSTEM_OR_INTERNAL_APPS.has(raw) || raw.endsWith('desktopextension.exe');
 }
 
-function buildAppDisambiguationMap(items) {
-    const counts = new Map();
-    for (const item of items || []) {
-        const label = String(item?.display_name || friendlyAppName(item?.subject)).trim().toLowerCase();
-        if (label) counts.set(label, (counts.get(label) || 0) + 1);
-    }
-    return counts;
+function normalizeReportAppLabel(item) {
+    const rawDisp = String(item?.display_name || '').trim();
+    const procLower = String(item?.subject || '').trim().toLowerCase();
+    if (procLower === 'putty.exe' && /^putty\s+suite$/i.test(rawDisp)) return 'PuTTY';
+    if (rawDisp) return rawDisp;
+    return friendlyAppName(item?.subject);
 }
 
-function appDisambiguationTag(item, nameCounts) {
-    const label = String(item?.display_name || friendlyAppName(item?.subject)).trim().toLowerCase();
-    const hasCollision = (nameCounts.get(label) || 0) > 1;
-    if (!hasCollision) return '';
-    if (!item?.sha256) return 'Bản cũ · chưa xác minh';
-    return `ID ${String(item.sha256).slice(0, 8)}`;
+function buildAppDisambiguationInfo(items) {
+    const byLabel = new Map();
+    for (const item of items || []) {
+        const label = normalizeReportAppLabel(item).trim().toLowerCase();
+        if (!label) continue;
+        if (!byLabel.has(label)) byLabel.set(label, []);
+        byLabel.get(label).push(item);
+    }
+    const map = new Map();
+    for (const group of byLabel.values()) {
+        if (group.length <= 1) continue;
+        let verifiedIndex = 0;
+        for (const item of group) {
+            if (!item?.sha256) {
+                map.set(item, {subtle: 'dữ liệu cũ', tech: 'Bản cũ · chưa xác minh'});
+            } else {
+                verifiedIndex += 1;
+                const shortId = String(item.sha256).slice(0, 8);
+                map.set(item, {
+                    subtle: group.filter(g => g?.sha256).length > 1 ? `bản #${verifiedIndex}` : '',
+                    tech: `Đã xác minh · ID ${shortId}`,
+                });
+            }
+        }
+    }
+    return map;
 }
 
 function buildUnifiedRankList(items, {
     valueFn,
     formatFn,
     labelFn = null,
-    tagFn = null,
+    subtleNoteFn = null,
     techDetailFn = null,
     showShare = false,
+    showRank = true,
     tone = 'primary',
     emptyText = 'Chưa có dữ liệu.',
 } = {}) {
@@ -165,44 +186,52 @@ function buildUnifiedRankList(items, {
     items.forEach((item, index) => {
         const val = Number(valueFn(item)) || 0;
         const primaryLabel = labelFn ? labelFn(item) : item.subject;
-        const tagText = tagFn ? tagFn(item) : '';
+        const subtleNote = subtleNoteFn ? subtleNoteFn(item) : '';
         const techText = techDetailFn ? techDetailFn(item) : '';
-        const pct = Math.round((val / totalVal) * 100);
+        const sharePct = Math.round((val / totalVal) * 100);
+        // When share % is displayed, size the bar to actual share % so a 34% item does not visually imply 100%.
+        const barPct = showShare
+            ? Math.max(2, Math.min(100, sharePct))
+            : Math.max(4, Math.min(100, Math.round((val / maxVal) * 100)));
 
         const rowWrap = node('div', undefined, {class: 'unified-rank-item'});
-        const row = node('div', undefined, {class: 'rank-row'});
-        const numCls = tone === 'amber' ? 'rank-num tone-amber' : (tone === 'danger' ? 'rank-num tone-danger' : 'rank-num');
-        row.append(node('span', String(index + 1), {class: numCls, 'aria-hidden': 'true'}));
+        const row = node('div', undefined, {class: `rank-row${showRank ? '' : ' no-rank'}${techText ? ' has-tech' : ''}`});
+        if (showRank) {
+            const numCls = tone === 'amber' ? 'rank-num tone-amber' : (tone === 'danger' ? 'rank-num tone-danger' : 'rank-num');
+            row.append(node('span', String(index + 1), {class: numCls, 'aria-hidden': 'true'}));
+        }
 
         const info = node('div', undefined, {class: 'rank-info'});
         const nameLine = node('div', undefined, {class: 'rank-name-line'});
         nameLine.append(node('span', primaryLabel, {class: 'rank-name', title: primaryLabel}));
-        if (tagText) {
-            nameLine.append(node('span', tagText, {class: 'rank-disambig-tag'}));
+        if (subtleNote) {
+            nameLine.append(node('span', `(${subtleNote})`, {class: 'rank-subtle-note'}));
         }
         info.append(nameLine);
         const track = node('div', undefined, {class: 'rank-track'});
         const fillCls = tone === 'amber' ? 'rank-fill tone-amber' : (tone === 'danger' ? 'rank-fill tone-danger' : 'rank-fill');
         const fill = node('div', undefined, {class: fillCls});
-        fill.style.width = `${Math.max(4, Math.round((val / maxVal) * 100))}%`;
+        fill.style.width = `${barPct}%`;
         track.append(fill);
         info.append(track);
 
         const metrics = node('div', undefined, {class: 'rank-metrics'});
         metrics.append(node('span', formatFn(val), {class: 'rank-value'}));
         if (showShare) {
-            metrics.append(node('span', `${pct}%`, {class: 'rank-share'}));
+            metrics.append(node('span', `${sharePct}%`, {class: 'rank-share'}));
         }
 
         row.append(info, metrics);
         rowWrap.append(row);
 
         if (techText) {
-            const tech = node('details', undefined, {class: 'rank-tech-details'});
-            tech.append(
-                node('summary', 'Chi tiết kỹ thuật'),
-                node('div', techText, {class: 'rank-tech-body'}),
-            );
+            const tech = node('details', undefined, {class: 'rank-inline-disclosure'});
+            const toggle = node('summary', '▾', {
+                class: 'rank-chevron-btn',
+                title: 'Xem chi tiết kỹ thuật',
+                'aria-label': `Chi tiết kỹ thuật cho ${primaryLabel}`,
+            });
+            tech.append(toggle, node('div', techText, {class: 'rank-tech-body'}));
             rowWrap.append(tech);
         }
         list.append(rowWrap);
@@ -461,10 +490,11 @@ export function renderOverview({
 
     if (contextSubEl) {
         const devName = formatDeviceName(selectedDevice, devices, childName);
+        const nameHasChild = childName && devName.toLowerCase().includes(childName.trim().toLowerCase());
         contextSubEl.textContent = selectedDevice
             ? (conn.state === 'offline'
                 ? `${devName} · Đồng bộ gần nhất ${formatTimestamp(selectedDevice.last_seen)}`
-                : `${devName}${childName ? ` · ${childName}` : ''}`)
+                : (childName && !nameHasChild ? `${devName} · ${childName}` : devName))
             : '';
     }
 
@@ -532,10 +562,10 @@ export function renderOverview({
                     ? ` (gồm +${Math.round(q.grant_seconds / 60)} phút tặng thêm)`
                     : '';
 
-                const timeCard = node('article', undefined, {class: 'kpi-card primary-accent'});
+                const timeCard = node('article', undefined, {class: `kpi-card primary-accent quota-level-${level}`});
                 timeCard.append(
                     node('span', 'Còn lại hôm nay', {class: 'kpi-label'}),
-                    node('span', formatMinutesCompact(q.remaining_seconds), {class: 'kpi-value'}),
+                    node('span', formatMinutesCompact(q.remaining_seconds), {class: 'kpi-value', 'data-level': level}),
                     node('p', `Đã dùng ${formatMinutesCompact(q.used_seconds)} / ${formatMinutesCompact(q.effective_limit_seconds)}${grantNote}`, {class: 'kpi-meta'}),
                 );
                 const barWrap = node('div', undefined, {class: 'quota-bar-wrap'});
@@ -653,12 +683,12 @@ export function renderOverview({
             appsCardEl.append(node('div', '', {class: 'skeleton', style: 'height:140px;width:100%;'}));
         } else {
             const userApps = (report?.top_apps || []).filter(r => !isSystemOrInternalApp(r.subject)).slice(0, 5);
-            const nameCounts = buildAppDisambiguationMap(userApps);
+            const disambigMap = buildAppDisambiguationInfo(userApps);
             appsCardEl.append(buildUnifiedRankList(userApps, {
                 valueFn: r => r.duration_sec,
-                formatFn: sec => formatMinutesCompact(sec),
-                labelFn: r => r.display_name || friendlyAppName(r.subject),
-                tagFn: r => appDisambiguationTag(r, nameCounts),
+                formatFn: sec => formatDurationHuman(sec),
+                labelFn: r => normalizeReportAppLabel(r),
+                subtleNoteFn: r => disambigMap.get(r)?.subtle || '',
                 emptyText: telemetryAvailable ? 'Chưa ghi nhận thời lượng ứng dụng trong 7 ngày qua.' : 'Chưa có dữ liệu ứng dụng.',
             }));
         }
@@ -808,10 +838,10 @@ export function renderActivityReports(container, {
         dailySec.append(buildSvgBarChart(chartDays, {
             valueFn: r => Math.round((r.overall_seconds || 0) / 60),
             labelFn: r => formatViShortDate(r.day),
-            tooltipFn: (r, mins) => `${formatViDate(r.day)}: ${r.has_telemetry === false ? 'Chưa có dữ liệu' : `${mins} phút`}`,
+            tooltipFn: (r, mins) => `${formatViDate(r.day)}: ${r.has_telemetry === false ? 'Chưa có dữ liệu' : formatMinutesCompact(mins * 60)}`,
             unit: 'phút',
             ariaLabel: 'Biểu đồ thời lượng sử dụng theo ngày tính bằng phút',
-            height: 200,
+            height: 172,
             viewWidth: showWeekly ? 560 : 880,
         }));
         if (daily.length > 14) {
@@ -825,10 +855,10 @@ export function renderActivityReports(container, {
             weeklySec.append(buildSvgBarChart(weekly, {
                 valueFn: r => Math.round((r.overall_seconds || 0) / 60),
                 labelFn: r => `Tuần ${formatViShortDate(r.week_start)}`,
-                tooltipFn: (r, mins) => `Tuần từ ${formatViDate(r.week_start)}: ${mins} phút`,
+                tooltipFn: (r, mins) => `Tuần từ ${formatViDate(r.week_start)}: ${formatMinutesCompact(mins * 60)}`,
                 unit: 'phút',
                 ariaLabel: 'Biểu đồ thời lượng sử dụng theo tuần tính bằng phút',
-                height: 200,
+                height: 172,
                 viewWidth: 560,
             }));
             chartsGrid.append(dailySec, weeklySec);
@@ -837,7 +867,7 @@ export function renderActivityReports(container, {
             container.append(dailySec);
         }
 
-        // Daily detail table
+        // Daily detail table (consistent rounded human duration matching KPI & chart values)
         const tableSec = node('section');
         const head = node('div', undefined, {class: 'section-head'});
         head.append(node('h2', 'Chi tiết theo ngày'));
@@ -853,9 +883,9 @@ export function renderActivityReports(container, {
                 const missing = row.has_telemetry === false && !row.overall_seconds && !row.app_seconds && !row.domain_seconds && !row.blocked_apps && !row.blocked_domains;
                 return [
                     formatViDate(row.day),
-                    missing ? 'Chưa có dữ liệu' : `${(row.overall_seconds / 60).toFixed(1)} phút`,
-                    missing ? '—' : `${(row.app_seconds / 60).toFixed(1)} phút`,
-                    missing ? '—' : `${(row.domain_seconds / 60).toFixed(1)} phút`,
+                    missing ? 'Chưa có dữ liệu' : formatDurationHuman(row.overall_seconds),
+                    missing ? '—' : formatDurationHuman(row.app_seconds),
+                    missing ? '—' : formatDurationHuman(row.domain_seconds),
                     missing ? '—' : String(row.blocked_apps),
                     missing ? '—' : String(row.blocked_domains),
                 ];
@@ -869,27 +899,32 @@ export function renderActivityReports(container, {
         const allApps = report.top_apps || [];
         const userApps = allApps.filter(r => !isSystemOrInternalApp(r.subject));
         const systemApps = allApps.filter(r => isSystemOrInternalApp(r.subject));
-        const nameCounts = buildAppDisambiguationMap(userApps);
+        const disambigMap = buildAppDisambiguationInfo(userApps);
+        const totalUserAppSec = userApps.reduce((s, r) => s + (r.duration_sec || 0), 0);
 
         const sec = node('section');
         sec.append(
-            node('h2', 'Ứng dụng dùng nhiều nhất'),
-            node('p', 'Tính theo thời gian cửa sổ ứng dụng đang hoạt động; không lưu tiêu đề cửa sổ hay nội dung.', {class: 'section-sub', style: 'margin-bottom:12px;'}),
+            node('h2', 'Thời gian sử dụng ứng dụng'),
+            node('p', userApps.length
+                ? `Tỷ trọng tính trên tổng ${formatDurationHuman(totalUserAppSec)} của các ứng dụng hiển thị · Không lưu tiêu đề cửa sổ.`
+                : 'Tính theo thời gian cửa sổ đang mở · Không lưu tiêu đề cửa sổ hay nội dung.', {class: 'section-sub', style: 'margin-bottom:10px;'}),
         );
         sec.append(buildUnifiedRankList(userApps, {
             valueFn: r => r.duration_sec,
-            formatFn: secVal => friendlyDuration(secVal),
-            labelFn: r => r.display_name || friendlyAppName(r.subject),
-            tagFn: r => appDisambiguationTag(r, nameCounts),
+            formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
+            labelFn: r => normalizeReportAppLabel(r),
+            subtleNoteFn: r => disambigMap.get(r)?.subtle || '',
             showShare: true,
             techDetailFn: r => {
                 const parts = [`Tệp thực thi: ${r.subject}`];
                 const aliases = Array.isArray(r.observed_subjects)
                     ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
                     : [];
-                if (aliases.length) parts.push(`Tên tệp khác cùng mã xác minh: ${aliases.join(', ')}`);
-                if (r.sha256) parts.push(`SHA-256: ${String(r.sha256).slice(0, 16)}…`);
-                else parts.push('Bản ghi lịch sử cũ (chưa gắn mã xác minh SHA-256)');
+                if (aliases.length) parts.push(`Cũng chạy dưới tên: ${aliases.join(', ')}`);
+                const info = disambigMap.get(r);
+                if (info?.tech) parts.push(info.tech);
+                else if (r.sha256) parts.push(`SHA-256: ${String(r.sha256).slice(0, 16)}…`);
+                else parts.push('Bản cũ · chưa xác minh');
                 return parts.join(' · ');
             },
             emptyText: telemetryAvailable
@@ -897,16 +932,16 @@ export function renderActivityReports(container, {
                 : 'Chưa có dữ liệu sử dụng ứng dụng từ thiết bị.',
         }));
         if (systemApps.length) {
-            const sysCounts = buildAppDisambiguationMap(systemApps);
+            const sysDisambig = buildAppDisambiguationInfo(systemApps);
             const sysDetails = node('details', undefined, {class: 'tech-details'});
             sysDetails.append(
                 node('summary', `Ứng dụng hệ thống & nền (${systemApps.length})`),
-                node('p', 'Các tiến trình bảo vệ hoặc thành phần hệ thống Windows được tách riêng khỏi danh sách chính nhưng vẫn giữ nguyên số liệu gốc.', {class: 'muted', style: 'margin-bottom:8px;'}),
+                node('p', 'Các tiến trình bảo vệ hoặc thành phần hệ thống được tách khỏi danh sách chính nhưng vẫn giữ nguyên số liệu gốc.', {class: 'muted', style: 'margin-bottom:8px;'}),
                 buildUnifiedRankList(systemApps, {
                     valueFn: r => r.duration_sec,
-                    formatFn: secVal => friendlyDuration(secVal),
-                    labelFn: r => r.display_name || friendlyAppName(r.subject),
-                    tagFn: r => appDisambiguationTag(r, sysCounts),
+                    formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
+                    labelFn: r => normalizeReportAppLabel(r),
+                    subtleNoteFn: r => sysDisambig.get(r)?.subtle || '',
                     techDetailFn: r => `${r.subject}${r.sha256 ? ` · SHA-256: ${String(r.sha256).slice(0, 16)}…` : ''}`,
                 }),
             );
@@ -919,17 +954,21 @@ export function renderActivityReports(container, {
     if (subtab === 'domains') {
         const domains = report.top_domains || [];
         const queries = report.domain_queries_top || [];
-        const categories = Object.entries(report.category_seconds || {});
+        const categories = Object.entries(report.category_seconds || {})
+            .sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0));
+        const totalDomSec = domains.reduce((s, r) => s + (r.duration_sec || 0), 0);
 
         const grid = node('div', undefined, {class: 'reports-two-col'});
         const domSec = node('section');
         domSec.append(
-            node('h2', 'Trang web truy cập nhiều nhất'),
-            node('p', 'Chỉ lưu tên miền chính khi duyệt web; không lưu địa chỉ trang chi tiết hay từ khóa tìm kiếm.', {class: 'section-sub', style: 'margin-bottom:12px;'}),
+            node('h2', 'Thời gian trên trang web'),
+            node('p', domains.length
+                ? `Tỷ trọng trên ${formatDurationHuman(totalDomSec)} duyệt web · Chỉ lưu tên miền chính.`
+                : 'Chỉ lưu tên miền chính khi trình duyệt đang mở; không lưu URL chi tiết.', {class: 'section-sub', style: 'margin-bottom:10px;'}),
         );
         domSec.append(buildUnifiedRankList(domains, {
             valueFn: r => r.duration_sec,
-            formatFn: secVal => friendlyDuration(secVal),
+            formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
             showShare: true,
             tone: 'amber',
             emptyText: telemetryAvailable
@@ -942,7 +981,12 @@ export function renderActivityReports(container, {
         if (categories.length) {
             catSec.append(buildUnifiedRankList(
                 categories.map(([key, secVal]) => ({subject: CATEGORY_LABELS[key] || key, duration_sec: secVal})),
-                {valueFn: r => r.duration_sec, formatFn: secVal => friendlyDuration(secVal), showShare: true},
+                {
+                    valueFn: r => r.duration_sec,
+                    formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
+                    showShare: true,
+                    showRank: false,
+                },
             ));
         } else {
             catSec.append(node('p', 'Chưa có dữ liệu theo nhóm nội dung.', {class: 'empty-state-compact'}));
@@ -971,7 +1015,6 @@ export function renderActivityReports(container, {
         const bNavs = report.blocked_navigations_top || [];
         const bDns = report.blocked_dns_top || [];
 
-        // Compact 3-metric block summary
         const kpis = node('div', undefined, {class: 'kpi-grid kpi-grid-3'});
         const makeBlkKpi = (label, value, meta) => {
             const c = node('article', undefined, {class: 'kpi-card'});
@@ -982,7 +1025,7 @@ export function renderActivityReports(container, {
         kpis.append(
             makeBlkKpi('Tổng lượt chặn', telemetryAvailable ? `${report.blocked_attempts ?? 0} lượt` : 'Chưa có dữ liệu', deviceLabel),
             makeBlkKpi('Chặn ứng dụng', telemetryAvailable ? `${totalBlockedApps} lượt` : 'Chưa có dữ liệu', ''),
-            makeBlkKpi('Chặn trang web', telemetryAvailable ? `${totalBlockedDomains} lượt` : 'Chưa có dữ liệu', totalBlockedDns > 0 ? 'Đã gộp trùng trình duyệt & DNS' : ''),
+            makeBlkKpi('Chặn trang web', telemetryAvailable ? `${totalBlockedDomains} lượt` : 'Chưa có dữ liệu', totalBlockedDns > 0 ? 'Gộp trình duyệt & DNS' : ''),
         );
         container.append(kpis);
 
@@ -1008,11 +1051,11 @@ export function renderActivityReports(container, {
                 tone: 'danger',
                 unit: 'lượt',
                 ariaLabel: 'Biểu đồ số lượt chặn theo ngày',
-                height: 200,
+                height: 162,
                 viewWidth: 880,
             }));
             if (totalBlockedDns > 0) {
-                headCard.append(node('p', 'Lượt chặn trang web bao gồm cả các yêu cầu DNS mức mạng (có thể phát sinh từ kết nối nền hoặc gợi ý trình duyệt) và không đồng nghĩa mọi lượt đều là truy cập chủ động.', {class: 'muted', style: 'margin-top:6px;font-size:12.5px;'}));
+                headCard.append(node('p', 'Lượt chặn trang web bao gồm yêu cầu DNS mức mạng (có thể từ kết nối nền hoặc gợi ý trình duyệt) và không đồng nghĩa mọi lượt đều là truy cập chủ động.', {class: 'muted', style: 'margin-top:6px;font-size:12.5px;'}));
             }
         }
         container.append(headCard);
@@ -1020,24 +1063,26 @@ export function renderActivityReports(container, {
         if (telemetryAvailable && (bApps.length || bDomains.length || bNavs.length || bDns.length)) {
             const grid = node('div', undefined, {class: 'charts'});
             const appBlkSec = node('section');
-            appBlkSec.append(node('h2', 'Ứng dụng bị chặn nhiều nhất'));
-            const blkAppCounts = buildAppDisambiguationMap(bApps);
+            appBlkSec.append(node('h2', 'Ứng dụng bị chặn'));
+            const blkDisambig = buildAppDisambiguationInfo(bApps);
             appBlkSec.append(buildUnifiedRankList(bApps, {
                 valueFn: r => r.count,
                 formatFn: c => `${c} lần`,
-                labelFn: r => r.display_name || friendlyAppName(r.subject),
-                tagFn: r => appDisambiguationTag(r, blkAppCounts),
+                labelFn: r => normalizeReportAppLabel(r),
+                subtleNoteFn: r => blkDisambig.get(r)?.subtle || '',
                 techDetailFn: r => {
                     const aliases = Array.isArray(r.observed_subjects)
                         ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
                         : [];
-                    return aliases.length ? `${r.subject} · cũng chạy dưới tên: ${aliases.join(', ')}` : r.subject;
+                    const base = aliases.length ? `${r.subject} · cũng chạy dưới tên: ${aliases.join(', ')}` : r.subject;
+                    const info = blkDisambig.get(r);
+                    return info?.tech ? `${base} · ${info.tech}` : base;
                 },
                 tone: 'danger',
                 emptyText: 'Không có ứng dụng nào bị chặn.',
             }));
             const domBlkSec = node('section');
-            domBlkSec.append(node('h2', 'Trang web bị chặn nhiều nhất'));
+            domBlkSec.append(node('h2', 'Trang web bị chặn'));
             domBlkSec.append(buildUnifiedRankList(bDomains, {
                 valueFn: r => r.count,
                 formatFn: c => `${c} lần`,
@@ -1317,9 +1362,9 @@ export function renderDevicesList(container, {
         head.append(titleLeft, node('span', conn.label, {class: `badge ${connCls}`}));
         card.append(head);
 
-        const rows = node('div', undefined, {class: 'device-status-rows'});
+        const rows = node('div', undefined, {class: 'device-status-grid'});
         const addRow = (k, vNode) => {
-            const r = node('div', undefined, {class: 'device-status-row'});
+            const r = node('div', undefined, {class: 'device-status-cell'});
             r.append(node('span', k, {class: 'device-status-key'}), vNode instanceof Node ? vNode : node('span', String(vNode), {class: 'device-status-val'}));
             rows.append(r);
         };
@@ -1330,7 +1375,7 @@ export function renderDevicesList(container, {
             ? 'Chưa áp dụng quy tắc'
             : (seenMs && polIssuedMs && seenMs >= polIssuedMs ? 'Đã đồng bộ' : 'Chờ đồng bộ');
         addRow('Quy tắc', polSyncLabel);
-        addRow('Thực thi', lockLabel);
+        addRow('Chế độ sử dụng', lockLabel);
         addRow('Mã PIN Góc của con', dev.has_pin ? 'Đã thiết lập' : 'Chưa đặt');
         if (dev.pending_commands_count > 0) {
             addRow('Lệnh đang chờ', node('span', `${dev.pending_commands_count} lệnh chờ máy con`, {class: 'badge badge-pending'}));
@@ -1494,10 +1539,16 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
         );
 
         const targetDev = info.deviceId ? deviceLabelFn(info.deviceId) : '';
-        const metaParts = [info.actorLabel, `${childName || 'Hồ sơ của con'}${targetDev ? ` · ${targetDev}` : ''}`];
-        const meta = node('div', metaParts.join(' · '), {class: 'audit-item-meta'});
+        const targetScope = targetDev && childName && targetDev.toLowerCase().includes(childName.trim().toLowerCase())
+            ? targetDev
+            : `${childName || 'Hồ sơ của con'}${targetDev ? ` · ${targetDev}` : ''}`;
+        const meta = node('div', `${info.actorLabel} · ${targetScope}`, {class: 'audit-item-meta'});
 
-        item.append(head, node('p', info.summary, {class: 'audit-timeline-summary'}), meta);
+        item.append(head);
+        if (info.summary) {
+            item.append(node('p', info.summary, {class: 'audit-timeline-summary'}));
+        }
+        item.append(meta);
 
         if (info.items.length) {
             const changesWrap = node('div', undefined, {class: 'audit-changes-list'});
@@ -1518,7 +1569,7 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
             item.append(changesWrap);
         }
 
-        const details = node('details', undefined, {class: 'rule-details'});
+        const details = node('details', undefined, {class: 'rule-details audit-tech-details'});
         details.append(node('summary', 'Chi tiết kỹ thuật'));
         const techGrid = node('div', undefined, {class: 'device-tech-rows'});
         const addDetail = (k, v) => {

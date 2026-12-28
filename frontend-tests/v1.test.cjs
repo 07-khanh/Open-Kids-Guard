@@ -891,7 +891,7 @@ test('UX refinement guarantees: no academic jargon in HTML, honest missing telem
         report: noTelReport, requests: [],
     });
     assert.match(kpiBox.textContent, /Chưa có dữ liệu/);
-    assert.equal(kpiBox.textContent.includes('0 phút'), false);
+    assert.equal(/(?:^|[^\d])0 phút/.test(kpiBox.textContent), false);
     assert.match(chartBox.textContent, /Chưa có dữ liệu hoạt động/);
 
     const pinAuditEl = new Element('div');
@@ -1675,6 +1675,154 @@ test('Phase 4B UI/UX refinement: friendly timezone, noise filtering, app disambi
     assert.match(holder.textContent, /Bản cũ · chưa xác minh/);
     assert.match(holder.textContent, /ID a1b2c3d4/);
     assert.match(holder.textContent, /Ứng dụng hệ thống & nền \(1\)/);
+});
+
+test('Phase 4B.1 UI/UX final polish: human durations, Windows Terminal, concrete audit diffs, honest bars, and compact disclosures', async () => {
+    dom();
+    const {
+        describeAuditEntry,
+        formatDurationHuman,
+        formatMinutesCompact,
+        friendlyAppName,
+    } = await moduleAt('backend/app/assets/v1-reports.js');
+    const {renderActivityReports} = await moduleAt('parent-app/parent-views.js');
+
+    // 1. Consistent Vietnamese human duration formatting & rounding
+    assert.equal(formatMinutesCompact(3 * 3600 + 10 * 60), '3 giờ 10 phút');
+    assert.equal(formatMinutesCompact(3600), '1 giờ');
+    assert.equal(formatMinutesCompact(45 * 60), '45 phút');
+    assert.equal(formatMinutesCompact(20), '< 1 phút');
+    assert.equal(formatMinutesCompact(35), '1 phút');
+    assert.equal(formatMinutesCompact(0), '0 phút');
+    assert.equal(formatDurationHuman(90), '2 phút');
+    assert.equal(formatDurationHuman(35, {showSecondsUnderMinute: true}), '35 giây');
+
+    // 2. Friendly app display names (including camelCase / Windows Terminal)
+    assert.equal(friendlyAppName('WindowsTerminal.exe'), 'Windows Terminal');
+    assert.equal(friendlyAppName('wt.exe'), 'Windows Terminal');
+
+    // 3. Concrete audit diffs from stored before/after policies + honest fallback when missing
+    const appBlockAudit = describeAuditEntry({
+        action: 'policy_changed',
+        before: {
+            policy: {
+                policy_version: 19,
+                daily_quotas: {weekday_seconds: 7200, weekend_seconds: 10800},
+                weekly_schedule: '1'.repeat(336),
+                app_rules: [],
+                domain_rules: [],
+                category_rules: [],
+                app_group_rules: [],
+                nt6_allowlist: {school_portals: []},
+            },
+        },
+        after: {
+            policy: {
+                policy_version: 20,
+                daily_quotas: {weekday_seconds: 7200, weekend_seconds: 10800},
+                weekly_schedule: '1'.repeat(336),
+                app_rules: [{process_name: 'putty.exe', sha256: 'a'.repeat(64), action: 'block'}],
+                domain_rules: [],
+                category_rules: [],
+                app_group_rules: [],
+                nt6_allowlist: {school_portals: []},
+            },
+        },
+    });
+    assert.equal(appBlockAudit.title, 'Chặn ứng dụng PuTTY');
+    assert.equal(appBlockAudit.version, 20);
+    assert.equal(appBlockAudit.prevVersion, 19);
+    assert.equal(appBlockAudit.items.some(c => c.label === 'Ứng dụng PuTTY' && c.after === 'Chặn'), true);
+
+    const quotaAndDomainAudit = describeAuditEntry({
+        action: 'policy_changed',
+        before: {
+            policy: {
+                policy_version: 20,
+                daily_quotas: {weekday_seconds: 7200, weekend_seconds: 10800},
+                weekly_schedule: '1'.repeat(336),
+                app_rules: [],
+                domain_rules: [{domain: 'wikipedia.org', action: 'block'}],
+                category_rules: [],
+                app_group_rules: [],
+                nt6_allowlist: {school_portals: []},
+            },
+        },
+        after: {
+            policy: {
+                policy_version: 21,
+                daily_quotas: {weekday_seconds: 12000, weekend_seconds: 10800},
+                weekly_schedule: '0'.repeat(48) + '1'.repeat(288),
+                app_rules: [],
+                domain_rules: [{domain: 'wikipedia.org', action: 'allow'}],
+                category_rules: [],
+                app_group_rules: [],
+                nt6_allowlist: {school_portals: []},
+            },
+        },
+    });
+    assert.match(quotaAndDomainAudit.title, /Đổi giới hạn ngày thường: 120 → 200 phút/);
+    assert.equal(quotaAndDomainAudit.items.some(c => c.label === 'Trang web wikipedia.org' && c.before === 'Chặn' && c.after === 'Cho phép'), true);
+    assert.equal(quotaAndDomainAudit.items.some(c => c.label === 'Lịch sử dụng (Thứ 2)' && /giờ\/tuần/.test(c.after)), true);
+
+    // Honest generic fallback when historical audit lacks before/after policy detail
+    const legacyAudit = describeAuditEntry({
+        action: 'policy_changed',
+        before: null,
+        after: {policy_version: 5},
+    });
+    assert.equal(legacyAudit.title, 'Cập nhật quy tắc sử dụng');
+    assert.equal(legacyAudit.items.length, 0);
+
+    // 4. Activity reports: PuTTY suite normalization, compact chevron disclosure, honest share bar width, websites heading, no decorative category rank numbers
+    const walk = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walk(n) : [])];
+    const appsHolder = new Element('div');
+    renderActivityReports(appsHolder, {
+        subtab: 'apps',
+        report: {
+            days: 7, start: '2026-12-22', has_telemetry: true,
+            daily: [{day: '2026-12-28', overall_seconds: 3000, app_seconds: 3000, domain_seconds: 0, blocked_apps: 0, blocked_domains: 0, has_telemetry: true}],
+            weekly: [{week_start: '2026-12-28', overall_seconds: 3000, has_telemetry: true}],
+            top_apps: [
+                {subject: 'putty.exe', display_name: 'PuTTY suite', duration_sec: 1000, sha256: 'b'.repeat(64)},
+                {subject: 'msedge.exe', duration_sec: 1000},
+                {subject: 'msedge.exe', duration_sec: 1000, sha256: 'c'.repeat(64)},
+            ],
+            top_domains: [], category_seconds: {},
+        },
+        requests: [],
+    });
+    const appNodes = walk(appsHolder);
+    const rankNames = appNodes.filter(el => el.attributes?.class === 'rank-name').map(el => el.textContent);
+    assert.deepEqual(rankNames, ['PuTTY', 'Microsoft Edge', 'Microsoft Edge']);
+    const firstBar = appNodes.find(el => (el.attributes?.class || '').includes('rank-fill'));
+    assert.equal(firstBar.style.width, '33%', 'Share bar must reflect true share (33%), not stretch max item to 100%');
+    assert.equal(appNodes.some(el => el.tag === 'details' && el.attributes?.class === 'rank-inline-disclosure'), true);
+    assert.match(appsHolder.textContent, /\(dữ liệu cũ\)/);
+
+    const webHolder = new Element('div');
+    renderActivityReports(webHolder, {
+        subtab: 'domains',
+        report: {
+            days: 7, start: '2026-12-22', has_telemetry: true,
+            daily: [{day: '2026-12-28', overall_seconds: 1800, app_seconds: 0, domain_seconds: 1800, blocked_apps: 0, blocked_domains: 0, has_telemetry: true}],
+            weekly: [{week_start: '2026-12-28', overall_seconds: 1800, has_telemetry: true}],
+            top_apps: [],
+            top_domains: [{subject: 'wikipedia.org', duration_sec: 1200, category: 'education'}],
+            category_seconds: {education: 1200, games: 600},
+        },
+        requests: [],
+    });
+    assert.match(webHolder.textContent, /Thời gian trên trang web/);
+    const catSection = walk(webHolder).find(el => el.tag === 'section' && el.textContent.includes('Theo nhóm nội dung'));
+    assert.ok(catSection, 'Expected content-category breakdown card');
+    assert.equal(walk(catSection).some(el => (el.attributes?.class || '').includes('rank-num')), false, 'Content categories must not display decorative rank numbers');
+
+    // 5. Parent HTML copy cleanup: no redundant Unlock subtitle, consolidated PIN modal with Hủy button
+    const parentHtml = await fs.readFile(path.join(root, 'parent-app/index.html'), 'utf8');
+    assert.equal(parentHtml.includes('Gỡ khóa thủ công</span>'), false, 'Unlock button must not show redundant subtitle');
+    assert.ok(parentHtml.includes('id="pin-modal-device-meta"'), 'PIN modal must consolidate device metadata');
+    assert.ok(parentHtml.includes('id="pin-modal-cancel" class="btn-secondary">Hủy</button>'), 'PIN modal cancel button must use Hủy');
 });
 
 
