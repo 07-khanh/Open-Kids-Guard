@@ -98,10 +98,28 @@ def report(db, child, start, days, device_id=None):
         daily[periods[row.period_id]]['overall_seconds'] += row.used_seconds
         daily[periods[row.period_id]]['has_telemetry'] = True
     apps, domains, categories = Counter(), Counter(), Counter()
+    app_usage_observed = defaultdict(Counter)
     blocked_apps_counts, blocked_domains_counts, domain_queries_counts = Counter(), Counter(), Counter()
+    blocked_apps_observed = defaultdict(Counter)
     blocked_navigations_counts, blocked_dns_counts = Counter(), Counter()
     from .extension_policy import _domain_table
     table, policy_cache = _domain_table(), {}
+    enrolled_sha_names = {}  # sha256 -> (policy_version, process_name)
+    if active_policy is not None:
+        for rule in active_policy.app_rules:
+            enrolled_sha_names[rule.sha256] = (active_policy.policy_version, rule.process_name)
+
+    def _ensure_policy(policy_id):
+        if policy_id not in policy_cache:
+            record = db.get(m.PolicyRecord, policy_id)
+            pol = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
+            policy_cache[policy_id] = pol
+            for rule in pol.app_rules:
+                prev = enrolled_sha_names.get(rule.sha256)
+                if prev is None or pol.policy_version >= prev[0]:
+                    enrolled_sha_names[rule.sha256] = (pol.policy_version, rule.process_name)
+        return policy_cache[policy_id]
+
     attr_query = db.query(m.DomainAttribution.delivery_id, m.DomainAttribution.category).join(
         m.Activity, m.Activity.delivery_id == m.DomainAttribution.delivery_id).filter(
             m.Activity.child_id == child.id, m.Activity.ts >= boundaries[0],
@@ -140,7 +158,15 @@ def report(db, child, start, days, device_id=None):
             i = end_idx
             if 0 <= i < len(dates):
                 daily[dates[i]]['blocked_apps'] += 1
-                blocked_apps_counts[row.subject] += 1
+                meta = activity_metadata.get(row.delivery_id)
+                app_sha = meta[1] if meta else None
+                if app_sha:
+                    _ensure_policy(row.policy_id)
+                    app_key = ('sha256', app_sha)
+                else:
+                    app_key = ('name', row.subject)
+                blocked_apps_counts[app_key] += 1
+                blocked_apps_observed[app_key][row.subject] += 1
         elif row.type == 'blocked_domain':
             i = end_idx
             if 0 <= i < len(dates):
@@ -168,13 +194,19 @@ def report(db, child, start, days, device_id=None):
             daily[day]['attributed_seconds'] += seconds
             daily[day]['app_seconds' if row.type == 'app_stop' else 'domain_seconds'] += seconds
             if row.type == 'app_stop':
-                apps[row.subject] += seconds
+                meta = activity_metadata.get(row.delivery_id)
+                app_sha = meta[1] if meta else None
+                if app_sha:
+                    _ensure_policy(row.policy_id)
+                    app_key = ('sha256', app_sha)
+                else:
+                    app_key = ('name', row.subject)
+                apps[app_key] += seconds
+                app_usage_observed[app_key][row.subject] += seconds
             else:
                 domains[row.subject] += seconds
-                if row.policy_id not in policy_cache:
-                    record = db.get(m.PolicyRecord, row.policy_id)
-                    policy_cache[row.policy_id] = SignedPolicyEnvelope.model_validate_json(record.envelope).policy
-                rules = {r.domain: r for r in policy_cache[row.policy_id].domain_rules}
+                pol = _ensure_policy(row.policy_id)
+                rules = {r.domain: r for r in pol.domain_rules}
                 rule = next((rules[s] for s in suffixes(row.subject) if s in rules), None)
                 categories[attributions.get(row.delivery_id) or (rule.category if rule else table.category(row.subject)).value] += seconds
 
@@ -244,6 +276,31 @@ def report(db, child, start, days, device_id=None):
     def ranked_counts(values):
         return [{'subject': subject, 'count': count}
                 for subject, count in sorted(values.items(), key=lambda item: (-item[1], item[0]))[:10]]
+
+    def _app_entry(app_key, metric_name, metric_val, observed_map):
+        kind, ident = app_key
+        if kind != 'sha256':
+            return {'subject': ident, metric_name: metric_val}
+        obs = observed_map.get(app_key) or {}
+        observed_sorted = sorted(obs.keys(), key=lambda s: (s.lower(), s))
+        enrolled = enrolled_sha_names.get(ident)
+        if enrolled is not None:
+            canonical_subject = enrolled[1]
+        elif obs:
+            canonical_subject = sorted(obs.items(), key=lambda kv: (-kv[1], kv[0].lower(), kv[0]))[0][0]
+        else:
+            canonical_subject = ident[:12]
+        return {
+            'subject': canonical_subject,
+            metric_name: metric_val,
+            'sha256': ident,
+            'observed_subjects': observed_sorted,
+        }
+
+    def ranked_apps(values, metric_name, observed_map):
+        entries = [_app_entry(app_key, metric_name, val, observed_map) for app_key, val in values.items()]
+        entries.sort(key=lambda item: (-item[metric_name], item['subject'].lower(), item.get('sha256', '')))
+        return entries[:10]
     today_usage_rows = db.query(m.HeartbeatUsage.used_seconds).join(
         m.Device, m.Device.id == m.HeartbeatUsage.device_id).filter(
         m.Device.child_id == child.id, m.HeartbeatUsage.period_id == today_period).all()
@@ -264,13 +321,14 @@ def report(db, child, start, days, device_id=None):
     return dict(child_id=child.id, device_id=device_filter, timezone=zone.key, start=start.isoformat(), days=days,
                 has_telemetry=has_telemetry,
                 last_synced_at=last_synced_at,
-                daily=list(daily.values()), weekly=list(weekly.values()), top_apps=ranked(apps),
+                daily=list(daily.values()), weekly=list(weekly.values()),
+                top_apps=ranked_apps(apps, 'duration_sec', app_usage_observed),
                 top_domains=ranked(domains), category_seconds=dict(sorted(categories.items())),
                 blocked_attempts=sum(v['blocked_apps']+v['blocked_domains'] for v in daily.values()),
                 blocked_web_navigations_total=sum(v['blocked_web_navigations'] for v in daily.values()),
                 blocked_dns_requests_total=sum(v['blocked_dns_requests'] for v in daily.values()),
                 raw_blocked_dns_requests_total=sum(v['raw_blocked_dns_requests'] for v in daily.values()),
-                blocked_apps_top=ranked_counts(blocked_apps_counts),
+                blocked_apps_top=ranked_apps(blocked_apps_counts, 'count', blocked_apps_observed),
                 blocked_domains_top=ranked_counts(blocked_domains_counts),
                 blocked_navigations_top=ranked_counts(blocked_navigations_counts),
                 blocked_dns_top=ranked_counts(blocked_dns_counts),

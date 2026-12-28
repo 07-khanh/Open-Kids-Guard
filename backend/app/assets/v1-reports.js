@@ -95,6 +95,7 @@ const KNOWN_APPS = {
     'vlc.exe': 'VLC Media Player',
     'spotify.exe': 'Spotify',
     'telegram.exe': 'Telegram',
+    'putty.exe': 'PuTTY',
 };
 
 export function friendlyAppName(processName) {

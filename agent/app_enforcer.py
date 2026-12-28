@@ -330,7 +330,7 @@ class AppEnforcer:
         # an allow rule; explicit blocks above always win over allow identities.
         return None
 
-    def scan(self, processes, *, blocked, notice, permitted=lambda: True):
+    def scan(self, processes, *, blocked, notice, permitted=lambda: True, on_blocked_identity=None):
         """Provider must scope processes to the observed child's Windows session.
 
         Event and tray callbacks may raise: the worker must stop on output failure.
@@ -367,7 +367,10 @@ class AppEnforcer:
                     )
                     notice(safe_decision)
                     process.terminate()
-                    blocked(subject)
+                    if on_blocked_identity is not None:
+                        on_blocked_identity(subject, digest)
+                    else:
+                        blocked(subject)
             except psutil.NoSuchProcess:
                 continue
             except (psutil.AccessDenied, OSError):

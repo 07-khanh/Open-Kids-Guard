@@ -754,5 +754,115 @@ def test_mt04_reports_separate_browser_navigations_from_dns_and_deduplicate_burs
     assert rep['last_synced_at'] is not None
 
 
+def test_ux08_reports_group_renamed_apps_by_verified_sha256_without_merging_unrelated_binaries(server):
+    client, _, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    sha_putty_v1 = 'a' * 64
+    sha_putty_v2 = 'b' * 64
+    from test_server_core import policy_data
+    pol_payload = policy_data(ids, tokens, 1)
+    pol_payload['app_rules'] = [{'process_name': 'putty.exe', 'sha256': sha_putty_v1, 'action': 'block'}]
+    pol_res = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=pol_payload, headers=parent)
+    assert pol_res.status_code == 200, pol_res.text
+    pol = pol_res.json()['policy']
+
+    now = core.stamp()
+    events = []
+    # 3 blocks of putty.exe + 4 blocks of renamed test-app.exe with SAME verified SHA-256 -> merge to 7 under putty.exe
+    for _ in range(3):
+        events.append({
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': now.isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+                'type': 'blocked_app', 'subject': 'putty.exe', 'duration_sec': 0, 'policy_id': pol['policy_id'],
+            },
+            'app_sha256': sha_putty_v1,
+        })
+    for _ in range(4):
+        events.append({
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': now.isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+                'type': 'blocked_app', 'subject': 'test-app.exe', 'duration_sec': 0, 'policy_id': pol['policy_id'],
+            },
+            'app_sha256': sha_putty_v1,
+        })
+    # 2 blocks of a DIFFERENT binary (different SHA-256) also named putty.exe -> MUST NOT merge with v1
+    for _ in range(2):
+        events.append({
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': now.isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+                'type': 'blocked_app', 'subject': 'putty.exe', 'duration_sec': 0, 'policy_id': pol['policy_id'],
+            },
+            'app_sha256': sha_putty_v2,
+        })
+    # 1 legacy unhashed block for notepad.exe -> stays separate with backward-compatible shape
+    events.append({
+        'idempotency_key': str(uuid4()),
+        'event': {
+            'ts': now.isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+            'type': 'blocked_app', 'subject': 'notepad.exe', 'duration_sec': 0, 'policy_id': pol['policy_id'],
+        },
+    })
+    # Also verify app_stop duration grouping by SHA-256 for top_apps.
+    events.extend([
+        {
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': now.isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+                'type': 'app_stop', 'subject': 'putty.exe', 'duration_sec': 120, 'policy_id': pol['policy_id'],
+            },
+            'app_sha256': sha_putty_v1,
+        },
+        {
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': now.isoformat(), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+                'type': 'app_stop', 'subject': 'test-app.exe', 'duration_sec': 60, 'policy_id': pol['policy_id'],
+            },
+            'app_sha256': sha_putty_v1,
+        },
+    ])
+
+    res = client.post(
+        '/api/v1/events/batch',
+        headers=bearer(tokens),
+        json={
+            'batch_id': str(uuid4()),
+            'device_id': tokens['device_id'],
+            'child_id': ids['child'],
+            'events': events,
+        },
+    )
+    assert res.status_code == 200
+    rep = client.get(f'/api/v1/children/{ids["child"]}/reports?days=1').json()
+    assert rep['daily'][-1]['blocked_apps'] == 10
+    assert rep['blocked_apps_top'] == [
+        {
+            'subject': 'putty.exe',
+            'count': 7,
+            'sha256': sha_putty_v1,
+            'observed_subjects': ['putty.exe', 'test-app.exe'],
+        },
+        {
+            'subject': 'putty.exe',
+            'count': 2,
+            'sha256': sha_putty_v2,
+            'observed_subjects': ['putty.exe'],
+        },
+        {'subject': 'notepad.exe', 'count': 1},
+    ]
+    assert rep['top_apps'] == [
+        {
+            'subject': 'putty.exe',
+            'duration_sec': 180,
+            'sha256': sha_putty_v1,
+            'observed_subjects': ['putty.exe', 'test-app.exe'],
+        },
+    ]
+
+
 
 

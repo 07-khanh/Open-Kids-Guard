@@ -309,6 +309,8 @@ class AgentService:
                 self.worker.app_timing = self.app_timing
                 self.worker.domain_activity_sink = lambda event, category: self.collect('activity', {
                     'event': event.model_dump(mode='json'), 'attribution_category': category.value})
+                self.worker.app_activity_sink = lambda event, sha256: self.collect('activity', {
+                    'event': event.model_dump(mode='json'), 'app_sha256': sha256})
                 self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')
                 async with asyncio.TaskGroup() as worker_group:
                     enforcement = worker_group.create_task(self.worker.run())

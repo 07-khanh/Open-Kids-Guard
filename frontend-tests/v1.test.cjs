@@ -1427,6 +1427,66 @@ test('Phase 8B.1: completed pairing collapses instructions, PIN modal has succes
     assert.equal(await runProbe(null), 'unconfirmed');
 });
 
+test('Phase 3 (MT-04, MT-06, UX-08): Parent blocked report separates browser vs DNS blocks, shows sync time and renamed app aliases', async () => {
+    dom();
+    const {renderActivityReports} = await moduleAt('parent-app/parent-views.js');
+    const container = new Element('div');
+    const recentTs = Math.floor(Date.now() / 1000) - 5;
+    renderActivityReports(container, {
+        subtab: 'blocked',
+        deviceLabel: 'Máy tính Windows',
+        devices: [{id: 'd1', last_seen: recentTs}],
+        selectedDevice: {id: 'd1', last_seen: recentTs},
+        requests: [],
+        report: {
+            timezone: 'Asia/Ho_Chi_Minh',
+            start: '2026-12-28',
+            days: 1,
+            has_telemetry: true,
+            last_synced_at: recentTs,
+            blocked_attempts: 9,
+            blocked_web_navigations_total: 1,
+            blocked_dns_requests_total: 2,
+            raw_blocked_dns_requests_total: 349,
+            daily: [{
+                day: '2026-12-28',
+                overall_seconds: 600,
+                app_seconds: 300,
+                domain_seconds: 300,
+                blocked_apps: 7,
+                blocked_domains: 2,
+                blocked_web_navigations: 1,
+                blocked_dns_requests: 2,
+                raw_blocked_dns_requests: 349,
+                has_telemetry: true,
+            }],
+            weekly: [{week_start: '2026-12-28', overall_seconds: 600, blocked_apps: 7, blocked_domains: 2, has_telemetry: true}],
+            top_apps: [],
+            top_domains: [],
+            category_seconds: {},
+            blocked_apps_top: [
+                {subject: 'putty.exe', count: 7, sha256: 'a'.repeat(64), observed_subjects: ['putty.exe', 'test-app.exe']},
+            ],
+            blocked_domains_top: [
+                {subject: 'example.com', count: 1},
+                {subject: 'wikipedia.org', count: 1},
+            ],
+            blocked_navigations_top: [{subject: 'example.com', count: 1}],
+            blocked_dns_top: [
+                {subject: 'example.com', count: 1},
+                {subject: 'wikipedia.org', count: 1},
+            ],
+        },
+    });
+    const text = container.textContent;
+    assert.match(text, /Đồng bộ gần nhất:/);
+    assert.match(text, /Điều hướng trình duyệt bị chặn/);
+    assert.match(text, /Yêu cầu DNS bị chặn/);
+    assert.match(text, /349 truy vấn thô/);
+    assert.match(text, /PuTTY/);
+    assert.match(text, /putty\.exe · cũng chạy dưới tên: test-app\.exe/);
+});
+
 
 
 

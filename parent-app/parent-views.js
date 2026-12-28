@@ -729,7 +729,12 @@ export function renderActivityReports(container, {
             valueFn: r => r.duration_sec,
             formatFn: secVal => friendlyDuration(secVal),
             labelFn: r => friendlyAppName(r.subject),
-            subLabelFn: r => r.subject,
+            subLabelFn: r => {
+                const aliases = Array.isArray(r.observed_subjects)
+                    ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
+                    : [];
+                return aliases.length ? `${r.subject} · cũng chạy dưới tên: ${aliases.join(', ')}` : r.subject;
+            },
             emptyText: telemetryAvailable
                 ? 'Không có thời lượng ứng dụng nào được ghi nhận trong khoảng thời gian đã chọn.'
                 : 'Chưa có dữ liệu sử dụng ứng dụng từ thiết bị.',
@@ -739,13 +744,19 @@ export function renderActivityReports(container, {
             sec.append(node('h3', 'Bảng chi tiết Top 10 ứng dụng'));
             sec.append(responsiveTable(
                 ['Hạng', 'Ứng dụng', 'Tên tệp', 'Thời lượng', 'Tỷ trọng'],
-                apps.map((r, i) => [
-                    `#${i + 1}`,
-                    friendlyAppName(r.subject),
-                    r.subject,
-                    friendlyDuration(r.duration_sec),
-                    `${Math.round(((r.duration_sec || 0) / totalAppSec) * 100)}%`,
-                ]),
+                apps.map((r, i) => {
+                    const aliases = Array.isArray(r.observed_subjects)
+                        ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
+                        : [];
+                    const fileCell = aliases.length ? `${r.subject} (${aliases.join(', ')})` : r.subject;
+                    return [
+                        `#${i + 1}`,
+                        friendlyAppName(r.subject),
+                        fileCell,
+                        friendlyDuration(r.duration_sec),
+                        `${Math.round(((r.duration_sec || 0) / totalAppSec) * 100)}%`,
+                    ];
+                }),
             ));
         }
         container.append(sec);

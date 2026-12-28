@@ -63,6 +63,7 @@ class EnforcementWorker:
         self.browser_timing = None
         self.app_timing = None
         self.domain_activity_sink = None
+        self.app_activity_sink = None
 
     def _current_period(self):
         with self.counter.locked():
@@ -101,6 +102,22 @@ class EnforcementWorker:
             digest = self._resolve_foreground_digest(value)
             self.app_timing.add(period, value, delta, digest=digest, rules=self.policy.app_rules)
 
+    def _emit_app_event(self, kind, subject, *, duration_sec=0, ts=None, app_sha256=None):
+        event = ActivityEvent(
+            ts=ts or self._current_trusted_time(),
+            device_id=self.policy.device_id,
+            child_id=self.policy.child_id,
+            type=kind,
+            subject=canonical_process_subject(subject),
+            duration_sec=duration_sec,
+            policy_id=self.policy.policy_id,
+        )
+        norm_sha = app_sha256.lower() if isinstance(app_sha256, str) and len(app_sha256) == 64 else None
+        if self.app_activity_sink is not None and norm_sha is not None:
+            self.app_activity_sink(event, norm_sha)
+        else:
+            self.activity_sink(event)
+
     def _emit_interval(self, target, seconds, *, ts):
         if not target or seconds <= 0:
             return
@@ -121,12 +138,8 @@ class EnforcementWorker:
             else:
                 self.activity_sink(event)
         else:
-            event = ActivityEvent(
-                ts=ts, device_id=self.policy.device_id, child_id=self.policy.child_id,
-                type='app_stop', subject=canonical_process_subject(value), duration_sec=seconds,
-                policy_id=self.policy.policy_id,
-            )
-            self.activity_sink(event)
+            digest = self._resolve_foreground_digest(value)
+            self._emit_app_event('app_stop', value, duration_sec=seconds, ts=ts, app_sha256=digest)
 
     def flush(self, *, ts=None, clear_carry=False):
         """Emit any buffered foreground whole seconds while preserving sub-second carry."""
@@ -259,8 +272,13 @@ class EnforcementWorker:
                     self.restrictions_active() and
                     self._current_trusted_time() < self.policy.expires_at)
         if permitted():
-            self.apps.scan(self.processes(), blocked=lambda name: self.event("blocked_app", name),
-                           notice=self.tray.notice, permitted=permitted)
+            self.apps.scan(
+                self.processes(),
+                blocked=lambda name: self.event("blocked_app", name),
+                on_blocked_identity=lambda name, digest: self._emit_app_event("blocked_app", name, app_sha256=digest),
+                notice=self.tray.notice,
+                permitted=permitted,
+            )
 
     async def run(self):
         """Host cancels/awaits this task on service stop; errors stop enforcement.

@@ -1161,3 +1161,44 @@ def test_per_app_budget_cannot_be_bypassed_by_special_char_filename_via_foregrou
     cache.close()
 
 
+def test_ux08_worker_emits_verified_sha256_for_blocked_and_renamed_app(tmp_path):
+    original = tmp_path / "putty.exe"
+    renamed = tmp_path / "test-app.exe"
+    payload = b"putty-binary-payload-v1"
+    original.write_bytes(payload)
+    renamed.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+
+    pol = SimpleNamespace(
+        daily_quotas=SimpleNamespace(weekday_seconds=3600, weekend_seconds=3600),
+        weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh",
+        expires_at=MONDAY + timedelta(days=7), device_id=uuid4(), child_id=uuid4(),
+        policy_id=uuid4(),
+        app_rules=(AppRule(process_name="putty.exe", sha256=digest, action="block"),),
+        app_group_rules=(),
+    )
+    eng = TimeEnforcer.provision(TimePolicy(3600, 3600, "1" * 336), MONDAY, monotonic=0, observation=ACTIVE)
+    proc_orig = Process(original, name="putty.exe")
+    proc_renamed = Process(renamed, name="test-app.exe")
+    emitted_with_sha = []
+    fallback_events = []
+
+    inst = EnforcementWorker(
+        policy=pol, counter=eng,
+        store=CounterStore(tmp_path / "ux08-store", SimpleNamespace(protect=lambda v: v)),
+        session=SimpleNamespace(observe=lambda: ACTIVE, lock=lambda: None),
+        processes=lambda: [proc_orig, proc_renamed],
+        activity_sink=fallback_events.append, security_sink=lambda _: None,
+        tray=SimpleNamespace(visible=lambda: True, recover=lambda: None, notice=lambda _: None),
+    )
+    inst.app_activity_sink = lambda ev, sha: emitted_with_sha.append((ev, sha))
+    inst.scan_apps()
+
+    assert proc_orig.terminated and proc_renamed.terminated
+    assert fallback_events == []
+    assert [(ev.type, ev.subject, sha) for ev, sha in emitted_with_sha] == [
+        ("blocked_app", "putty.exe", digest),
+        ("blocked_app", "test-app.exe", digest),
+    ]
+
+
