@@ -50,7 +50,22 @@ export function formatSelectedStatus(row, allDevices = [], childName = '') {
 export function syncDeviceOptions(select, rows, statusElement = null, {childName = ''} = {}) {
     const previous = select.value || '';
     const existing = [...select.childNodes];
-    const sameOrder = existing.length === rows.length && rows.every((row, index) => existing[index].value === row.id);
+    const hasPlaceholder = existing.length === 1 && existing[0].value === '';
+    if (!rows.length) {
+        if (!hasPlaceholder) {
+            const placeholder = node('option', CONN_TERMS.noDevice, {value: '', disabled: ''});
+            placeholder.value = '';
+            placeholder.selected = true;
+            select.replaceChildren(placeholder);
+        }
+        select.value = '';
+        if (statusElement) {
+            statusElement.textContent = formatSelectedStatus(null, [], childName);
+            statusElement.setAttribute('data-connection', 'none');
+        }
+        return {previous, selected: '', selectedChanged: previous !== '', currentRow: null};
+    }
+    const sameOrder = !hasPlaceholder && existing.length === rows.length && rows.every((row, index) => existing[index].value === row.id);
     if (sameOrder) {
         rows.forEach((row, index) => {
             const label = formatDeviceLabel(row, Date.now() / 1000, {devices: rows, childName});

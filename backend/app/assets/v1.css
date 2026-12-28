@@ -103,11 +103,11 @@ p { margin: 0 0 10px; }
 section, fieldset, .card {
   min-width: 0;
   max-width: 100%;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
-  padding: 24px;
-  margin: 0 0 20px;
+  padding: 20px;
+  margin: 0 0 16px;
   box-shadow: var(--shadow-card);
 }
 
@@ -118,13 +118,13 @@ section, fieldset, .card {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px 16px 48px;
+  padding: 24px 16px 40px;
 }
 .auth-brand {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 .auth-brand-title {
   font-size: 18px;
@@ -133,24 +133,24 @@ section, fieldset, .card {
   color: var(--ink);
 }
 .auth-brand-sub {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-secondary);
   margin: 2px 0 0;
 }
 .auth-card {
   width: 100%;
-  max-width: 420px;
+  max-width: 400px;
   margin: 0 auto;
   padding: 28px;
   background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-card);
 }
 .auth-card h2 {
-  font-size: 20px;
-  line-height: 28px;
-  margin-bottom: 6px;
+  font-size: 19px;
+  line-height: 26px;
+  margin-bottom: 18px;
 }
 .auth-card label {
   display: flex;
@@ -159,8 +159,8 @@ section, fieldset, .card {
 }
 .auth-card button[type="submit"] {
   width: 100%;
-  margin: 8px 0 0;
-  padding: 11px 20px;
+  margin: 6px 0 0;
+  padding: 10px 18px;
 }
 .auth-trust-foot {
   margin-top: 16px;
@@ -178,8 +178,8 @@ section, fieldset, .card {
 }
 
 .app-sidebar {
-  width: 240px;
-  flex: 0 0 240px;
+  width: var(--layout-sidebar);
+  flex: 0 0 var(--layout-sidebar);
   background: var(--bg-surface);
   border-right: 1px solid var(--border);
   display: flex;
@@ -195,7 +195,7 @@ section, fieldset, .card {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 20px 16px 18px;
+  padding: 16px 14px;
   border-bottom: 1px solid var(--border-subtle);
 }
 .sidebar-brand-title {
@@ -209,59 +209,68 @@ section, fieldset, .card {
   font-size: 11.5px;
   color: var(--ink-caption);
   line-height: 15px;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .sidebar-nav {
   flex: 1;
-  padding: 14px 12px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   overflow-y: auto;
 }
 .sidebar-group-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--ink-caption);
-  padding: 10px 14px 4px;
+  color: var(--ink-disabled);
+  padding: 8px 10px 4px;
 }
 
 .sidebar-item {
   width: 100%;
-  height: 42px;
-  padding: 0 14px;
-  border-radius: 8px;
-  border: none;
+  min-height: 36px;
+  height: auto;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 10px;
   text-decoration: none;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 .sidebar-item svg {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
   stroke: currentColor;
   fill: none;
-  stroke-width: 1.8;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 .sidebar-item:hover:not(:disabled) {
   background: var(--bg-subtle);
   color: var(--ink);
+  border-color: transparent;
+}
+.sidebar-item:active:not(:disabled) {
+  background: var(--neutral-bg);
+}
+.sidebar-item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--primary-outline);
   border-color: transparent;
 }
 .sidebar-item[aria-selected="true"],
@@ -310,15 +319,15 @@ section, fieldset, .card {
 }
 
 .topbar {
-  min-height: 60px;
+  min-height: 56px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-  padding: 10px 32px;
+  padding: 10px 28px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
+  gap: 10px 16px;
   position: sticky;
   top: 0;
   z-index: 15;
@@ -397,14 +406,14 @@ section, fieldset, .card {
 .topbar-meta-strip:has(#device-status:empty) { display: none; }
 
 .main-content {
-  padding: 24px 32px 48px;
-  max-width: 1280px;
+  padding: 20px 28px 44px;
+  max-width: var(--layout-parent-max);
   width: 100%;
   min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 .main-content > section,
 .panel-stack > section {
@@ -413,7 +422,7 @@ section, fieldset, .card {
 .panel-stack {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   min-width: 0;
   max-width: 100%;
 }
@@ -446,7 +455,7 @@ input:hover, select:hover, textarea:hover {
 }
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px rgba(59, 102, 245, 0.22);
+  box-shadow: 0 0 0 2px var(--primary-outline);
   border-color: var(--primary);
 }
 
@@ -570,6 +579,33 @@ button:disabled {
 .btn-danger:hover:not(:disabled) {
   background: var(--danger-solid-hover);
   border-color: var(--danger-solid-hover);
+}
+.btn-tertiary {
+  background: transparent;
+  color: var(--ink-secondary);
+  border: 1px solid transparent;
+  padding: 6px 10px;
+}
+.btn-tertiary:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--ink);
+  border-color: transparent;
+}
+.btn-danger-ghost {
+  background: transparent;
+  color: var(--danger-ink);
+  border: 1px solid transparent;
+  padding: 6px 10px;
+}
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-color: var(--danger-border);
+}
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 12.5px;
+  line-height: 16px;
 }
 
 input[type="checkbox"] {
@@ -1111,13 +1147,23 @@ form { margin-bottom: 12px; }
 .rule-table input[type="number"] { width: 92px; }
 
 .empty-state {
-  padding: 18px;
+  padding: 16px 18px;
   text-align: center;
   color: var(--ink-secondary);
+  font-size: 13px;
   background: var(--bg-subtle);
-  border: 1px dashed var(--border-strong);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  margin: 8px 0;
+  margin: 4px 0;
+}
+.empty-state-compact {
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  background: transparent;
+  border: none;
+  margin: 0;
 }
 .pairing-box {
   padding: 12px 16px;
@@ -1515,8 +1561,8 @@ html, body {
 }
 
 .app-sidebar {
-  width: 248px;
-  flex: 0 0 248px;
+  width: var(--layout-sidebar);
+  flex: 0 0 var(--layout-sidebar);
 }
 
 .sidebar-brand {
@@ -1548,25 +1594,25 @@ html, body {
 .sidebar-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   margin-bottom: 10px;
 }
 .sidebar-group:last-child {
   margin-bottom: 0;
 }
 .sidebar-group-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--ink-caption);
-  padding: 8px 12px 4px;
+  color: var(--ink-disabled);
+  padding: 8px 10px 4px;
 }
 
 .sidebar-item {
-  min-height: 40px;
+  min-height: 36px;
   height: auto;
-  padding: 8px 12px;
+  padding: 7px 10px;
 }
 
 /* Topbar notification & icon button */
@@ -2094,15 +2140,22 @@ html, body {
 .schedule-view-btn {
   background: transparent;
   color: var(--ink-secondary);
-  border: none;
+  border: 1px solid transparent;
   padding: 6px 12px;
   border-radius: 6px;
   font-size: 12.5px;
   font-weight: 600;
 }
-.schedule-view-btn[aria-pressed="true"] {
+.schedule-view-btn:hover:not(:disabled) {
+  background: var(--neutral-bg);
+  color: var(--ink);
+  border-color: transparent;
+}
+.schedule-view-btn[aria-pressed="true"],
+.schedule-view-btn[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--bg-surface);
   color: var(--primary);
+  border-color: var(--border);
   box-shadow: var(--shadow-sm);
 }
 

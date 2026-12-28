@@ -186,8 +186,9 @@ TERMINOLOGY: dict[str, object] = {
         "kinds": {
             "time": "Xin thêm giờ",
             "appeal": "Báo chặn nhầm",
-            "other": "Yêu cầu của trẻ"
-        }
+            "other": "Yêu cầu của con"
+        },
+        "pageTitle": "Yêu cầu của con"
     },
     "blocking": {
         "appBlocked": "Ứng dụng đang bị chặn",
@@ -261,14 +262,14 @@ TERMINOLOGY: dict[str, object] = {
             "policy_changed": "Cập nhật quy tắc sử dụng",
             "override_granted": "Cấp thêm thời gian / Ngoại lệ lịch",
             "command_issued": "Điều khiển thiết bị từ xa",
-            "request_reviewed": "Phản hồi yêu cầu của trẻ",
+            "request_reviewed": "Phản hồi yêu cầu của con",
             "device_enrolled": "Kết nối thiết bị mới",
             "device_revoked": "Gỡ kết nối thiết bị",
             "credentials_reset": "Cập nhật mã PIN Góc của con",
             "role_changed": "Thay đổi quyền tài khoản",
-            "child_created": "Tạo hồ sơ trẻ mới",
+            "child_created": "Tạo hồ sơ của con",
             "pairing_created": "Tạo mã kết nối thiết bị",
-            "data_deleted": "Xóa dữ liệu hồ sơ trẻ"
+            "data_deleted": "Xóa dữ liệu hồ sơ của con"
         },
         "roles": {
             "parent": "Phụ huynh",

@@ -159,7 +159,7 @@ function renderProfileModalList() {
     if (!profileListEl) return;
     profileListEl.replaceChildren();
     if (!latestChildren.length) {
-        profileListEl.append(node('p', 'Chưa có hồ sơ trẻ nào. Nhập tên con bên dưới để tạo hồ sơ đầu tiên.', {class: 'empty-state'}));
+        profileListEl.append(node('p', 'Chưa có hồ sơ nào. Nhập tên con bên dưới để tạo hồ sơ đầu tiên.', {class: 'empty-state'}));
         return;
     }
     for (const row of latestChildren) {
@@ -218,7 +218,7 @@ const TAB_TITLES = {
     reports: 'Báo cáo hoạt động',
     'screen-time': 'Thời gian sử dụng',
     'apps-web': 'Ứng dụng & Website',
-    requests: 'Yêu cầu của trẻ',
+    requests: 'Yêu cầu của con',
     devices: 'Thiết bị',
     'audit-privacy': 'Nhật ký & Quyền riêng tư',
 };
@@ -279,6 +279,7 @@ function activateTab(tabName, subtabName = null) {
     panels.forEach(panel => { panel.hidden = panel.dataset.panel !== tabName; });
     if (pageTitleEl && TAB_TITLES[tabName]) pageTitleEl.textContent = TAB_TITLES[tabName];
     if (subtabName && subtabs[tabName]) activateSubtab(tabName, subtabName);
+    updateConnectionBadge();
     setSidebarOpen(false);
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
 }
@@ -664,13 +665,35 @@ function updatePolicySyncBadges() {
 
 function updateConnectionBadge() {
     if (!deviceConnBadge) return;
-    const conn = deviceConnectionState(latestSelectedDevice);
-    const cls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
-    deviceConnBadge.className = `badge ${cls}`;
-    deviceConnBadge.textContent = conn.label;
-    deviceConnBadge.title = latestSelectedDevice?.last_seen
-        ? `Kết nối gần nhất: ${formatTimestamp(latestSelectedDevice.last_seen)}`
-        : 'Thiết bị chưa từng kết nối';
+    if (activeTab === 'reports') {
+        const devFilter = reportDeviceFilterEl?.value || '';
+        const matchedDev = devFilter ? latestDevices.find(d => d.id === devFilter) : null;
+        if (!devFilter) {
+            deviceConnBadge.className = 'badge badge-neutral';
+            deviceConnBadge.textContent = latestDevices.length > 1
+                ? `Tất cả thiết bị (${latestDevices.length})`
+                : (selectedChildName() ? `Hồ sơ ${selectedChildName()}` : 'Tất cả thiết bị');
+            deviceConnBadge.title = 'Đang xem báo cáo gộp theo hồ sơ của con';
+        } else if (matchedDev) {
+            const conn = deviceConnectionState(matchedDev);
+            const cls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
+            deviceConnBadge.className = `badge ${cls}`;
+            deviceConnBadge.textContent = `${formatDeviceName(matchedDev, latestDevices, selectedChildName())} · ${conn.label}`;
+            deviceConnBadge.title = matchedDev.last_seen ? `Kết nối gần nhất: ${formatTimestamp(matchedDev.last_seen)}` : 'Thiết bị chưa từng kết nối';
+        }
+    } else if (activeTab === 'requests' || activeTab === 'audit-privacy') {
+        deviceConnBadge.className = 'badge badge-neutral';
+        deviceConnBadge.textContent = selectedChildName() ? `Hồ sơ ${selectedChildName()}` : 'Chưa chọn hồ sơ';
+        deviceConnBadge.title = 'Dữ liệu theo hồ sơ của con đang chọn';
+    } else {
+        const conn = deviceConnectionState(latestSelectedDevice);
+        const cls = conn.state === 'online' ? 'badge-online' : (conn.state === 'pending' ? 'badge-pending' : 'badge-offline');
+        deviceConnBadge.className = `badge ${cls}`;
+        deviceConnBadge.textContent = conn.label;
+        deviceConnBadge.title = latestSelectedDevice?.last_seen
+            ? `Kết nối gần nhất: ${formatTimestamp(latestSelectedDevice.last_seen)}`
+            : 'Thiết bị chưa từng kết nối';
+    }
     if (pinSettingsLink) {
         pinSettingsLink.href = device.value
             ? `v1-auth.html?device_id=${encodeURIComponent(device.value)}`
@@ -1191,7 +1214,10 @@ reportRangeEl?.addEventListener('change', () => {
     run(() => refreshTransparency({background: false}));
 });
 reportStartEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
-reportDeviceFilterEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
+reportDeviceFilterEl?.addEventListener('change', () => {
+    updateConnectionBadge();
+    run(() => refreshTransparency({background: false}));
+});
 
 document.querySelectorAll('[data-command]').forEach(button => {
     button.onclick = () => run(async () => {
