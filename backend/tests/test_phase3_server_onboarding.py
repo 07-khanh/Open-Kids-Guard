@@ -399,3 +399,26 @@ def test_phase7_root_cause_regressions_pipe_deadlock_health_clean_init_and_brows
     bcast_targets = lan_discovery_v1._default_broadcast_targets(8890)
     assert ('192.168.64.255', 8890) in bcast_targets
     assert ('127.255.255.255', 8890) not in bcast_targets
+
+
+def test_phase8b1_cert_fingerprints_and_windows_sha1_helpers(tmp_path):
+    """Phase 8B.1 regression: server and agent certificate helpers produce matching
+    colon-separated SHA-256 and Windows-grouped SHA-1 thumbprints from public PEMs."""
+    from agent import setup_wizard
+    from backend.scripts import lab_tls
+
+    tls_dir = tmp_path / 'tls'
+    lab_tls.generate(tls_dir, ['localhost', '127.0.0.1', '192.168.64.3'])
+    cert_path = tls_dir / 'cert.pem'
+
+    fps = server_preflight.read_cert_fingerprints(cert_path)
+    assert len(fps['sha256_colon']) == 95  # 32 bytes hex with colons
+    assert len(fps['sha1_colon']) == 59    # 20 bytes hex with colons
+    assert len(fps['sha1_grouped'].split(' ')) == 5  # 5 groups of 8 uppercase hex chars
+    assert fps['sha1_grouped'] == setup_wizard.read_ca_windows_sha1(cert_path)
+
+    # Missing cert fails closed to empty strings without raising
+    empty = server_preflight.read_cert_fingerprints(tmp_path / 'missing.pem')
+    assert empty == {'sha256_colon': '', 'sha1_colon': '', 'sha1_grouped': ''}
+    assert setup_wizard.read_ca_windows_sha1(tmp_path / 'missing.pem') == ''
+

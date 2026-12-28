@@ -30,6 +30,7 @@ from backend.scripts.server_preflight import (
     check_server_cert_trusted_windows,
     get_windows_autostart,
     install_server_cert_current_user_windows,
+    read_cert_fingerprints,
     read_server_runtime_summary,
     run_server_preflight,
     set_windows_autostart,
@@ -508,11 +509,13 @@ def launch_server_tray(
 
     root = tk.Tk()
     root.title('OpenGuard Kids Server — Trung tâm điều khiển')
-    root.geometry('720x660')
-    root.minsize(640, 560)
+    root.geometry('760x660')
+    root.minsize(640, 520)
     root.configure(bg=COLORS['canvas'])
     apply_brand_icon(tk, root)
     configure_ttk_styles(root)
+
+    from tkinter import ttk
 
     autostart_var = tk.BooleanVar(value=get_windows_autostart())
     status_detail_var = tk.StringVar(value='Đang kiểm tra trạng thái máy chủ…')
@@ -520,10 +523,13 @@ def launch_server_tray(
     lan_url_var = tk.StringVar(value=f'https://127.0.0.1:{srv.port}/parent/')
     kids_url_var = tk.StringVar(value=f'https://127.0.0.1:{srv.port}/kids/')
     fp_var = tk.StringVar(value='—')
+    sha256_full_var = tk.StringVar(value='SHA-256: —')
+    sha1_win_var = tk.StringVar(value='Windows Thumbprint (SHA-1): —')
     trust_var = tk.StringVar(value='Đang kiểm tra…')
     stats_var = tk.StringVar(value='Chưa có dữ liệu hộ gia đình.')
     san_warn_var = tk.StringVar(value='')
-    busy_ref = {'busy': False, 'probing': False, 'closed': False}
+    copy_feedback_var = tk.StringVar(value='')
+    busy_ref = {'busy': False, 'probing': False, 'closed': False, 'tech_open': False}
     tray_stop_ref = {'stop': None}
 
     def safe_after(fn) -> None:
@@ -534,6 +540,18 @@ def launch_server_tray(
         except Exception:
             pass
 
+    def copy_to_clipboard(text: str, label: str) -> None:
+        val = str(text or '').strip()
+        if not val or val == '—':
+            return
+        try:
+            root.clipboard_clear()
+            root.clipboard_append(val)
+            copy_feedback_var.set(f'✓ Đã sao chép {label}: {val}')
+            root.after(4500, lambda: copy_feedback_var.set(''))
+        except Exception:
+            copy_feedback_var.set(f'{label}: {val}')
+
     # Header
     header = tk.Frame(root, bg=COLORS['surface'], padx=20, pady=12)
     header.pack(fill='x')
@@ -543,7 +561,7 @@ def launch_server_tray(
     head_text.pack(side='left')
     tk.Label(head_text, text='OpenGuard Kids Server', font=FONTS['title'],
              fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w')
-    tk.Label(head_text, text='Máy chủ gia đình HTTPS (chạy ngầm an toàn trong mạng nội bộ)', font=FONTS['caption'],
+    tk.Label(head_text, text='Máy chủ gia đình HTTPS · chạy ngầm an toàn trong mạng nội bộ', font=FONTS['caption'],
              fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w')
 
     pill_holder = tk.Frame(header, bg=COLORS['surface'])
@@ -551,42 +569,130 @@ def launch_server_tray(
     status_pill = StatusPill(tk, pill_holder, 'Đã dừng', tone='neutral')
     status_pill.pack()
 
-    body = tk.Frame(root, bg=COLORS['canvas'], padx=20, pady=14)
-    body.pack(fill='both', expand=True)
+    # DPI-safe scrollable body (prevents text clipping on 125%-150% Windows scaling)
+    outer = tk.Frame(root, bg=COLORS['canvas'])
+    outer.pack(fill='both', expand=True)
+    canvas = tk.Canvas(outer, bg=COLORS['canvas'], highlightthickness=0, bd=0)
+    sb = ttk.Scrollbar(outer, orient='vertical', command=canvas.yview, style='OGK.Vertical.TScrollbar')
+    body = tk.Frame(canvas, bg=COLORS['canvas'], padx=20, pady=14)
+    win_id = canvas.create_window((0, 0), window=body, anchor='nw')
+    canvas.configure(yscrollcommand=sb.set)
+    canvas.pack(side='left', fill='both', expand=True)
+    sb.pack(side='right', fill='y')
+
+    wrappable_labels: list[tuple[tk.Label, int]] = []
+
+    def _on_canvas_resize(event) -> None:
+        canvas.itemconfigure(win_id, width=event.width)
+        inner_w = max(360, event.width - 76)
+        for lbl, reserve in wrappable_labels:
+            try:
+                lbl.configure(wraplength=max(220, inner_w - reserve))
+            except Exception:
+                pass
+
+    body.bind('<Configure>', lambda _e: canvas.configure(scrollregion=canvas.bbox('all')))
+    canvas.bind('<Configure>', _on_canvas_resize)
 
     # Card 1: Connection & Trust Overview
-    info_card = make_card(tk, body, padx=16, pady=14)
-    info_card.pack(fill='x', pady=(0, 12))
-    tk.Label(info_card, text='Trạng thái & Địa chỉ kết nối mạng gia đình', font=FONTS['section'],
-             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
+    info_card = make_card(tk, body, padx=16, pady=12)
+    info_card.pack(fill='x', pady=(0, 10))
+    tk.Label(info_card, text='Trạng thái & Địa chỉ truy cập', font=FONTS['section'],
+             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 4))
     status_detail_lbl = tk.Label(info_card, textvariable=status_detail_var, font=FONTS['body_bold'],
                                  fg=COLORS['primary'], bg=COLORS['surface'], wraplength=640, justify='left')
     status_detail_lbl.pack(anchor='w', pady=(0, 8))
+    wrappable_labels.append((status_detail_lbl, 20))
+
+    # Distinct Local vs LAN URL rows with direct Copy actions
+    url_rows = (
+        ('Trên máy này (Phụ huynh):', local_url_var, 'địa chỉ máy này'),
+        ('Mạng LAN (máy khác):', lan_url_var, 'địa chỉ LAN'),
+        ('Cài máy con (/kids/):', kids_url_var, 'liên kết cài đặt máy con'),
+    )
+    for lbl_txt, var, copy_lbl in url_rows:
+        row = tk.Frame(info_card, bg=COLORS['surface'])
+        row.pack(fill='x', pady=3)
+        tk.Label(row, text=lbl_txt, width=23, anchor='w', font=FONTS['caption'],
+                 fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left')
+        val_lbl = tk.Label(row, textvariable=var, font=FONTS['mono'], fg=COLORS['text_primary'],
+                           bg=COLORS['subtle'], padx=8, pady=3, anchor='w')
+        val_lbl.pack(side='left', fill='x', expand=True, padx=(0, 8))
+        make_button(
+            tk, row, 'Sao chép',
+            lambda v=var, c=copy_lbl: copy_to_clipboard(v.get(), c),
+            variant='outline', padx=8, pady=2,
+        ).pack(side='right')
+
+    copy_fb_lbl = tk.Label(info_card, textvariable=copy_feedback_var, font=FONTS['caption'],
+                           fg=COLORS['success_ink'], bg=COLORS['surface'], wraplength=620, justify='left')
+    copy_fb_lbl.pack(anchor='w', pady=(2, 4))
+    wrappable_labels.append((copy_fb_lbl, 20))
+
+    tk.Frame(info_card, bg=COLORS['border_subtle'], height=1).pack(fill='x', pady=(4, 6))
 
     for lbl_txt, var in (
-        ('Bảng điều khiển (máy này):', local_url_var),
-        ('Bảng điều khiển (mạng LAN):', lan_url_var),
-        ('Trang cài đặt máy con (/kids/):', kids_url_var),
         ('Mã đối chiếu chứng chỉ:', fp_var),
         ('Tin cậy HTTPS trình duyệt:', trust_var),
-        ('Tổng quan hộ gia đình:', stats_var),
+        ('Hộ gia đình hiện tại:', stats_var),
     ):
         row = tk.Frame(info_card, bg=COLORS['surface'])
         row.pack(fill='x', pady=2)
-        tk.Label(row, text=lbl_txt, width=28, anchor='w', font=FONTS['caption'],
+        tk.Label(row, text=lbl_txt, width=23, anchor='w', font=FONTS['caption'],
                  fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(side='left')
-        tk.Label(row, textvariable=var, font=FONTS['mono'], fg=COLORS['text_primary'],
-                 bg=COLORS['surface'], wraplength=390, justify='left').pack(side='left')
+        v_lbl = tk.Label(row, textvariable=var, font=FONTS['body_bold'] if var is fp_var else FONTS['body'],
+                         fg=COLORS['primary'] if var is fp_var else COLORS['text_primary'],
+                         bg=COLORS['surface'], wraplength=420, justify='left', anchor='w')
+        v_lbl.pack(side='left', fill='x', expand=True)
+        wrappable_labels.append((v_lbl, 190))
 
     san_lbl = tk.Label(info_card, textvariable=san_warn_var, font=FONTS['caption'],
                        fg=COLORS['amber_ink'], bg=COLORS['surface'], wraplength=640, justify='left')
-    san_lbl.pack(anchor='w', pady=(6, 0))
+    san_lbl.pack(anchor='w', pady=(4, 0))
+    wrappable_labels.append((san_lbl, 20))
+
+    # Secondary collapsible technical certificate details (SHA-256 & Windows SHA-1)
+    tech_frame = tk.Frame(info_card, bg=COLORS['subtle'], padx=10, pady=8,
+                          highlightthickness=1, highlightbackground=COLORS['border_subtle'])
+    sha256_lbl = tk.Label(tech_frame, textvariable=sha256_full_var, font=FONTS['mono'],
+                          fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=600, justify='left')
+    sha256_lbl.pack(anchor='w')
+    wrappable_labels.append((sha256_lbl, 40))
+    sha1_lbl = tk.Label(tech_frame, textvariable=sha1_win_var, font=FONTS['mono'],
+                        fg=COLORS['text_secondary'], bg=COLORS['subtle'], wraplength=600, justify='left')
+    sha1_lbl.pack(anchor='w', pady=(2, 4))
+    wrappable_labels.append((sha1_lbl, 40))
+    tech_btns = tk.Frame(tech_frame, bg=COLORS['subtle'])
+    tech_btns.pack(anchor='w')
+    make_button(
+        tk, tech_btns, 'Sao chép SHA-256 đầy đủ',
+        lambda: copy_to_clipboard(sha256_full_var.get().replace('SHA-256: ', ''), 'vân tay SHA-256'),
+        variant='outline', padx=8, pady=2,
+    ).pack(side='left')
+
+    def toggle_tech_details() -> None:
+        busy_ref['tech_open'] = not busy_ref['tech_open']
+        if busy_ref['tech_open']:
+            tech_toggle_btn.configure(text='▼ Ẩn chi tiết chứng chỉ (SHA-256 / SHA-1 Windows)')
+            tech_frame.pack(fill='x', pady=(4, 0))
+        else:
+            tech_toggle_btn.configure(text='▶ Xem chi tiết chứng chỉ (SHA-256 & mã SHA-1 Windows)')
+            tech_frame.pack_forget()
+
+    tech_toggle_btn = tk.Button(
+        info_card,
+        text='▶ Xem chi tiết chứng chỉ (SHA-256 & mã SHA-1 Windows)',
+        command=toggle_tech_details,
+        font=FONTS['caption'], fg=COLORS['primary'], bg=COLORS['surface'],
+        bd=0, relief='flat', cursor='hand2', anchor='w',
+    )
+    tech_toggle_btn.pack(anchor='w', pady=(6, 0))
 
     # Card 2: Primary Actions
-    ctrl_card = make_card(tk, body, padx=16, pady=14)
-    ctrl_card.pack(fill='x', pady=(0, 12))
+    ctrl_card = make_card(tk, body, padx=16, pady=12)
+    ctrl_card.pack(fill='x', pady=(0, 10))
     tk.Label(ctrl_card, text='Điều khiển máy chủ', font=FONTS['section'],
-             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 10))
+             fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 8))
 
     def open_dashboard() -> None:
         webbrowser.open(f'https://localhost:{srv.port}/parent/')
@@ -604,10 +710,18 @@ def launch_server_tray(
         if not cert_path.is_file():
             messagebox.showerror('Chưa có chứng chỉ', 'Không tìm thấy tệp chứng chỉ TLS gia đình.')
             return
+        fps = read_cert_fingerprints(cert_path)
+        sha1_note = (
+            f"\n• Mã Thumbprint (SHA-1) hiển thị trên hộp thoại Windows:\n  {fps['sha1_grouped']}\n"
+            f"• Vân tay đầy đủ (SHA-256) của OpenGuard Kids:\n  {fps['sha256_colon']}\n"
+            if fps['sha1_grouped'] else ''
+        )
         if not messagebox.askyesno(
             'Tin cậy chứng chỉ HTTPS cho trình duyệt?',
-            'Thêm chứng chỉ OpenGuard Kids Family Server vào kho CurrentUser\\Root để Edge/Chrome tin cậy HTTPS trên máy tính này?\n\n'
-            'Sau khi nhấn Yes ở đây, hãy nhấn "Yes" (Có) trên hộp thoại Security Warning của Windows.',
+            'Thêm chứng chỉ OpenGuard Kids Family Server vào kho CurrentUser\\Root để Microsoft Edge/Chrome tin cậy HTTPS trên máy tính này?\n'
+            f'{sha1_note}\n'
+            'Lưu ý: Hộp thoại Security Warning của Windows hiển thị mã SHA-1 còn OpenGuard Kids hiển thị SHA-256 của cùng một chứng chỉ. '
+            'Sau khi nhấn Yes ở đây, hãy đối chiếu mã SHA-1 rồi chọn "Yes" (Có) trên hộp thoại Windows.',
         ):
             return
         set_button_enabled(trust_cert_btn, False)
@@ -677,7 +791,13 @@ def launch_server_tray(
             else:
                 san_warn_var.set('')
 
-        cert_trust = check_server_cert_trusted_windows(_cert_path_for_trust())
+        cert_p = _cert_path_for_trust()
+        fps = read_cert_fingerprints(cert_p)
+        sha256_full_var.set(f'SHA-256: {fps["sha256_colon"]}' if fps['sha256_colon'] else 'SHA-256: —')
+        sha1_win_var.set(
+            f'Windows Thumbprint (SHA-1): {fps["sha1_grouped"]}' if fps['sha1_grouped'] else 'Windows Thumbprint (SHA-1): —'
+        )
+        cert_trust = check_server_cert_trusted_windows(cert_p)
         if cert_trust == 'trusted':
             trust_var.set('Đã tin cậy (CurrentUser\\Root)')
             set_button_enabled(trust_cert_btn, False)

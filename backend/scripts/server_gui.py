@@ -24,6 +24,7 @@ from backend.scripts.server_preflight import (
     check_server_cert_trusted_windows,
     configure_windows_firewall_rule,
     install_server_cert_current_user_windows,
+    read_cert_fingerprints,
     run_server_preflight,
 )
 from backend.scripts.server_tray import (
@@ -501,11 +502,15 @@ def launch_server_wizard(
                      fg=COLORS['success_ink'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
             tk.Label(
                 card,
-                text='Khi cài đặt máy tính của con, bạn sẽ đối chiếu Mã đối chiếu nhanh và vân tay SHA-256 bên dưới để đảm bảo kết nối đúng máy chủ gia đình.',
+                text=(
+                    'Chứng chỉ riêng của gia đình giúp mã hóa kết nối HTTPS trong mạng nội bộ và ngăn máy lạ giả mạo máy chủ. '
+                    'Khi cài đặt máy tính của con, bạn sẽ đối chiếu Mã đối chiếu nhanh và vân tay SHA-256 bên dưới.'
+                ),
                 font=FONTS['body'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=660, justify='left',
             ).pack(anchor='w', pady=(0, 10))
 
             sc = format_safety_code(info['certificate_sha256'])
+            fps = read_cert_fingerprints(Path(info['cert_path']))
             sc_box = tk.Frame(card, bg=COLORS['primary_soft'], padx=14, pady=10,
                               highlightthickness=1, highlightbackground=COLORS['primary_outline'])
             sc_box.pack(fill='x', pady=(0, 10))
@@ -517,10 +522,25 @@ def launch_server_wizard(
             fp_box = tk.Frame(card, bg=COLORS['subtle'], padx=12, pady=10,
                               highlightthickness=1, highlightbackground=COLORS['border_subtle'])
             fp_box.pack(fill='x', pady=(0, 10))
-            tk.Label(fp_box, text='Vân tay chứng chỉ TLS đầy đủ (SHA-256):', font=FONTS['caption'],
-                     fg=COLORS['text_secondary'], bg=COLORS['subtle']).pack(anchor='w')
+            fp_head = tk.Frame(fp_box, bg=COLORS['subtle'])
+            fp_head.pack(fill='x')
+            tk.Label(fp_head, text='Vân tay chứng chỉ TLS đầy đủ (SHA-256):', font=FONTS['caption'],
+                     fg=COLORS['text_secondary'], bg=COLORS['subtle']).pack(side='left')
+
+            def copy_server_fp() -> None:
+                root.clipboard_clear()
+                root.clipboard_append(info['certificate_fingerprint'])
+                messagebox.showinfo('Đã sao chép', 'Đã sao chép vân tay chứng chỉ SHA-256 đầy đủ.')
+
+            make_button(tk, fp_head, 'Sao chép SHA-256', copy_server_fp, variant='outline', padx=8, pady=2).pack(side='right')
             tk.Label(fp_box, text=info['certificate_fingerprint'], font=FONTS['mono'],
-                     fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=640, justify='left').pack(anchor='w', pady=(2, 4))
+                     fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=640, justify='left').pack(anchor='w', pady=(4, 4))
+            if fps['sha1_grouped']:
+                tk.Label(
+                    fp_box,
+                    text=f'Mã Windows Thumbprint (SHA-1 hiển thị trong hộp thoại bảo mật Windows): {fps["sha1_grouped"]}',
+                    font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['subtle'], wraplength=640, justify='left',
+                ).pack(anchor='w', pady=(0, 4))
             tk.Label(fp_box, text=f'Thư mục gói tin cậy công khai: {info["public_trust_dir"]}', font=FONTS['caption'],
                      fg=COLORS['text_muted'], bg=COLORS['subtle'], wraplength=640, justify='left').pack(anchor='w')
 
@@ -564,9 +584,15 @@ def launch_server_wizard(
                     def trust_for_parent_browser() -> None:
                         if trust_busy['active']:
                             return
+                        sha1_line = (
+                            f'\n• Mã Thumbprint (SHA-1) trên hộp thoại Windows: {fps["sha1_grouped"]}'
+                            if fps['sha1_grouped'] else ''
+                        )
                         if not messagebox.askyesno(
                             'Tin cậy chứng chỉ trên trình duyệt máy này?',
-                            f'Thêm chứng chỉ gia đình (OpenGuard Kids Family Server, SHA-256: {info["certificate_fingerprint"][:23]}…) vào kho chứng chỉ người dùng hiện tại (CurrentUser\\Root) để Edge/Chrome tin cậy HTTPS?\n\n'
+                            f'Thêm chứng chỉ gia đình (OpenGuard Kids Family Server) vào kho chứng chỉ người dùng hiện tại (CurrentUser\\Root) để Edge/Chrome tin cậy HTTPS?\n\n'
+                            f'• Vân tay SHA-256: {info["certificate_fingerprint"][:23]}…{sha1_line}\n\n'
+                            'Lưu ý: Windows hiển thị mã SHA-1 còn OpenGuard Kids hiển thị SHA-256 của cùng một chứng chỉ. '
                             'Sau khi nhấn Yes ở đây, hãy nhấn "Yes" (Có) trên hộp thoại Security Warning của Windows.',
                         ):
                             return

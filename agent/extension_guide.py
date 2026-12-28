@@ -28,6 +28,7 @@ from agent.setup_wizard import (
     install_local_cert_explicit,
     is_cert_trusted_in_windows_stores,
     is_windows_admin,
+    read_ca_windows_sha1,
 )
 
 
@@ -216,20 +217,55 @@ def launch_extension_guide(
 
         make_button(tk, btn_row, 'Sao chép đường dẫn', copy_ext_path, variant='outline', padx=12, pady=6).pack(side='left')
 
-    # Card 2: Chrome / Edge installation & pinning
+    # Card 2: Separate Microsoft Edge / Google Chrome step selector
     steps_card = make_card(tk, body, padx=16, pady=12)
     steps_card.pack(fill='x', pady=(0, 10))
-    tk.Label(steps_card, text='Bước 2–3 · Cài vào Chrome hoặc Microsoft Edge và ghim lên thanh công cụ', font=FONTS['section'],
+    tk.Label(steps_card, text='Bước 2–3 · Cài tiện ích lên trình duyệt và ghim biểu tượng', font=FONTS['section'],
              fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 6))
-    instructions = [
-        '1. Mở trình duyệt của con và gõ vào thanh địa chỉ: chrome://extensions (Chrome) hoặc edge://extensions (Microsoft Edge).',
-        '2. Bật công tắc "Chế độ dành cho nhà phát triển" (Developer mode) ở góc trên/trái.',
-        '3. Nhấn "Tải tiện ích đã giải nén" (Load unpacked) rồi dán hoặc chọn thư mục tiện ích ở Bước 1.',
-        '4. Nhấn biểu tượng mảnh ghép (Extensions) trên thanh công cụ trình duyệt và nhấn biểu tượng Ghim (Pin) cạnh "OpenGuard Kids" để luôn nhìn thấy trạng thái.',
-    ]
-    for line in instructions:
-        tk.Label(steps_card, text=line, font=FONTS['body'], fg=COLORS['text_primary'],
-                 bg=COLORS['surface'], wraplength=650, justify='left').pack(anchor='w', pady=2)
+
+    browser_choice = {'name': 'edge'}
+    browser_bar = tk.Frame(steps_card, bg=COLORS['surface'])
+    browser_bar.pack(anchor='w', pady=(0, 8))
+    browser_steps_host = tk.Frame(steps_card, bg=COLORS['surface'])
+    browser_steps_host.pack(fill='x')
+
+    BROWSER_STEPS = {
+        'edge': [
+            '1. Mở Microsoft Edge, gõ edge://extensions vào thanh địa chỉ rồi nhấn Enter.',
+            '2. Bật công tắc "Developer mode" (Chế độ nhà phát triển) ở cột bên trái.',
+            '3. Nhấn "Load unpacked" (Tải tiện ích đã giải nén) và chọn đúng thư mục ở Bước 1 (thư mục chứa tệp manifest.json).',
+            '4. Nhấn biểu tượng mảnh ghép (Extensions) trên thanh công cụ Edge và bật biểu tượng con mắt để luôn hiện chiếc khiên OpenGuard Kids.',
+        ],
+        'chrome': [
+            '1. Mở Google Chrome, gõ chrome://extensions vào thanh địa chỉ rồi nhấn Enter.',
+            '2. Bật công tắc "Developer mode" (Chế độ dành cho nhà phát triển) ở góc trên bên phải.',
+            '3. Nhấn "Load unpacked" (Tải tiện ích đã giải nén) và chọn đúng thư mục ở Bước 1 (thư mục chứa tệp manifest.json).',
+            '4. Nhấn biểu tượng mảnh ghép (Extensions) trên thanh công cụ Chrome rồi nhấn nút Ghim (Pin) cạnh "OpenGuard Kids".',
+        ],
+    }
+
+    def render_browser_steps() -> None:
+        for w in browser_bar.winfo_children():
+            w.destroy()
+        for w in browser_steps_host.winfo_children():
+            w.destroy()
+        make_button(
+            tk, browser_bar, 'Microsoft Edge',
+            lambda: (browser_choice.__setitem__('name', 'edge'), render_browser_steps()),
+            variant='primary' if browser_choice['name'] == 'edge' else 'outline',
+            padx=12, pady=4,
+        ).pack(side='left', padx=(0, 8))
+        make_button(
+            tk, browser_bar, 'Google Chrome',
+            lambda: (browser_choice.__setitem__('name', 'chrome'), render_browser_steps()),
+            variant='primary' if browser_choice['name'] == 'chrome' else 'outline',
+            padx=12, pady=4,
+        ).pack(side='left')
+        for line in BROWSER_STEPS[browser_choice['name']]:
+            tk.Label(browser_steps_host, text=line, font=FONTS['body'], fg=COLORS['text_primary'],
+                     bg=COLORS['surface'], wraplength=650, justify='left').pack(anchor='w', pady=2)
+
+    render_browser_steps()
 
     # Card 3: Connect to Góc của con & verify status
     conn_card = make_card(tk, body, padx=16, pady=12)
@@ -284,10 +320,13 @@ def launch_extension_guide(
                         )
                         return
                     fp = str(info.get('fingerprint') or '')
+                    sha1_win = read_ca_windows_sha1(Path(info['ca_path']))
+                    sha1_line = f'\n\nMã Windows Thumbprint (SHA-1): {sha1_win}' if sha1_win else ''
                     if not messagebox.askyesno(
                         'Xác nhận tin cậy chứng chỉ gia đình',
                         'Chỉ tiếp tục nếu bạn đã đối chiếu dấu vân tay SHA-256 dưới đây khớp với màn hình Bảng điều khiển Phụ huynh:\n\n'
-                        f'{fp}\n\n'
+                        f'{fp}{sha1_line}\n\n'
+                        'Lưu ý: Windows hiển thị mã SHA-1 còn OpenGuard Kids hiển thị SHA-256 của cùng một chứng chỉ.\n'
                         'Cài chứng chỉ này vào kho tin cậy Windows (trình gỡ cài đặt sẽ tự xóa khi gỡ OGK)?',
                     ):
                         return
@@ -349,9 +388,10 @@ def launch_extension_guide(
     tk.Label(
         note_card,
         text=(
-            'Để bảo vệ an toàn, mã xác thực tiện ích chỉ lưu trong bộ nhớ phiên trình duyệt (tối đa 12 giờ) và không lưu lâu dài trên ổ đĩa. '
-            'Khi mở lại trình duyệt, biểu tượng sẽ hiện "Chưa kết nối": hãy nhấn biểu tượng tiện ích → nhấn "Mở Góc của con để kết nối lại" rồi nhập mã PIN.\n'
-            'Lưu ý: Bộ lọc DNS (127.0.0.1:53) và đếm thời gian sử dụng ở mức hệ thống vẫn luôn bảo vệ độc lập kể cả khi tiện ích chưa kết nối.'
+            '• Khi nào hoàn tất thực sự? Khi biểu tượng chiếc khiên hiển thị nhãn xanh "Đang bảo vệ · Đã đồng bộ quy tắc" (có kèm số phiên bản quy tắc).\n'
+            '• Sau khi khởi động lại trình duyệt hoặc hết phiên 12 giờ: mã xác thực chỉ lưu trong bộ nhớ phiên nên tiện ích sẽ hiện "Chưa kết nối". Nhấn biểu tượng tiện ích → "Mở Góc của con" → nhập mã PIN.\n'
+            '• Nếu địa chỉ IP máy chủ gia đình thay đổi: nhấn biểu tượng tiện ích → "Đổi địa chỉ máy chủ đã lưu", rồi kết nối lại từ trang Góc của con mới.\n'
+            '• Lưu ý quan trọng: Bảo vệ cốt lõi của OpenGuard Kids Agent (lọc DNS & đếm thời gian trên máy tính) vẫn hoạt động độc lập kể cả khi tiện ích chưa kết nối.'
         ),
         font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=650, justify='left',
     ).pack(anchor='w')

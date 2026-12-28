@@ -214,6 +214,34 @@ def firewall_rule_name(port: int) -> str:
     return f'{FIREWALL_RULE_PREFIX}{int(port)})'
 
 
+def _win_subprocess_kwargs(run_cmd) -> dict:
+    """Suppress empty console window flash on Windows when invoking built-in subprocess.run."""
+    if os.name == 'nt' and run_cmd is subprocess.run:
+        return {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+    return {}
+
+
+def read_cert_fingerprints(cert_path: Path) -> dict[str, str]:
+    """Read SHA-256 and Windows-style SHA-1 thumbprints from a PEM certificate (public data only)."""
+    path = Path(cert_path)
+    if not path.is_file():
+        return {'sha256_colon': '', 'sha1_colon': '', 'sha1_grouped': ''}
+    try:
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        sha256_hex = cert.fingerprint(hashes.SHA256()).hex()
+        sha1_hex = cert.fingerprint(hashes.SHA1()).hex().upper()
+        sha256_colon = ':'.join(sha256_hex[i:i + 2] for i in range(0, len(sha256_hex), 2))
+        sha1_colon = ':'.join(sha1_hex[i:i + 2] for i in range(0, len(sha1_hex), 2))
+        sha1_grouped = ' '.join(sha1_hex[i:i + 8] for i in range(0, len(sha1_hex), 8))
+        return {
+            'sha256_colon': sha256_colon,
+            'sha1_colon': sha1_colon,
+            'sha1_grouped': sha1_grouped,
+        }
+    except Exception:
+        return {'sha256_colon': '', 'sha1_colon': '', 'sha1_grouped': ''}
+
+
 def check_windows_firewall_rule(port: int, *, run_cmd=subprocess.run, is_windows_override: bool | None = None) -> str:
     """Return 'allowed', 'missing', 'unknown', or 'not_applicable'."""
     on_windows = (os.name == 'nt') if is_windows_override is None else bool(is_windows_override)
@@ -224,6 +252,7 @@ def check_windows_firewall_rule(port: int, *, run_cmd=subprocess.run, is_windows
         proc = run_cmd(
             ['netsh.exe', 'advfirewall', 'firewall', 'show', 'rule', f'name={rule_name}'],
             capture_output=True, text=True, timeout=8, check=False,
+            **_win_subprocess_kwargs(run_cmd),
         )
         return 'allowed' if getattr(proc, 'returncode', 1) == 0 else 'missing'
     except Exception:
@@ -352,6 +381,7 @@ def check_server_cert_trusted_windows(
         proc = run_cmd(
             ['certutil.exe', '-user', '-verifystore', 'Root', thumbprint],
             capture_output=True, text=True, timeout=15, check=False,
+            **_win_subprocess_kwargs(run_cmd),
         )
         if getattr(proc, 'returncode', 1) != 0:
             return 'not_trusted'
@@ -389,6 +419,7 @@ def install_server_cert_current_user_windows(
         proc = run_cmd(
             ['certutil.exe', '-user', '-addstore', '-f', 'Root', str(path)],
             capture_output=True, text=True, timeout=timeout_seconds, check=False,
+            **_win_subprocess_kwargs(run_cmd),
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(

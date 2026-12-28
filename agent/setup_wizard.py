@@ -285,6 +285,22 @@ def extract_public_trust_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, Path
         raise
 
 
+def _win_no_window_kwargs(run_cmd) -> dict:
+    if os.name == 'nt' and run_cmd is subprocess.run:
+        return {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+    return {}
+
+
+def read_ca_windows_sha1(ca_file: Path) -> str:
+    """Return Windows-formatted uppercase grouped SHA-1 thumbprint for a PEM certificate."""
+    try:
+        cert = x509.load_pem_x509_certificate(Path(ca_file).read_bytes())
+        h = cert.fingerprint(hashes.SHA1()).hex().upper()
+        return ' '.join(h[i:i + 8] for i in range(0, len(h), 8))
+    except Exception:
+        return ''
+
+
 def is_cert_trusted_in_windows_stores(
     ca_file: Path,
     *,
@@ -308,7 +324,7 @@ def is_cert_trusted_in_windows_stores(
         ['certutil.exe', '-user', '-verifystore', 'Root', thumbprint_sha1],
     ):
         try:
-            probe = run_cmd(args, check=False, capture_output=True, text=True)
+            probe = run_cmd(args, check=False, capture_output=True, text=True, **_win_no_window_kwargs(run_cmd))
             if getattr(probe, 'returncode', 1) == 0:
                 return True
         except Exception:
@@ -1068,6 +1084,7 @@ def launch_tk_wizard(
 
         if summary is not None:
             safety = format_safety_code(summary.certificate_sha256)
+            win_sha1 = read_ca_windows_sha1(summary.ca_file)
             sc_box = tk.Frame(card, bg=COLORS['primary_soft'], padx=14, pady=10,
                               highlightthickness=1, highlightbackground=COLORS['primary_outline'])
             sc_box.pack(fill='x', pady=(0, 10))
@@ -1078,16 +1095,48 @@ def launch_tk_wizard(
 
             fp_box = tk.Frame(card, bg=COLORS['subtle'], padx=12, pady=10,
                               highlightthickness=1, highlightbackground=COLORS['border_subtle'])
-            fp_box.pack(fill='x', pady=(0, 12))
-            tk.Label(fp_box, text='Vân tay chứng chỉ TLS đầy đủ (SHA-256):', font=FONTS['caption'],
-                     fg=COLORS['text_secondary'], bg=COLORS['subtle']).pack(anchor='w')
+            fp_box.pack(fill='x', pady=(0, 10))
+            fp_head = tk.Frame(fp_box, bg=COLORS['subtle'])
+            fp_head.pack(fill='x')
+            tk.Label(fp_head, text='Vân tay chứng chỉ TLS đầy đủ (SHA-256):', font=FONTS['caption'],
+                     fg=COLORS['text_secondary'], bg=COLORS['subtle']).pack(side='left')
+
+            def copy_child_fp() -> None:
+                root.clipboard_clear()
+                root.clipboard_append(summary.certificate_fingerprint)
+                messagebox.showinfo('Đã sao chép', 'Đã sao chép vân tay chứng chỉ SHA-256 đầy đủ.')
+
+            make_button(tk, fp_head, 'Sao chép SHA-256', copy_child_fp, variant='outline', padx=8, pady=2).pack(side='right')
             tk.Label(fp_box, text=summary.certificate_fingerprint, font=FONTS['mono'],
-                     fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=640, justify='left').pack(anchor='w', pady=(2, 6))
+                     fg=COLORS['text_primary'], bg=COLORS['subtle'], wraplength=640, justify='left').pack(anchor='w', pady=(4, 4))
+
+            # Progressive disclosure for low-level SPKI & signing key metadata
+            tech_box = tk.Frame(fp_box, bg=COLORS['subtle'])
+            if win_sha1:
+                tk.Label(tech_box, text=f'Windows Thumbprint (SHA-1): {win_sha1}', font=FONTS['caption'],
+                         fg=COLORS['text_secondary'], bg=COLORS['subtle'], wraplength=630, justify='left').pack(anchor='w')
             tk.Label(
-                fp_box,
+                tech_box,
                 text=f'SPKI Pin: {", ".join(summary.tls_pins)}   ·   Khóa ký: {", ".join(summary.signing_key_ids)}',
-                font=FONTS['caption'], fg=COLORS['text_muted'], bg=COLORS['subtle'], wraplength=640, justify='left',
+                font=FONTS['caption'], fg=COLORS['text_muted'], bg=COLORS['subtle'], wraplength=630, justify='left',
             ).pack(anchor='w')
+            tech_state = {'open': False}
+
+            def toggle_step2_tech() -> None:
+                tech_state['open'] = not tech_state['open']
+                if tech_state['open']:
+                    tech_btn.configure(text='▼ Ẩn chi tiết kỹ thuật (SHA-1 Windows, SPKI Pin & khóa ký)')
+                    tech_box.pack(fill='x', pady=(4, 0))
+                else:
+                    tech_btn.configure(text='▶ Chi tiết kỹ thuật nâng cao (SHA-1 Windows, SPKI Pin & khóa ký)')
+                    tech_box.pack_forget()
+
+            tech_btn = tk.Button(
+                fp_box, text='▶ Chi tiết kỹ thuật nâng cao (SHA-1 Windows, SPKI Pin & khóa ký)',
+                command=toggle_step2_tech, font=FONTS['caption'], fg=COLORS['primary'],
+                bg=COLORS['subtle'], bd=0, relief='flat', cursor='hand2', anchor='w',
+            )
+            tech_btn.pack(anchor='w', pady=(4, 0))
 
         tk.Checkbutton(
             card,
@@ -1134,9 +1183,16 @@ def launch_tk_wizard(
                 if not fp_confirm_var.get():
                     messagebox.showwarning('Chưa xác nhận SHA-256', 'Hãy tích xác nhận đối chiếu SHA-256 trước khi tin cậy chứng chỉ.')
                     return
+                sha1_val = read_ca_windows_sha1(summary.ca_file)
+                sha1_hint = (
+                    f'\n• Mã Thumbprint (SHA-1) tương ứng trên Windows: {sha1_val}\n'
+                    if sha1_val else ''
+                )
                 if not messagebox.askyesno(
                     'Xác nhận cài đặt chứng chỉ gia đình',
-                    f'Cài đặt chứng chỉ máy chủ gia đình (SHA-256: {summary.certificate_fingerprint[:23]}…) vào kho chứng chỉ Windows?',
+                    f'Cài đặt chứng chỉ máy chủ gia đình vào kho chứng chỉ Windows?\n\n'
+                    f'• Vân tay SHA-256: {summary.certificate_fingerprint[:23]}…{sha1_hint}\n'
+                    'Lưu ý: Windows hiển thị mã SHA-1 còn OpenGuard Kids hiển thị SHA-256 của cùng một chứng chỉ.',
                 ):
                     return
                 try:
@@ -1422,7 +1478,7 @@ def launch_tk_wizard(
             trigger_health_check()
         else:
             tone_map = {
-                'healthy': ('success', 'Bảo vệ hoạt động đầy đủ'),
+                'healthy': ('success', 'Bảo vệ cốt lõi đã sẵn sàng'),
                 'incomplete': ('warning', 'Chưa hoàn tất toàn bộ'),
                 'degraded': ('danger', 'Cần khắc phục'),
                 'unknown': ('neutral', 'Chưa xác minh đầy đủ'),
@@ -1430,7 +1486,7 @@ def launch_tk_wizard(
             tone, badge_lbl = tone_map.get(report.overall_status, ('neutral', 'Chưa xác minh'))
             top_row = tk.Frame(banner, bg=COLORS['surface'])
             top_row.pack(fill='x')
-            tk.Label(top_row, text='Kết quả kiểm tra sức khỏe thực tế (5 hạng mục)', font=FONTS['section'],
+            tk.Label(top_row, text='Kiểm tra bảo vệ cốt lõi trên máy tính (5 hạng mục)', font=FONTS['section'],
                      fg=COLORS['text_primary'], bg=COLORS['surface']).pack(side='left')
             StatusPill(tk, top_row, badge_lbl, tone=tone).pack(side='right')
             tk.Label(banner, text=report.overall_summary, font=FONTS['body'],
@@ -1459,9 +1515,49 @@ def launch_tk_wizard(
                     tk.Label(row, text=f'→ {item.action_hint}', font=FONTS['caption'],
                              fg=COLORS['primary'], bg=COLORS['surface'], wraplength=650, justify='left').pack(anchor='w')
 
+            # Distinct next-step card: Browser Extension & Child Portal (never conflated with core 5/5 health!)
+            next_card = make_card(tk, body, padx=16, pady=12)
+            next_card.pack(fill='x', pady=(0, 10))
+            tk.Label(next_card, text='Bước tiếp theo (tùy chọn nâng cao): Tiện ích Trình duyệt & Góc của con', font=FONTS['section'],
+                     fg=COLORS['text_primary'], bg=COLORS['surface']).pack(anchor='w', pady=(0, 4))
+            tk.Label(
+                next_card,
+                text=(
+                    '5 hạng mục trên xác nhận bảo vệ cốt lõi ở mức máy tính (lọc DNS & thời gian sử dụng). '
+                    'Để chặn trang web trong bộ nhớ đệm trình duyệt và hiển thị trang thông báo chặn thân thiện, hãy cài Tiện ích Trình duyệt trên Chrome/Edge.'
+                ),
+                font=FONTS['caption'], fg=COLORS['text_secondary'], bg=COLORS['surface'], wraplength=650, justify='left',
+            ).pack(anchor='w', pady=(0, 10))
+
+            def open_ext_guide() -> None:
+                threading.Thread(
+                    target=lambda: subprocess.Popen(
+                        [sys.executable, 'extension-guide', '--data-dir', str(target_data_dir)]
+                        if getattr(sys, 'frozen', False)
+                        else [sys.executable, '-m', 'agent.extension_guide', '--data-dir', str(target_data_dir)]
+                    ),
+                    daemon=True,
+                ).start()
+
+            next_btns = tk.Frame(next_card, bg=COLORS['surface'])
+            next_btns.pack(anchor='w')
+            make_button(tk, next_btns, 'Cài đặt Tiện ích Trình duyệt (Chrome / Edge)', open_ext_guide,
+                        variant='primary', padx=14, pady=6).pack(side='left', padx=(0, 8))
+
+            res = state.get('last_result') or {}
+            dev_id = res.get('device_id')
+            parsed = urlsplit(url_var.get().strip())
+            if dev_id and parsed.scheme == 'https' and parsed.netloc:
+                child_url = f'https://{parsed.netloc}/child/?device_id={dev_id}'
+                make_button(
+                    tk, next_btns, 'Mở Góc của con',
+                    lambda u=child_url: webbrowser.open(u),
+                    variant='soft', padx=14, pady=6,
+                ).pack(side='left')
+
             tools_row = tk.Frame(body, bg=COLORS['canvas'])
             tools_row.pack(fill='x', pady=(0, 8))
-            make_button(tk, tools_row, 'Kiểm tra lại', trigger_health_check, variant='soft', padx=14, pady=6).pack(side='left', padx=(0, 8))
+            make_button(tk, tools_row, 'Kiểm tra lại', trigger_health_check, variant='outline', padx=12, pady=5).pack(side='left', padx=(0, 8))
 
             def save_diag() -> None:
                 out = filedialog.asksaveasfilename(
@@ -1475,31 +1571,7 @@ def launch_tk_wizard(
                 Path(out).write_text(export_redacted_diagnostics(target_data_dir, report), encoding='utf-8')
                 messagebox.showinfo('Đã xuất nhật ký', f'Đã lưu nhật ký chẩn đoán (đã ẩn toàn bộ khóa & mã bí mật) tại:\n{out}')
 
-            make_button(tk, tools_row, 'Xuất nhật ký chẩn đoán', save_diag, variant='outline', padx=14, pady=6).pack(side='left', padx=(0, 8))
-
-            def open_ext_guide() -> None:
-                from agent.extension_guide import launch_extension_guide
-                threading.Thread(
-                    target=lambda: subprocess.Popen(
-                        [sys.executable, 'extension-guide', '--data-dir', str(target_data_dir)]
-                        if getattr(sys, 'frozen', False)
-                        else [sys.executable, '-m', 'agent.extension_guide', '--data-dir', str(target_data_dir)]
-                    ),
-                    daemon=True,
-                ).start()
-
-            make_button(tk, tools_row, 'Cài Tiện ích Trình duyệt', open_ext_guide, variant='outline', padx=14, pady=6).pack(side='left', padx=(0, 8))
-
-            res = state.get('last_result') or {}
-            dev_id = res.get('device_id')
-            parsed = urlsplit(url_var.get().strip())
-            if dev_id and parsed.scheme == 'https' and parsed.netloc:
-                child_url = f'https://{parsed.netloc}/child/?device_id={dev_id}'
-                make_button(
-                    tk, tools_row, 'Mở Góc của con',
-                    lambda u=child_url: webbrowser.open(u),
-                    variant='outline', padx=14, pady=6,
-                ).pack(side='left')
+            make_button(tk, tools_row, 'Xuất nhật ký chẩn đoán', save_diag, variant='outline', padx=12, pady=5).pack(side='left')
 
         back_btn.pack(side='right', padx=(0, 8))
         back_btn.configure(command=lambda: (state.__setitem__('step', 3), render_step()))
