@@ -18,25 +18,25 @@ const reasons = {
     ],
     ask: [
         blockTerms.askRequired || "Trang này cần xin phép",
-        "Em có thể gửi yêu cầu để bố mẹ xem và mở quyền truy cập.",
+        "Con có thể gửi yêu cầu để bố mẹ xem và mở quyền truy cập.",
         "Gửi yêu cầu xin phép",
         { label: "Cần xin phép", cls: "ogk-badge-warning" },
     ],
     expired: [
         blockTerms.siteQuotaExhausted || "Trang web đã hết thời gian hôm nay",
-        "Em đã dùng hết thời gian cho phép của trang web này hôm nay.",
+        "Con đã dùng hết thời gian cho phép của trang web này hôm nay.",
         "Xin thêm thời gian",
         { label: "Hết thời gian", cls: "ogk-badge-warning" },
     ],
     daily: [
         blockTerms.quotaExhausted || "Đã hết thời gian sử dụng hôm nay",
-        "Em đã dùng hết thời gian máy tính trong ngày. Em có thể xin thêm giờ từ bố mẹ.",
+        "Con đã dùng hết thời gian máy tính trong ngày. Con có thể xin thêm giờ từ bố mẹ.",
         "Xin thêm thời gian",
         { label: "Hết thời gian", cls: "ogk-badge-warning" },
     ],
     curfew: [
         blockTerms.curfewActive || "Đang ngoài khung giờ cho phép",
-        "Hiện chưa đến khung giờ dùng máy. Em có thể quay lại khi đến giờ cho phép.",
+        "Hiện chưa đến khung giờ dùng máy. Con có thể quay lại khi đến giờ cho phép.",
         null,
         { label: "Ngoài khung giờ", cls: "ogk-badge-primary" },
     ],
@@ -93,7 +93,7 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
             parts.push(`${blockTerms.ruleAuthorLabel || "Người đặt quy tắc"}: ${context.author}`);
         }
         if (context.still_blocked === false) {
-            parts.push("Quy tắc mới đã cho phép trang web này — em có thể thử mở lại.");
+            parts.push("Quy tắc mới đã cho phép trang web này — con có thể thử mở lại.");
         }
         if (parts.length) {
             meta.textContent = parts.join(" · ");
@@ -102,9 +102,14 @@ chrome.runtime.sendMessage({ type: "blocked-page", kind, host }).then(context =>
     }
     if (context.used_seconds != null && ["expired", "daily"].includes(kind)) {
         const used = document.getElementById("used");
-        const minutes = Math.floor(context.used_seconds / 60);
-        const seconds = context.used_seconds % 60;
-        used.textContent = `Đã dùng ${minutes} phút${seconds ? " " + seconds + " giây" : ""} hôm nay.`;
+        const totalSec = Math.max(0, Math.round(Number(context.used_seconds) || 0));
+        const hours = Math.floor(totalSec / 3600);
+        const minutes = Math.floor((totalSec % 3600) / 60);
+        const seconds = totalSec % 60;
+        const label = hours > 0
+            ? (minutes > 0 ? `${hours} giờ ${minutes} phút` : `${hours} giờ`)
+            : (minutes > 0 ? `${minutes} phút${seconds ? ` ${seconds} giây` : ""}` : `${seconds} giây`);
+        used.textContent = `Đã dùng ${label} hôm nay.`;
         used.hidden = false;
     }
     if (isV1 && host) {

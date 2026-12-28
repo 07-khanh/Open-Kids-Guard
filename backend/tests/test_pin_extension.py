@@ -147,8 +147,11 @@ def test_extension_notice_reads_are_device_scoped_and_do_not_expose_activity_rep
     parent = login(client)
     first, _ = enroll(client, ids, parent)
     second, _ = enroll(client, ids, parent)
+    first_policy = None
     for tokens in (first, second):
         policy = publish(client, ids, tokens, parent)['policy']
+        if tokens is first:
+            first_policy = policy
         events = [dict(ts=service.stamp().isoformat(), device_id=tokens['device_id'], child_id=ids['child'],
             type=kind, subject=subject, duration_sec=0, policy_id=policy['policy_id'])
             for kind, subject in [('blocked_domain', 'blocked.example'), ('app_start', 'private.exe')]]
@@ -162,6 +165,30 @@ def test_extension_notice_reads_are_device_scoped_and_do_not_expose_activity_rep
     assert len(rows) == 1
     assert rows[0]['device_id'] == first['device_id'] and rows[0]['type'] == 'blocked_domain'
     assert rows[0]['subject'] == 'blocked.example'
+    assert rows[0].get('delivery_id')
+
+    # Phase 4B.4: ?source=browser_navigation returns ONLY confirmed browser blocks (never DNS bursts or blocked_app).
+    dns_batch = client.post('/api/v1/events/batch', headers=bearer(first), json={
+        'batch_id': str(uuid4()), 'device_id': first['device_id'], 'child_id': ids['child'],
+        'events': [
+            {'idempotency_key': str(uuid4()), 'block_source': 'dns_filter', 'event': dict(
+                ts=service.stamp().isoformat(), device_id=first['device_id'], child_id=ids['child'],
+                type='blocked_domain', subject='dns-noise.example', duration_sec=0, policy_id=first_policy['policy_id'])},
+            {'idempotency_key': str(uuid4()), 'event': dict(
+                ts=service.stamp().isoformat(), device_id=first['device_id'], child_id=ids['child'],
+                type='blocked_app', subject='putty.exe', duration_sec=0, policy_id=first_policy['policy_id'])},
+        ],
+    })
+    assert dns_batch.status_code == 200, dns_batch.text
+    nav_res = client.post('/api/v1/extension/blocked-navigation', headers=headers,
+                          json={'domain': 'reddit.com', 'kind': 'blocked'})
+    assert nav_res.status_code == 204
+    nav_rows = client.get('/api/v1/extension/notices?source=browser_navigation', headers=headers).json()
+    assert len(nav_rows) == 1
+    assert nav_rows[0]['subject'] == 'reddit.com'
+    assert nav_rows[0]['source'] == 'browser_navigation'
+    assert nav_rows[0]['device_id'] == first['device_id']
+    assert nav_rows[0].get('delivery_id')
 
 
 def test_extension_policy_scope_headers_budget_and_cross_language_parity(server, monkeypatch):

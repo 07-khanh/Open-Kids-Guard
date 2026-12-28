@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>OpenGuard Kids · Trạng thái bảo vệ trình duyệt</title>
+    <title>OpenGuard Kids · Bảo vệ trình duyệt</title>
     <link rel="stylesheet" href="tokens.css">
     <link rel="stylesheet" href="notices.css">
 </head>
@@ -19,20 +19,44 @@
     </header>
 
     <main class="popup-main">
-        <div class="ogk-card popup-status-card">
-            <div id="badge" class="ogk-badge ogk-badge-neutral">Đang kiểm tra…</div>
-            <p id="status" class="popup-status-text">Đang kiểm tra trạng thái kết nối…</p>
-            <p id="detail" class="ogk-callout popup-detail"></p>
-            <a id="reconnect" class="ogk-btn ogk-btn-primary popup-action" target="_blank" rel="noopener" hidden>Mở Góc của con để kết nối lại</a>
-            <button id="reset-origin" type="button" class="ogk-btn ogk-btn-secondary popup-action" hidden>Đổi địa chỉ máy chủ đã lưu</button>
-            <p id="agent-note" class="popup-agent-note">OpenGuard Kids Agent trên máy tính chạy tách biệt với tiện ích này — xem trạng thái máy tính trong Góc của con.</p>
-        </div>
+        <section id="status-card" class="ogk-card popup-status-card" data-tone="neutral" aria-live="polite">
+            <div class="popup-status-row">
+                <span id="status-icon" class="popup-status-icon" aria-hidden="true"></span>
+                <div class="popup-status-copy">
+                    <div id="badge" class="popup-status-title">Đang kiểm tra…</div>
+                    <p id="status" class="popup-status-sub"></p>
+                </div>
+            </div>
+            <p id="detail" class="popup-status-note" hidden></p>
+            <button id="reset-origin" type="button" class="ogk-btn popup-secondary-action" hidden>Đổi địa chỉ máy chủ đã lưu</button>
+        </section>
+
+        <section id="safety-strip" class="ogk-card popup-safety-strip" aria-label="Trang học tập và hỗ trợ an toàn" hidden>
+            <div class="popup-safety-item">
+                <span class="popup-safety-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
+                </span>
+                <span class="popup-safety-label">Trang học tập &amp; an toàn</span>
+                <span class="popup-safety-value">Luôn mở</span>
+            </div>
+            <div class="popup-safety-item">
+                <span class="popup-safety-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                </span>
+                <span class="popup-safety-label">Hỗ trợ trẻ em</span>
+                <span class="popup-safety-value">111</span>
+            </div>
+        </section>
 
         <section id="notices-section" class="popup-notices" hidden>
-            <h2 class="popup-section-title">Thông báo chặn gần đây</h2>
-            <div id="notices" class="popup-notice-list"></div>
+            <h2 class="popup-section-title">Trang web bị chặn gần đây</h2>
+            <div id="notices" class="ogk-card popup-notice-list"></div>
         </section>
     </main>
+
+    <footer id="popup-footer" class="popup-footer" hidden>
+        <a id="reconnect" class="ogk-btn ogk-btn-primary popup-portal-btn" target="_blank" rel="noopener">Mở Góc của con</a>
+    </footer>
 
     <script src="ogk-design.js"></script>
     <script src="notices.js"></script>

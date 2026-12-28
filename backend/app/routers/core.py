@@ -170,11 +170,26 @@ def extension_policy_view(request: Request, response: Response,
 
 
 @router.get('/extension/notices')
-def extension_notices(device=Depends(auth.read_extension), db=Depends(auth.read_transaction)):
+def extension_notices(source: Literal['browser_navigation', 'dns_filter'] | None = None,
+                      device=Depends(auth.read_extension), db=Depends(auth.read_transaction)):
     # Only block notices for this device, never sibling reports or policy controls.
-    return [json.loads(row.canonical) for row in db.query(m.Activity).filter(
-        m.Activity.device_id == device.id, m.Activity.type.in_(['blocked_app', 'blocked_domain'])).order_by(
-        m.Activity.ts.desc()).limit(20)]
+    query = (
+        db.query(m.Activity, m.ActivityMetadata.source)
+        .outerjoin(m.ActivityMetadata, m.ActivityMetadata.delivery_id == m.Activity.delivery_id)
+        .filter(m.Activity.device_id == device.id)
+    )
+    if source is not None:
+        query = query.filter(m.Activity.type == 'blocked_domain', m.ActivityMetadata.source == source)
+    else:
+        query = query.filter(m.Activity.type.in_(['blocked_app', 'blocked_domain']))
+    results = []
+    for row, meta_source in query.order_by(m.Activity.ts.desc()).limit(30):
+        item = json.loads(row.canonical)
+        item['delivery_id'] = row.delivery_id
+        if meta_source is not None:
+            item['source'] = meta_source
+        results.append(item)
+    return results
 
 
 @router.post('/extension/blocked-navigation', status_code=204)

@@ -666,21 +666,20 @@ test('F-P1-14: notices render item.ts & blocked_app, offline fetch never starves
     });
     assert.match(byId['#reconnect'].href, /device_id=11111111-1111-1111-1111-111111111111/);
 
-    // Connected notices render item.ts timestamp AND distinguish blocked_app vs blocked_domain
+    // Connected notices render browser-observed blocked_domain timestamps and exclude desktop blocked_app / DNS rows
     await runNotices({
         statusResp: {state: 'connected', device_id: '11111111-1111-1111-1111-111111111111', expires_at: '2026-12-31T10:00:00Z'},
         trackingObj: {protocol: 'v1', origin: 'https://192.168.1.10:8008', token: 'a'.repeat(43)},
         noticeRows: [
-            {ts: '2026-12-24T09:15:00Z', type: 'blocked_app', subject: 'game.exe'},
-            {ts: '2026-12-24T09:20:00Z', type: 'blocked_domain', subject: 'game.example'},
+            {delivery_id: 'd-app', ts: '2026-12-24T09:15:00Z', type: 'blocked_app', subject: 'game.exe'},
+            {delivery_id: 'd-dns', ts: '2026-12-24T09:18:00Z', type: 'blocked_domain', source: 'dns_filter', subject: 'dns-only.example'},
+            {delivery_id: 'd-nav', ts: '2026-12-24T09:20:00Z', type: 'blocked_domain', source: 'browser_navigation', subject: 'game.example'},
         ],
     });
-    assert.equal(byId['#notices'].children.length, 2);
-    const appMeta = byId['#notices'].children[0].children[1].textContent;
-    const domMeta = byId['#notices'].children[1].children[1].textContent;
-    assert.match(appMeta, /\d{2}\/\d{2}, \d{2}:\d{2}/, 'notices.js must render item.ts timestamp');
-    assert.match(appMeta, /Ứng dụng/, 'notices.js must label blocked_app distinctly from blocked websites');
-    assert.match(domMeta, /\d{2}\/\d{2}, \d{2}:\d{2}/);
+    assert.equal(byId['#notices'].children.length, 1);
+    const navRow = byId['#notices'].children[0];
+    assert.equal(navRow.children[1].children[0].textContent, 'game.example');
+    assert.match(navRow.children[2].textContent, /\d{2}\/\d{2}, \d{2}:\d{2}/, 'notices.js must render item.ts timestamp');
 });
 
 test('Phase 8A D2/D3/D5: honest first-install status, stale-origin mismatch & popup reset, TLS/auth errors, and Agent separation', async () => {
@@ -784,11 +783,10 @@ test('Phase 8A D2/D3/D5: honest first-install status, stale-origin mismatch & po
         return {byId, sent};
     };
 
-    // First-time install: never mentions browser restart, hides reconnect & reset buttons, notes independent Agent protection.
+    // First-time install: never mentions browser restart, hides reconnect & reset buttons, keeps copy concise without Agent technical note.
     const pFresh = await runPopup({state: 'disconnected', reason: 'not_connected', last_origin: null, trusted_origin: null, managed_origin: null});
     assert.doesNotMatch(pFresh.byId['#detail'].textContent, /vừa khởi động lại/i);
     assert.match(pFresh.byId['#detail'].textContent, /địa chỉ HTTPS của máy chủ gia đình/i);
-    assert.match(pFresh.byId['#detail'].textContent, /Agent trên máy tính hoạt động độc lập/i);
     assert.equal(pFresh.byId['#reconnect'].hidden, true);
     assert.equal(pFresh.byId['#reset-origin'].hidden, true);
 
@@ -965,6 +963,143 @@ test('MT-04 & MT-05: blocked-page reports confirmed navigation block non-blockin
     const offlineCtx = await app.blockedPage('blocked', 'example.com');
     assert.equal(offlineCtx.protocol, 'v1');
     assert.equal(offlineCtx.still_blocked, true);
+});
+
+test('Phase 4B.4: compact popup states, browser-only history grouping/dedup, safety strip, portal link, and blocked-page voice', async () => {
+    const noticesHtml = readFileSync(path.join(extDir, 'notices.html'), 'utf8');
+    const blockedHtml = readFileSync(path.join(extDir, 'blocked.html'), 'utf8');
+    const blockedJs = readFileSync(path.join(extDir, 'blocked.js'), 'utf8');
+    const noticesSource = readFileSync(path.join(extDir, 'notices.js'), 'utf8');
+
+    // Static HTML/copy checks
+    assert.match(noticesHtml, /Trang web bị chặn gần đây/);
+    assert.match(noticesHtml, /Trang học tập &amp; an toàn/);
+    assert.match(noticesHtml, /Hỗ trợ trẻ em/);
+    assert.match(noticesHtml, /Mở Góc của con/);
+    assert.equal(noticesHtml.includes('chạy tách biệt với tiện ích này'), false);
+    assert.equal(noticesHtml.includes('id="agent-note"'), false);
+    assert.match(blockedHtml, /Con có thể xem quy tắc/);
+    assert.equal(blockedHtml.includes('Em có thể'), false);
+    assert.equal(blockedJs.includes('Em có thể'), false);
+    assert.equal(blockedJs.includes('Em đã dùng'), false);
+
+    const makeEl = (tag = 'div') => ({
+        tag, className: '', textContent: '', title: '', hidden: false, disabled: false, href: '',
+        attrs: {}, children: [], onclick: null,
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        append(...items) { this.children.push(...items); },
+        appendChild(item) { this.children.push(item); },
+        replaceChildren(...items) { this.children = [...items]; },
+    });
+
+    const runScenario = async ({statusResp, trackingObj = null, noticeRows = [], fetchStatus = 200, fetchReject = false}) => {
+        const fetchedUrls = [];
+        const byId = {
+            '#status-card': makeEl('section'), '#status-icon': makeEl('span'),
+            '#badge': makeEl('div'), '#status': makeEl('p'), '#detail': makeEl('p'),
+            '#safety-strip': makeEl('section'), '#reconnect': makeEl('a'), '#popup-footer': makeEl('footer'),
+            '#reset-origin': makeEl('button'), '#notices-section': makeEl('section'), '#notices': makeEl('div'),
+        };
+        const ctx = vm.createContext({
+            URL, Date, Promise, Array, String, Number, Set, Map,
+            document: {
+                querySelector: sel => byId[sel] || makeEl(),
+                createElement: tag => makeEl(tag),
+                createElementNS: (_ns, tag) => makeEl(tag),
+            },
+            chrome: {
+                runtime: {sendMessage: async () => statusResp},
+                storage: {session: {get: async () => ({tracking: trackingObj})}},
+            },
+            fetch: async url => {
+                fetchedUrls.push(String(url));
+                if (fetchReject) throw new Error('network down');
+                return {ok: fetchStatus >= 200 && fetchStatus < 300, status: fetchStatus, json: async () => noticeRows};
+            },
+            OGKDesign: {extensionBadges: {}, terminology: {categories: {}, brand: {childPortal: 'Góc của con'}}},
+        });
+        vm.runInContext(noticesSource, ctx);
+        for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r));
+        return {byId, fetchedUrls};
+    };
+
+    const farFutureIso = new Date(Date.now() + 5 * 86400 * 1000).toISOString();
+    const soonIso = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+    const tracking = {protocol: 'v1', origin: 'https://192.168.64.3:8008', token: 'a'.repeat(43), device_id: '11111111-1111-4111-8111-111111111111'};
+
+    // 1. Normal connected: "Đang bảo vệ" / "Đã đồng bộ quy tắc", no version, no expiry, portal link + safety strip,
+    //    distinct same-minute events grouped with ×2, duplicate delivery_id deduplicated, DNS/app excluded.
+    const normal = await runScenario({
+        statusResp: {state: 'connected', policy_version: 21, expires_at: farFutureIso, trusted_origin: tracking.origin, device_id: tracking.device_id, cached_page_protection: true},
+        trackingObj: tracking,
+        noticeRows: [
+            {delivery_id: 'ev-1', ts: '2026-12-28T17:14:10Z', type: 'blocked_domain', source: 'browser_navigation', subject: 'facebook.com'},
+            {delivery_id: 'ev-1', ts: '2026-12-28T17:14:10Z', type: 'blocked_domain', source: 'browser_navigation', subject: 'facebook.com'}, // exact duplicate ID -> dedup
+            {delivery_id: 'ev-2', ts: '2026-12-28T17:14:40Z', type: 'blocked_domain', source: 'browser_navigation', subject: 'facebook.com'}, // distinct event in same minute -> count 2
+            {delivery_id: 'ev-3', ts: '2026-12-28T17:10:00Z', type: 'blocked_domain', source: 'browser_navigation', subject: 'reddit.com'},
+            {delivery_id: 'ev-dns', ts: '2026-12-28T17:15:00Z', type: 'blocked_domain', source: 'dns_filter', subject: 'dns-noise.com'},
+            {delivery_id: 'ev-app', ts: '2026-12-28T17:15:05Z', type: 'blocked_app', subject: 'putty.exe'},
+        ],
+    });
+    assert.equal(normal.byId['#badge'].textContent, 'Đang bảo vệ');
+    assert.equal(normal.byId['#status'].textContent, 'Đã đồng bộ quy tắc');
+    assert.equal(normal.byId['#status-card'].attrs['data-tone'], 'success');
+    assert.equal(normal.byId['#detail'].hidden, true, 'Connected normal state must not display permanent expiry note');
+    assert.equal(normal.byId['#status'].textContent.includes('v21'), false);
+    assert.equal(normal.byId['#safety-strip'].hidden, false);
+    assert.equal(normal.byId['#reconnect'].hidden, false);
+    assert.equal(normal.byId['#reconnect'].textContent, 'Mở Góc của con');
+    assert.equal(normal.byId['#reconnect'].href, 'https://192.168.64.3:8008/child/?device_id=11111111-1111-4111-8111-111111111111');
+    assert.equal(normal.fetchedUrls[0], 'https://192.168.64.3:8008/api/v1/extension/notices?source=browser_navigation');
+    assert.equal(normal.byId['#notices'].children.length, 2, 'Only facebook.com (grouped ×2) and reddit.com should appear');
+    const fbRow = normal.byId['#notices'].children[0];
+    assert.equal(fbRow.children[1].children[0].textContent, 'facebook.com');
+    assert.equal(fbRow.children[1].children[1].textContent, '×2', 'Two distinct events for same domain must show ×2 count');
+    assert.equal(normal.byId['#notices'].children[1].children[1].children[0].textContent, 'reddit.com');
+
+    // 2. Expiring soon (<24h) shows offline expiry note even when connected
+    const expiringSoon = await runScenario({
+        statusResp: {state: 'connected', expires_at: soonIso, trusted_origin: tracking.origin, device_id: tracking.device_id, cached_page_protection: true},
+        trackingObj: tracking,
+        noticeRows: [],
+    });
+    assert.equal(expiringSoon.byId['#detail'].hidden, false);
+    assert.match(expiringSoon.byId['#detail'].textContent, /Hiệu lực ngoại tuyến đến/);
+    assert.match(expiringSoon.byId['#notices'].children[0].textContent, /Chưa có trang web nào bị chặn/);
+
+    // 3. Awaiting policy / syncing
+    const syncing = await runScenario({
+        statusResp: {state: 'awaiting_policy', trusted_origin: tracking.origin, device_id: tracking.device_id},
+        trackingObj: tracking,
+    });
+    assert.equal(syncing.byId['#badge'].textContent, 'Đang đồng bộ');
+    assert.equal(syncing.byId['#status-card'].attrs['data-tone'], 'primary');
+
+    // 4. Offline cached protection
+    const offline = await runScenario({
+        statusResp: {state: 'offline_cached', expires_at: farFutureIso, trusted_origin: tracking.origin, device_id: tracking.device_id, cached_page_protection: true},
+        trackingObj: tracking,
+    });
+    assert.equal(offline.byId['#badge'].textContent, 'Bảo vệ ngoại tuyến');
+    assert.equal(offline.byId['#status-card'].attrs['data-tone'], 'warning');
+    assert.match(offline.byId['#status'].textContent, /Hiệu lực đến/);
+    assert.equal(offline.byId['#notices-section'].hidden, false);
+
+    // 5. Expired offline policy -> "Cần kiểm tra"
+    const expired = await runScenario({
+        statusResp: {state: 'expired', trusted_origin: tracking.origin, device_id: tracking.device_id},
+    });
+    assert.equal(expired.byId['#badge'].textContent, 'Cần kiểm tra');
+    assert.equal(expired.byId['#status-card'].attrs['data-tone'], 'warning');
+
+    // 6. Auth error (401 on notices fetch) -> "Cần kiểm tra"
+    const auth401 = await runScenario({
+        statusResp: {state: 'connected', expires_at: farFutureIso, trusted_origin: tracking.origin, device_id: tracking.device_id, cached_page_protection: true},
+        trackingObj: tracking,
+        fetchStatus: 401,
+    });
+    assert.equal(auth401.byId['#badge'].textContent, 'Cần kiểm tra');
+    assert.equal(auth401.byId['#status-card'].attrs['data-tone'], 'danger');
 });
 
 

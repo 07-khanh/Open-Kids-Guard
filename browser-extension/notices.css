@@ -1,4 +1,4 @@
-/* OpenGuard Kids Browser Extension — Popup layout.
+/* OpenGuard Kids Browser Extension — Compact Popup Layout.
  * Consumes generated design tokens from ./tokens.css (source: design-system/tokens.json).
  */
 
@@ -6,105 +6,300 @@
   width: var(--layout-extension-popup);
   min-width: 320px;
   max-width: 100%;
-  padding: var(--space-md);
+  padding: 14px;
   background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  overflow-x: hidden;
 }
 
 .popup-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-md);
 }
 
 .popup-main {
   display: flex;
   flex-direction: column;
-  gap: var(--space-md);
+  gap: 10px;
+  min-width: 0;
 }
 
+/* Compact protection status card */
 .popup-status-card {
-  padding: var(--space-lg);
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: var(--space-sm);
+  border-color: var(--border);
 }
 
-.popup-status-card .popup-detail {
-  width: 100%;
+.popup-status-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 
-.popup-status-text {
-  margin: var(--space-xs) 0 0;
-  font-size: 13.5px;
-  line-height: 1.45;
+.popup-status-icon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--neutral-bg);
+  color: var(--neutral-ink);
+  border: 1px solid var(--neutral-border);
+}
+
+.popup-status-card[data-tone="success"] .popup-status-icon {
+  background: var(--success-bg);
+  color: var(--success-ink);
+  border-color: var(--success-border);
+}
+
+.popup-status-card[data-tone="primary"] .popup-status-icon {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary-outline);
+}
+
+.popup-status-card[data-tone="warning"] .popup-status-icon {
+  background: var(--warning-bg);
+  color: var(--warning-ink);
+  border-color: var(--warning-border);
+}
+
+.popup-status-card[data-tone="danger"] .popup-status-icon {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-color: var(--danger-border);
+}
+
+.popup-status-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.popup-status-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.3;
   color: var(--ink);
 }
 
-.popup-detail {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-secondary);
+.popup-status-card[data-tone="success"] .popup-status-title {
+  color: var(--success-ink);
 }
 
-.popup-action {
-  margin-top: var(--space-xs);
-  width: 100%;
+.popup-status-card[data-tone="primary"] .popup-status-title {
+  color: var(--primary);
 }
 
-.popup-agent-note {
-  margin: var(--space-xs) 0 0;
-  padding-top: var(--space-xs);
-  border-top: 1px solid var(--border-subtle);
-  width: 100%;
-  font-size: 11.5px;
+.popup-status-card[data-tone="warning"] .popup-status-title {
+  color: var(--warning-ink);
+}
+
+.popup-status-card[data-tone="danger"] .popup-status-title {
+  color: var(--danger-ink);
+}
+
+.popup-status-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
   line-height: 1.4;
   color: var(--ink-secondary);
 }
 
+.popup-status-note {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.popup-status-card[data-tone="warning"] .popup-status-note {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning-ink);
+}
+
+.popup-status-card[data-tone="danger"] .popup-status-note {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-ink);
+}
+
+.popup-secondary-action {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+/* Compact educational & safety strip */
+.popup-safety-strip {
+  padding: 2px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.popup-safety-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.popup-safety-item + .popup-safety-item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.popup-safety-icon {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--success-bg);
+  color: var(--success-ink);
+}
+
+.popup-safety-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.popup-safety-value {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--success-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recent blocked websites list */
 .popup-notices {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
+  gap: 6px;
+  min-width: 0;
 }
 
 .popup-section-title {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--ink-secondary);
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
 }
 
 .popup-notice-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
-  max-height: 200px;
+  max-height: 204px;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
-.popup-notice-item {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: var(--space-sm) var(--space-md);
+.popup-notice-row {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  min-width: 0;
+}
+
+.popup-notice-row + .popup-notice-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.popup-notice-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--danger-ink);
+}
+
+.popup-notice-domain-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .popup-notice-host {
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
-  word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.popup-notice-meta {
+.popup-notice-count {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--neutral-bg);
+  color: var(--neutral-ink);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.popup-notice-time {
+  flex: 0 0 auto;
   font-size: 11.5px;
+  color: var(--ink-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.popup-notice-empty {
+  padding: 14px 12px;
+  text-align: center;
+  font-size: 12.5px;
   color: var(--ink-secondary);
+}
+
+/* Primary footer action */
+.popup-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.popup-portal-btn {
+  width: 100%;
+  min-height: 38px;
+}
+
+.ogk-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ogk-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
