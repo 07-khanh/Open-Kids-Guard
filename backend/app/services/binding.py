@@ -13,6 +13,7 @@ import io
 import json
 import os
 import sys
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ EXTENSION_ZIP_DOWNLOAD_NAME = 'OGK-Browser-Extension.zip'
 PUBLIC_TRUST_ZIP_NAME = 'public-trust.zip'
 
 _HASH_CACHE: dict[tuple[str, int, int], str] = {}
+_HASH_CACHE_LOCK = threading.Lock()
 
 
 def format_fingerprint(hex_digest: str) -> str:
@@ -183,7 +185,8 @@ def _sha256_file(path: Path) -> str:
     resolved = path.resolve()
     stat = resolved.stat()
     cache_key = (str(resolved), stat.st_size, stat.st_mtime_ns)
-    cached = _HASH_CACHE.get(cache_key)
+    with _HASH_CACHE_LOCK:
+        cached = _HASH_CACHE.get(cache_key)
     if cached is not None:
         return cached
     digest = hashlib.sha256()
@@ -195,9 +198,10 @@ def _sha256_file(path: Path) -> str:
             digest.update(chunk)
     result = digest.hexdigest()
     # Keep cache bounded if files rotate repeatedly in tests.
-    if len(_HASH_CACHE) > 32:
-        _HASH_CACHE.clear()
-    _HASH_CACHE[cache_key] = result
+    with _HASH_CACHE_LOCK:
+        if len(_HASH_CACHE) > 32:
+            _HASH_CACHE.clear()
+        _HASH_CACHE[cache_key] = result
     return result
 
 
@@ -216,17 +220,18 @@ def _candidate_installer_paths() -> list[Path]:
     return candidates
 
 
-def load_installer_package() -> dict[str, Any]:
-    """Locate the optional staged Windows installer ZIP and compute its SHA-256."""
+def load_installer_package(*, compute_hash: bool = True) -> dict[str, Any]:
+    """Locate the optional staged Windows installer ZIP and optionally compute its SHA-256."""
     for candidate in _candidate_installer_paths():
         try:
             resolved = candidate.resolve()
             if not resolved.is_file() or resolved.suffix.lower() != '.zip':
                 continue
-            size = resolved.stat().st_size
+            stat_result = resolved.stat()
+            size = stat_result.st_size
             if size <= 0:
                 continue
-            sha256 = _sha256_file(resolved)
+            sha256 = _sha256_file(resolved) if compute_hash else None
         except OSError:
             continue
         return {
@@ -234,6 +239,7 @@ def load_installer_package() -> dict[str, Any]:
             'path': resolved,
             'filename': INSTALLER_DOWNLOAD_NAME,
             'size_bytes': size,
+            'stat_result': stat_result,
             'sha256': sha256,
         }
     return {'available': False}
@@ -344,17 +350,18 @@ def _candidate_installer_exe_paths() -> list[Path]:
     return candidates
 
 
-def load_installer_exe_package() -> dict[str, Any]:
-    """Locate optional staged Inno Setup OGK-Agent-Setup.exe and compute its SHA-256."""
+def load_installer_exe_package(*, compute_hash: bool = True) -> dict[str, Any]:
+    """Locate optional staged Inno Setup OGK-Agent-Setup.exe and optionally compute its SHA-256."""
     for candidate in _candidate_installer_exe_paths():
         try:
             resolved = candidate.resolve()
             if not resolved.is_file() or resolved.suffix.lower() != '.exe':
                 continue
-            size = resolved.stat().st_size
+            stat_result = resolved.stat()
+            size = stat_result.st_size
             if size <= 0:
                 continue
-            sha256 = _sha256_file(resolved)
+            sha256 = _sha256_file(resolved) if compute_hash else None
         except OSError:
             continue
         return {
@@ -362,6 +369,7 @@ def load_installer_exe_package() -> dict[str, Any]:
             'path': resolved,
             'filename': resolved.name,
             'size_bytes': size,
+            'stat_result': stat_result,
             'sha256': sha256,
         }
     return {'available': False}

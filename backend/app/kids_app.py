@@ -231,7 +231,7 @@ def _render_kids_html(info: dict) -> str:
 """
 
 
-@app.get('/', response_class=HTMLResponse)
+@app.api_route('/', methods=['GET', 'HEAD'], response_class=HTMLResponse)
 def kids_download_page(request: Request):
     info = binding.build_binding_info(request.url)
     response = HTMLResponse(_render_kids_html(info))
@@ -240,7 +240,7 @@ def kids_download_page(request: Request):
     return response
 
 
-@app.get('/public-trust.zip')
+@app.api_route('/public-trust.zip', methods=['GET', 'HEAD'])
 def download_public_trust_zip(request: Request):
     try:
         trust = binding.load_public_trust()
@@ -251,25 +251,27 @@ def download_public_trust_zip(request: Request):
     urls = binding.resolve_lan_urls(request.url, trust['san_hosts'])
     payload = binding.build_public_trust_zip(trust, urls)
     return Response(
-        content=payload,
+        content=b'' if request.method == 'HEAD' else payload,
         media_type='application/zip',
         headers={
             'Content-Disposition': f'attachment; filename="{binding.PUBLIC_TRUST_ZIP_NAME}"',
+            'Content-Length': str(len(payload)),
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
         },
     )
 
 
-@app.get('/agent-windows.zip')
-def download_agent_windows_zip():
-    installer = binding.load_installer_package()
+@app.api_route('/agent-windows.zip', methods=['GET', 'HEAD'])
+def download_agent_windows_zip(request: Request):
+    installer = binding.load_installer_package(compute_hash=False)
     if not installer.get('available'):
         raise HTTPException(404, 'Windows agent package is not staged on this server')
     return FileResponse(
         path=installer['path'],
         media_type='application/zip',
         filename=binding.INSTALLER_DOWNLOAD_NAME,
+        stat_result=installer['stat_result'],
         headers={
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
@@ -277,15 +279,16 @@ def download_agent_windows_zip():
     )
 
 
-@app.get('/agent-setup.exe')
-def download_agent_setup_exe():
-    installer_exe = binding.load_installer_exe_package()
+@app.api_route('/agent-setup.exe', methods=['GET', 'HEAD'])
+def download_agent_setup_exe(request: Request):
+    installer_exe = binding.load_installer_exe_package(compute_hash=False)
     if not installer_exe.get('available'):
         raise HTTPException(404, 'Windows setup installer executable is not staged on this server')
     return FileResponse(
         path=installer_exe['path'],
         media_type='application/vnd.microsoft.portable-executable',
         filename=installer_exe['filename'],
+        stat_result=installer_exe['stat_result'],
         headers={
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
@@ -293,23 +296,24 @@ def download_agent_setup_exe():
     )
 
 
-@app.get('/extension.zip')
-def download_extension_zip():
+@app.api_route('/extension.zip', methods=['GET', 'HEAD'])
+def download_extension_zip(request: Request):
     payload = binding.build_extension_zip()
     if payload is None:
         raise HTTPException(404, 'Browser extension bundle is not available on this server')
     return Response(
-        content=payload,
+        content=b'' if request.method == 'HEAD' else payload,
         media_type='application/zip',
         headers={
             'Content-Disposition': f'attachment; filename="{binding.EXTENSION_ZIP_DOWNLOAD_NAME}"',
+            'Content-Length': str(len(payload)),
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
         },
     )
 
 
-@app.get('/SHA256SUMS.txt', response_class=PlainTextResponse)
+@app.api_route('/SHA256SUMS.txt', methods=['GET', 'HEAD'], response_class=PlainTextResponse)
 def download_checksums(request: Request):
     try:
         trust = binding.load_public_trust()
@@ -319,9 +323,11 @@ def download_checksums(request: Request):
     installer_exe = binding.load_installer_exe_package()
     urls = binding.resolve_lan_urls(request.url, trust['san_hosts'] if trust else None)
     text = binding.build_checksums_text(trust, installer, urls, installer_exe=installer_exe)
+    encoded = text.encode('utf-8')
     return PlainTextResponse(
-        content=text,
+        content='' if request.method == 'HEAD' else text,
         headers={
+            'Content-Length': str(len(encoded)),
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
         },

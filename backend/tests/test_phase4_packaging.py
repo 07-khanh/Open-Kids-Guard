@@ -157,6 +157,74 @@ def test_kids_endpoints_serve_extension_zip_and_exe_installer_with_sha256(tmp_pa
     assert r_missing.status_code == 404
 
 
+def test_mt01_kids_downloads_support_head_range_resumption_and_skip_unnecessary_hashing(tmp_path, monkeypatch):
+    """MT-01 regression: /kids/ download endpoints must accept HEAD (200 + Content-Length),
+    support HTTP 206 Partial Content range requests cleanly, and avoid synchronous full-file
+    SHA-256 hashing on the binary download path."""
+    from backend.app.main import app as main_app
+    from backend.app.services import binding
+    from backend.scripts import setup_server
+    state_dir = tmp_path / 'server-mt01'
+    setup_server.ensure_household_server(
+        state_dir=state_dir,
+        hosts=['localhost', '127.0.0.1'],
+        port=8008,
+        password_provider=lambda: 'Mt01Download#2026',
+    )
+    exe_path = tmp_path / 'OGK-Agent-Setup-x64.exe'
+    payload = b'MZ' + bytes(range(256)) * 512  # 131074 bytes
+    exe_path.write_bytes(payload)
+    zip_path = tmp_path / 'OGK-Agent-Windows.zip'
+    zip_payload = b'PK\x03\x04' + b'Z' * 8192
+    zip_path.write_bytes(zip_payload)
+
+    monkeypatch.setenv('MMT_PUBLIC_TRUST_DIR', str(state_dir / 'public-trust'))
+    monkeypatch.setenv('MMT_AGENT_INSTALLER_EXE_PATH', str(exe_path))
+    monkeypatch.setenv('MMT_AGENT_PACKAGE_PATH', str(zip_path))
+
+    hash_calls = [0]
+    orig_sha = binding._sha256_file
+    def counting_sha(p):
+        hash_calls[0] += 1
+        return orig_sha(p)
+    monkeypatch.setattr(binding, '_sha256_file', counting_sha)
+
+    client = TestClient(main_app, base_url='https://127.0.0.1:8008')
+
+    # HEAD on binary and trust endpoints returns 200 (never 405) with exact Content-Length & empty body.
+    for path, exp_len in (
+        ('/kids/agent-setup.exe', len(payload)),
+        ('/kids/agent-windows.zip', len(zip_payload)),
+    ):
+        h = client.head(path)
+        assert h.status_code == 200, path
+        assert h.content == b''
+        assert int(h.headers['content-length']) == exp_len
+        assert h.headers.get('accept-ranges') == 'bytes'
+        assert 'attachment' in (h.headers.get('content-disposition') or '')
+
+    for path in ('/kids/', '/kids/public-trust.zip', '/kids/extension.zip', '/kids/SHA256SUMS.txt'):
+        h = client.head(path)
+        assert h.status_code == 200, path
+        assert h.content == b''
+
+    # Range request returns HTTP 206 with exact slice and Content-Range header.
+    r_part = client.get('/kids/agent-setup.exe', headers={'Range': 'bytes=0-1023'})
+    assert r_part.status_code == 206
+    assert r_part.content == payload[:1024]
+    assert r_part.headers.get('content-range') == f'bytes 0-1023/{len(payload)}'
+
+    # Full binary GET downloads never trigger _sha256_file on the download path itself.
+    before = hash_calls[0]
+    r_full = client.get('/kids/agent-setup.exe')
+    assert r_full.status_code == 200
+    assert r_full.content == payload
+    r_zip = client.get('/kids/agent-windows.zip')
+    assert r_zip.status_code == 200
+    assert r_zip.content == zip_payload
+    assert hash_calls[0] == before, 'Binary download routes must not synchronously hash installers'
+
+
 # ---------------------------------------------------------------------------
 # 3. Browser Extension Setup Guide (agent/extension_guide.py)
 # ---------------------------------------------------------------------------
