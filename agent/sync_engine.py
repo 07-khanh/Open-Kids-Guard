@@ -123,6 +123,8 @@ class SyncEngine:
         self._outbox_loop_ref = None
         self.browser_timing = None
         self.extension_enforcing = None
+        self.app_inventory = None
+        self._inventory_force_refresh = False
         self._browser_poll_task = None
         self._views_sync_at = None
         self._views_policy_version = None
@@ -300,6 +302,17 @@ class SyncEngine:
             await self.request('POST', 'agent/appeals', appeal)
             self.cache.discard([delivery_id])
             uploaded = True
+        if self.app_inventory is not None:
+            force_inv = self._inventory_force_refresh
+            self._inventory_force_refresh = False
+            try:
+                await asyncio.to_thread(self.app_inventory.scan_installed, force=force_inv)
+                items = self.app_inventory.consume_if_changed(force=force_inv)
+                if items is not None:
+                    await self.request('POST', 'agent/app-inventory', {'apps': items})
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in {404, 405}:
+                    raise
         return uploaded
 
     def schedule_allowed(self):
@@ -620,6 +633,13 @@ class SyncEngine:
             latest = payload.get('policy_version')
             if self.policy is None or (isinstance(latest, int) and latest > self.policy.policy_version):
                 self.wakeup.set()
+            return False
+        if isinstance(payload, dict) and payload.get('type') == 'inventory_refresh':
+            device_id = payload.get('device_id')
+            if device_id is not None and str(device_id) != self.identity['device_id']:
+                raise ValueError('inventory notification binding mismatch')
+            self._inventory_force_refresh = True
+            self.notify_outbox()
             return False
         await self.deliver(payload)
         return True

@@ -1,5 +1,5 @@
 import {node} from '/assets/v1-api.js';
-import {friendlyAppName, friendlyDuration} from '/assets/v1-reports.js';
+import {formatViDateTime, friendlyAppName, friendlyDuration} from '/assets/v1-reports.js';
 import {OGK_TERMS} from '/assets/ogk-terminology.js';
 
 const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
@@ -123,11 +123,14 @@ export class PolicyEditor {
         this._adders = {};
         this._categoryRows = [];
         this._detectedApps = [];
+        this._deviceInventory = {loading: false, loaded: false, updated_at: null, online: false, apps: [], error: ''};
+        this._inventorySearch = '';
+        this._onRefreshInventory = null;
         this._gridCells = [];
         this._dayHourEls = [];
         if (form && typeof form.addEventListener === 'function') {
             form.addEventListener('input', event => {
-                if (event.target?.id && ['app-search', 'domain-search'].includes(event.target.id)) return;
+                if (event.target?.id && ['app-search', 'domain-search', 'inventory-app-search'].includes(event.target.id)) return;
                 this.setDirty(true);
             });
             form.addEventListener('change', event => {
@@ -142,11 +145,164 @@ export class PolicyEditor {
         this.renderDetectedApps();
     }
 
+    setDeviceAppInventory(state = {}) {
+        this._deviceInventory = {
+            loading: Boolean(state.loading),
+            loaded: Boolean(state.loaded),
+            updated_at: state.updated_at ?? null,
+            online: Boolean(state.online),
+            apps: Array.isArray(state.apps) ? state.apps : [],
+            error: state.error || '',
+        };
+        if (typeof state.onRefresh === 'function') {
+            this._onRefreshInventory = state.onRefresh;
+        }
+        if (this._redrawers.app) this._redrawers.app();
+        else this.renderDetectedApps();
+    }
+
+    _displayNameForRule(processName, sha256) {
+        const sha = String(sha256 || '').trim().toLowerCase();
+        if (sha) {
+            const found = (this._deviceInventory.apps || []).find(item => String(item.sha256 || '').toLowerCase() === sha);
+            if (found?.display_name) return found.display_name;
+        }
+        return friendlyAppName(processName);
+    }
+
     renderDetectedApps() {
         const holder = document.querySelector('#detected-apps-strip');
         if (!holder) return;
+        const currentRules = this.groups.app?.() || [];
+        const configuredShas = new Set(
+            currentRules.map(r => String(r.sha256 || '').trim().toLowerCase()).filter(Boolean),
+        );
+        const configuredByName = new Map();
+        for (const r of currentRules) {
+            const key = String(r.process_name || '').trim().toLowerCase();
+            if (key) configuredByName.set(key, String(r.sha256 || '').trim().toLowerCase());
+        }
+
+        const inv = this._deviceInventory;
+        if (inv.loaded || inv.loading || inv.error) {
+            holder.hidden = false;
+            holder.replaceChildren();
+            const head = node('div', undefined, {class: 'detected-apps-head'});
+            const syncMeta = inv.loading
+                ? 'Đang tải danh sách ứng dụng từ thiết bị…'
+                : (inv.error
+                    ? `Chưa tải được danh sách ứng dụng: ${inv.error}`
+                    : (inv.updated_at
+                        ? `Cập nhật lúc ${formatViDateTime(inv.updated_at)}${inv.online ? '' : ' · Thiết bị hiện ngoại tuyến'}`
+                        : (inv.online
+                            ? 'Thiết bị đang đồng bộ danh sách ứng dụng tự động…'
+                            : 'Thiết bị chưa gửi danh sách ứng dụng (hãy bật máy con hoặc nhấn Làm mới danh sách).')));
+            head.append(
+                node('strong', 'Ứng dụng phát hiện trên thiết bị của con'),
+                node('span', syncMeta, {class: 'muted'}),
+            );
+            holder.append(head);
+
+            const availableItems = (inv.apps || []).filter(item => item && item.available !== false);
+            if (!availableItems.length) {
+                if (!inv.loading && !inv.error) {
+                    holder.append(node('p', 'Chưa phát hiện ứng dụng người dùng nào. Hãy mở ứng dụng trên máy con hoặc nhấn "Làm mới danh sách".', {class: 'muted', style: 'margin:8px 0 0;'}));
+                }
+                return;
+            }
+
+            const searchRow = node('div', undefined, {style: 'margin:8px 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;'});
+            const searchInput = node('input', undefined, {
+                id: 'inventory-app-search',
+                type: 'search',
+                placeholder: 'Tìm ứng dụng đã phát hiện (ví dụ: PuTTY, Chrome, Roblox)…',
+                'aria-label': 'Tìm ứng dụng đã phát hiện trên thiết bị',
+                style: 'flex:1;min-width:220px;',
+            });
+            searchInput.value = this._inventorySearch;
+            if (typeof searchInput.addEventListener === 'function') {
+                searchInput.addEventListener('input', e => {
+                    this._inventorySearch = String(e.target?.value || '').trim().toLowerCase();
+                    this.renderDetectedApps();
+                    const refocus = document.querySelector('#inventory-app-search');
+                    if (refocus && typeof refocus.focus === 'function') {
+                        refocus.focus();
+                        if (typeof refocus.setSelectionRange === 'function') {
+                            const len = refocus.value.length;
+                            refocus.setSelectionRange(len, len);
+                        }
+                    }
+                });
+            }
+            searchRow.append(searchInput);
+            holder.append(searchRow);
+
+            const q = this._inventorySearch;
+            const filtered = availableItems.filter(item => {
+                if (!q) return true;
+                const disp = String(item.display_name || '').toLowerCase();
+                const proc = String(item.process_name || '').toLowerCase();
+                return disp.includes(q) || proc.includes(q);
+            });
+            if (!filtered.length) {
+                holder.append(node('p', 'Không tìm thấy ứng dụng nào khớp với từ khóa.', {class: 'muted', style: 'margin:6px 0 0;'}));
+                return;
+            }
+
+            const chips = node('div', undefined, {class: 'detected-apps-list'});
+            for (const item of filtered.slice(0, 24)) {
+                const sha = String(item.sha256 || '').toLowerCase();
+                const proc = String(item.process_name || '');
+                const alreadyConfigured = configuredShas.has(sha);
+                const oldShaForName = !alreadyConfigured ? configuredByName.get(proc.toLowerCase()) : null;
+                const isChangedHash = Boolean(oldShaForName && oldShaForName !== sha);
+
+                const chip = node('div', undefined, {class: 'detected-app-chip'});
+                const nameWrap = node('div', undefined, {class: 'detected-app-meta'});
+                const dispTitle = item.display_name || friendlyAppName(proc);
+                const idHint = item.duplicate_name ? `${proc} · ID ${sha.slice(0, 8)}` : proc;
+                const statusBadge = alreadyConfigured
+                    ? node('span', 'Đã có quy tắc', {class: 'badge badge-online'})
+                    : (isChangedHash
+                        ? node('span', 'Phiên bản mới', {class: 'badge badge-warning'})
+                        : node('span', 'Mới phát hiện', {class: 'badge badge-neutral'}));
+                nameWrap.append(
+                    node('span', dispTitle, {class: 'detected-app-name'}),
+                    node('span', idHint, {class: 'muted'}),
+                    statusBadge,
+                );
+
+                const actionsWrap = node('div', undefined, {style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;'});
+                if (alreadyConfigured) {
+                    actionsWrap.append(node('span', 'Đang quản lý bên dưới', {class: 'muted', style: 'font-size:12px;'}));
+                } else if (isChangedHash) {
+                    const updateBtn = node('button', '+ Thêm bản mới', {type: 'button', class: 'chip-btn'});
+                    updateBtn.title = 'Tạo quy tắc cho phiên bản ứng dụng mới (giữ nguyên quy tắc bản cũ để không nới lỏng bảo vệ)';
+                    updateBtn.onclick = () => {
+                        this.addRule('app', {process_name: proc, sha256: sha, action: item.existing_rule_action || 'block', group: ''});
+                    };
+                    actionsWrap.append(updateBtn);
+                } else {
+                    const blockBtn = node('button', 'Chặn', {type: 'button', class: 'chip-btn'});
+                    blockBtn.onclick = () => {
+                        this.addRule('app', {process_name: proc, sha256: sha, action: 'block', group: ''});
+                    };
+                    const allowBtn = node('button', 'Cho phép / Giới hạn', {type: 'button', class: 'chip-btn'});
+                    allowBtn.onclick = () => {
+                        this.addRule('app', {process_name: proc, sha256: sha, action: 'allow', group: ''});
+                    };
+                    actionsWrap.append(blockBtn, allowBtn);
+                }
+                chip.append(appBadgeGlyph(dispTitle), nameWrap, actionsWrap);
+                chips.append(chip);
+            }
+            holder.append(chips);
+            return;
+        }
+
+        // Legacy fallback when only top_apps from reports is supplied (e.g. unit tests)
         const configuredNames = new Set(
-            (this.groups.app?.() || []).map(r => String(r.process_name || '').trim().toLowerCase()),
+            currentRules.map(r => String(r.process_name || '').trim().toLowerCase()),
         );
         const candidates = this._detectedApps.filter(
             item => item?.subject && !configuredNames.has(String(item.subject).trim().toLowerCase()),
@@ -168,12 +324,12 @@ export class PolicyEditor {
             const chip = node('div', undefined, {class: 'detected-app-chip'});
             const nameWrap = node('div', undefined, {class: 'detected-app-meta'});
             nameWrap.append(
-                node('span', friendlyAppName(item.subject), {class: 'detected-app-name'}),
+                node('span', item.display_name || friendlyAppName(item.subject), {class: 'detected-app-name'}),
                 node('span', friendlyDuration(item.duration_sec), {class: 'muted'}),
             );
             const btn = node('button', '+ Tạo quy tắc', {type: 'button', class: 'chip-btn'});
             btn.onclick = () => {
-                this.addRule('app', {process_name: item.subject, action: 'block', group: ''});
+                this.addRule('app', {process_name: item.subject, sha256: item.sha256 || '', action: 'block', group: ''});
             };
             chip.append(appBadgeGlyph(item.subject), nameWrap, btn);
             chips.append(chip);
@@ -649,7 +805,7 @@ export class PolicyEditor {
                         const head = node('div', undefined, {class: 'app-rule-head'});
                         const left = node('div', undefined, {class: 'app-rule-identity'});
                         const displayName = row.process_name.value.trim()
-                            ? friendlyAppName(row.process_name.value)
+                            ? this._displayNameForRule(row.process_name.value, row.sha256.value)
                             : 'Ứng dụng mới';
                         const [actText, actCls] = ACTION_BADGE_MAP[row.action.value] || [row.action.value, 'badge-neutral'];
                         const titleBox = node('div');

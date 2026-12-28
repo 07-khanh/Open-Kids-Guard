@@ -7,6 +7,7 @@ household timezone, not a caller-controlled query parameter.
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta, timezone
+import json
 from uuid import uuid5, NAMESPACE_URL
 from zoneinfo import ZoneInfo
 
@@ -105,6 +106,21 @@ def report(db, child, start, days, device_id=None):
     from .extension_policy import _domain_table
     table, policy_cache = _domain_table(), {}
     enrolled_sha_names = {}  # sha256 -> (policy_version, process_name)
+    inventory_sha_display = {}  # sha256 -> display_name (UX-07/UX-08 coordination)
+    inv_q = db.query(m.DeviceAppInventory.document).join(
+        m.Device, m.Device.id == m.DeviceAppInventory.device_id
+    ).filter(m.Device.child_id == child.id, m.Device.revoked == 0)
+    if device_filter is not None:
+        inv_q = inv_q.filter(m.DeviceAppInventory.device_id == device_filter)
+    for (doc,) in inv_q.all():
+        try:
+            for item in json.loads(doc):
+                sha_val = str(item.get('sha256') or '').lower()
+                disp = str(item.get('display_name') or '').strip()
+                if len(sha_val) == 64 and disp and sha_val not in inventory_sha_display:
+                    inventory_sha_display[sha_val] = disp
+        except (TypeError, ValueError):
+            continue
     if active_policy is not None:
         for rule in active_policy.app_rules:
             enrolled_sha_names[rule.sha256] = (active_policy.policy_version, rule.process_name)
@@ -290,12 +306,15 @@ def report(db, child, start, days, device_id=None):
             canonical_subject = sorted(obs.items(), key=lambda kv: (-kv[1], kv[0].lower(), kv[0]))[0][0]
         else:
             canonical_subject = ident[:12]
-        return {
+        entry = {
             'subject': canonical_subject,
             metric_name: metric_val,
             'sha256': ident,
             'observed_subjects': observed_sorted,
         }
+        if ident in inventory_sha_display:
+            entry['display_name'] = inventory_sha_display[ident]
+        return entry
 
     def ranked_apps(values, metric_name, observed_map):
         entries = [_app_entry(app_key, metric_name, val, observed_map) for app_key, val in values.items()]

@@ -728,7 +728,7 @@ export function renderActivityReports(container, {
         sec.append(buildRankList(apps, {
             valueFn: r => r.duration_sec,
             formatFn: secVal => friendlyDuration(secVal),
-            labelFn: r => friendlyAppName(r.subject),
+            labelFn: r => r.display_name || friendlyAppName(r.subject),
             subLabelFn: r => {
                 const aliases = Array.isArray(r.observed_subjects)
                     ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
@@ -751,7 +751,7 @@ export function renderActivityReports(container, {
                     const fileCell = aliases.length ? `${r.subject} (${aliases.join(', ')})` : r.subject;
                     return [
                         `#${i + 1}`,
-                        friendlyAppName(r.subject),
+                        r.display_name || friendlyAppName(r.subject),
                         fileCell,
                         friendlyDuration(r.duration_sec),
                         `${Math.round(((r.duration_sec || 0) / totalAppSec) * 100)}%`,
@@ -866,7 +866,7 @@ export function renderActivityReports(container, {
             appBlkSec.append(buildRankList(bApps, {
                 valueFn: r => r.count,
                 formatFn: c => `${c} lần`,
-                labelFn: r => friendlyAppName(r.subject),
+                labelFn: r => r.display_name || friendlyAppName(r.subject),
                 subLabelFn: r => {
                     const aliases = Array.isArray(r.observed_subjects)
                         ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
@@ -932,6 +932,7 @@ export function renderUnifiedRequestsInbox(container, {
     filter = 'pending',
     childName = '',
     devices = [],
+    deviceApps = [],
     selectedDeviceId = '',
     onSubmitReview,
 }) {
@@ -993,15 +994,34 @@ export function renderUnifiedRequestsInbox(container, {
 
             const extra = node('div', undefined, {class: 'request-extra'});
             const domain = node('input', undefined, {placeholder: 'Tên miền cho phép, vd: chess.com', 'aria-label': 'Tên miền được duyệt', hidden: ''});
+            const appPicker = node('select', undefined, {'aria-label': 'Chọn ứng dụng phát hiện trên thiết bị', hidden: ''});
+            appPicker.append(node('option', '— Chọn ứng dụng phát hiện trên thiết bị —', {value: ''}));
+            for (const appItem of (deviceApps || [])) {
+                if (!appItem?.process_name || !appItem?.sha256) continue;
+                const label = `${appItem.display_name || friendlyAppName(appItem.process_name)} (${appItem.process_name})`;
+                appPicker.append(node('option', label, {value: `${appItem.process_name}|${appItem.sha256}`}));
+            }
             const process = node('input', undefined, {placeholder: 'Tên tệp ứng dụng (.exe)', 'aria-label': 'Tên ứng dụng được duyệt', hidden: ''});
             const hash = node('input', undefined, {placeholder: 'Mã băm SHA-256 (64 ký tự)', 'aria-label': 'Mã băm SHA-256 ứng dụng', class: 'mono-input', hidden: ''});
-            extra.append(domain, process, hash);
+            if (typeof appPicker.addEventListener === 'function') {
+                appPicker.addEventListener('change', () => {
+                    const [pName, pSha] = String(appPicker.value || '').split('|');
+                    if (pName && pSha) {
+                        process.value = pName;
+                        hash.value = pSha;
+                        updatePreview();
+                    }
+                });
+            }
+            extra.append(domain, appPicker, process, hash);
 
             const preview = node('div', undefined, {class: 'request-effect-preview', role: 'status'});
             const updatePreview = () => {
                 domain.hidden = action.value !== 'allow_domain';
-                process.hidden = action.value !== 'allow_app';
-                hash.hidden = action.value !== 'allow_app';
+                const isAppAction = action.value === 'allow_app';
+                appPicker.hidden = !(isAppAction && (deviceApps || []).length > 0);
+                process.hidden = !isAppAction;
+                hash.hidden = !isAppAction;
                 const info = requestEffectPreview(action.value, {
                     domain: domain.value.trim(),
                     processName: process.value.trim(),

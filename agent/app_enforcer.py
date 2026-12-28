@@ -330,7 +330,8 @@ class AppEnforcer:
         # an allow rule; explicit blocks above always win over allow identities.
         return None
 
-    def scan(self, processes, *, blocked, notice, permitted=lambda: True, on_blocked_identity=None):
+    def scan(self, processes, *, blocked, notice, permitted=lambda: True,
+             on_blocked_identity=None, on_observed=None):
         """Provider must scope processes to the observed child's Windows session.
 
         Event and tray callbacks may raise: the worker must stop on output failure.
@@ -339,6 +340,7 @@ class AppEnforcer:
         """
         seen_pids = {}
         seen_names = {}
+        observed = []
         for process in processes:
             if not permitted():
                 return
@@ -353,6 +355,8 @@ class AppEnforcer:
                 if proc_pid is not None:
                     seen_pids[proc_pid] = (name_key, digest)
                 seen_names.setdefault(name_key, set()).add(digest)
+                if on_observed is not None:
+                    observed.append((name, digest, filename))
                 decision = self.decision(name, digest)
                 if decision:
                     # Recheck path/identity immediately before explaining and terminating.
@@ -379,3 +383,8 @@ class AppEnforcer:
                 continue
         self._pid_digests = seen_pids
         self._name_digests = seen_names
+        if on_observed is not None and observed:
+            try:
+                on_observed(observed)
+            except Exception:
+                pass

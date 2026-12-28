@@ -480,10 +480,13 @@
             <section id="apps-web-sub-apps" aria-label="Quản lý ứng dụng">
               <div class="section-head">
                 <div>
-                  <h2>Quy tắc ứng dụng</h2>
-                  <p class="section-sub">Cho phép, yêu cầu xin phép hoặc chặn từng ứng dụng cụ thể. Khi chưa có quy tắc riêng, ứng dụng được dùng trong giới hạn thời gian và lịch hàng tuần.</p>
+                  <h2>Quản lý ứng dụng trên máy tính</h2>
+                  <p class="section-sub">Chọn trực tiếp ứng dụng đã phát hiện trên thiết bị để cho phép, chặn hoặc đặt giới hạn thời gian — hệ thống tự động nhận diện tệp an toàn.</p>
                 </div>
-                <button type="button" id="add-app-rule-btn" class="btn-secondary">+ Thêm quy tắc ứng dụng</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" id="refresh-device-apps-btn" class="btn-secondary">Làm mới danh sách</button>
+                  <button type="button" id="add-app-rule-btn" class="btn-secondary">+ Thêm thủ công (nâng cao)</button>
+                </div>
               </div>
               <div id="detected-apps-strip" class="detected-apps-box" hidden></div>
               <div class="filter-bar" style="margin-bottom:12px;">

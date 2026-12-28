@@ -89,6 +89,33 @@ class BlockedNavigationReport(Contract):
     kind: Literal['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'] = 'blocked'
 
 
+class DiscoveredAppItem(Contract):
+    # Path-free verified executable identity reported by the paired Agent.
+    process_name: ProcessName
+    sha256: SHA256
+    display_name: Annotated[str, Field(strict=True, min_length=1, max_length=100)]
+    source: Literal['installed', 'running', 'both'] = 'running'
+    available: bool = True
+    observed_names: Annotated[tuple[ProcessName, ...], Field(max_length=16)] = ()
+    last_seen: Timestamp | None = None
+
+    @model_validator(mode='after')
+    def no_path_in_display_name(self):
+        if '\\' in self.display_name or '/' in self.display_name:
+            raise ValueError('display_name must not contain filesystem paths')
+        return self
+
+
+class AppInventoryReport(Contract):
+    apps: Annotated[tuple[DiscoveredAppItem, ...], Field(max_length=250)]
+
+    @model_validator(mode='after')
+    def unique_sha256(self):
+        if len({item.sha256 for item in self.apps}) != len(self.apps):
+            raise ValueError('duplicate executable SHA-256 in inventory')
+        return self
+
+
 class CollectionHealth(Contract):
     gaps: Annotated[dict[str, Annotated[int, Field(strict=True, ge=0)]], Field(max_length=40)]
 

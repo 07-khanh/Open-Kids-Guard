@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from agent.app_enforcer import AppDecision, AppTiming
+from agent.app_inventory import AppInventoryCollector
 from agent.dns_proxy import DNSProxy, Upstream
 from agent.domain_filter import DomainFilter, DomainTable
 from agent.enforcement_worker import EnforcementWorker, VisibilityUnavailable
@@ -107,7 +108,9 @@ class AgentService:
         self.counter.schedule_override = self.engine.schedule_allowed
         self.browser_timing = BrowserTiming(cache)
         self.app_timing = AppTiming(cache)
+        self.app_inventory = AppInventoryCollector()
         self.engine.browser_timing = self.browser_timing
+        self.engine.app_inventory = self.app_inventory
         self.bridge.appeal_sink = self.queue_appeal
         self.bridge.child_dashboard_url = build_child_dashboard_url(
             getattr(transport, 'base', None),
@@ -311,6 +314,9 @@ class AgentService:
                     'event': event.model_dump(mode='json'), 'attribution_category': category.value})
                 self.worker.app_activity_sink = lambda event, sha256: self.collect('activity', {
                     'event': event.model_dump(mode='json'), 'app_sha256': sha256})
+                self.worker.app_inventory = self.app_inventory
+                self.worker.on_inventory_changed = self.engine.notify_outbox
+                self.app_inventory.hashes = self.worker.apps.hashes
                 self.worker.apps.fault = lambda: self.security('enforcement_fault', 'executable_identity_unavailable')
                 async with asyncio.TaskGroup() as worker_group:
                     enforcement = worker_group.create_task(self.worker.run())

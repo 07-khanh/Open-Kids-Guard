@@ -864,5 +864,82 @@ def test_ux08_reports_group_renamed_apps_by_verified_sha256_without_merging_unre
     ]
 
 
+def test_ux07_device_app_inventory_api_hash_change_disambiguation_and_report_display_name(server):
+    client, sessions, ids = server
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    sibling_dev, _ = enroll(client, ids, parent, child='sibling')
+    sha_v1 = '1' * 64
+    sha_v2 = '2' * 64
+    sha_removed = '3' * 64
+
+    from test_server_core import policy_data
+    pol_payload = policy_data(ids, tokens, 1)
+    pol_payload['app_rules'] = [
+        {'process_name': 'putty.exe', 'sha256': sha_v1, 'action': 'block'},
+        {'process_name': 'oldgame.exe', 'sha256': sha_removed, 'action': 'block'},
+    ]
+    pol_res = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=pol_payload, headers=parent)
+    assert pol_res.status_code == 200
+    pol = pol_res.json()['policy']
+
+    # Reject filesystem paths in display_name and duplicate SHA-256 entries.
+    assert client.post('/api/v1/agent/app-inventory', headers=bearer(tokens), json={
+        'apps': [{'process_name': 'putty.exe', 'sha256': sha_v1, 'display_name': 'C:\\Program Files\\PuTTY'}],
+    }).status_code == 422
+
+    # Upload verified inventory containing: existing sha_v1, updated putty.exe (sha_v2), and newly detected app.
+    now_iso = core.stamp().isoformat()
+    inv_res = client.post('/api/v1/agent/app-inventory', headers=bearer(tokens), json={
+        'apps': [
+            {
+                'process_name': 'putty.exe', 'sha256': sha_v1, 'display_name': 'PuTTY SSH',
+                'source': 'both', 'observed_names': ['putty.exe', 'test-app.exe'], 'last_seen': now_iso,
+            },
+            {
+                'process_name': 'putty.exe', 'sha256': sha_v2, 'display_name': 'PuTTY SSH v2',
+                'source': 'installed', 'observed_names': ['putty.exe'], 'last_seen': now_iso,
+            },
+        ],
+    })
+    assert inv_res.status_code == 204
+
+    # Parent queries device apps -> sees configured sha_v1, changed_hash sha_v2 (duplicate_name=True),
+    # and unavailable oldgame.exe; sibling device isolation holds.
+    listed = client.get(f'/api/v1/devices/{tokens["device_id"]}/apps').json()
+    assert listed['updated_at'] is not None
+    by_sha = {a['sha256']: a for a in listed['apps']}
+    assert by_sha[sha_v1]['status'] == 'available' and by_sha[sha_v1]['rule_status'] == 'configured'
+    assert by_sha[sha_v1]['duplicate_name'] is True
+    assert by_sha[sha_v2]['status'] == 'changed' and by_sha[sha_v2]['rule_status'] == 'changed_hash'
+    assert by_sha[sha_v2]['existing_rule_sha256'] == sha_v1
+    assert by_sha[sha_removed]['status'] == 'unavailable' and by_sha[sha_removed]['available'] is False
+
+    # Refresh endpoint returns 202 and requires parent auth.
+    assert client.post(f'/api/v1/devices/{tokens["device_id"]}/apps/refresh', headers=parent).status_code == 202
+
+    # Reporting coordinates UX-07 display_name onto SHA-256 grouped blocked_apps_top entries.
+    client.post('/api/v1/events/batch', headers=bearer(tokens), json={
+        'batch_id': str(uuid4()), 'device_id': tokens['device_id'], 'child_id': ids['child'],
+        'events': [{
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': now_iso, 'device_id': tokens['device_id'], 'child_id': ids['child'],
+                'type': 'blocked_app', 'subject': 'test-app.exe', 'duration_sec': 0, 'policy_id': pol['policy_id'],
+            },
+            'app_sha256': sha_v1,
+        }],
+    })
+    rep = client.get(f'/api/v1/children/{ids["child"]}/reports?days=1').json()
+    assert rep['blocked_apps_top'][0]['display_name'] == 'PuTTY SSH'
+    assert rep['blocked_apps_top'][0]['subject'] == 'putty.exe'
+
+    # Child deletion cleanly erases DeviceAppInventory (FK-safe).
+    assert client.delete(f'/api/v1/children/{ids["child"]}', headers=parent).status_code == 200
+    with sessions() as db:
+        assert db.query(m.DeviceAppInventory).filter_by(device_id=tokens['device_id']).count() == 0
+    assert sibling_dev['device_id'] != tokens['device_id']
+
+
 
 

@@ -28,6 +28,25 @@ COMMAND_SOCKET_RETRY_SECONDS = 1.0
 
 _WAKEUP_LOCK = threading.Lock()
 _DEVICE_WAITERS: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_INVENTORY_REFRESH_PENDING: set[str] = set()
+
+
+def request_inventory_refresh(device_id) -> bool:
+    key = str(device_id)
+    with _WAKEUP_LOCK:
+        _INVENTORY_REFRESH_PENDING.add(key)
+        connected = bool(_DEVICE_WAITERS.get(key))
+    notify_device(key)
+    return connected
+
+
+def consume_inventory_refresh(device_id) -> bool:
+    key = str(device_id)
+    with _WAKEUP_LOCK:
+        if key in _INVENTORY_REFRESH_PENDING:
+            _INVENTORY_REFRESH_PENDING.discard(key)
+            return True
+    return False
 
 
 def register_waiter(device_id, loop: asyncio.AbstractEventLoop, event: asyncio.Event):

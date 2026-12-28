@@ -426,6 +426,107 @@ def security_events(payload: SecurityBatch, device=Depends(auth.agent), db=Depen
     return service.upload_security(db, device, payload)
 
 
+@router.post('/agent/app-inventory', status_code=204)
+def upload_app_inventory(payload: s.AppInventoryReport, device=Depends(auth.agent), db=Depends(auth.transaction)):
+    instant = auth.now()
+    serialized = json.dumps([item.model_dump(mode='json') for item in payload.apps])
+    row = db.get(m.DeviceAppInventory, device.id)
+    if row:
+        row.updated_at = instant
+        row.document = serialized
+    else:
+        db.add(m.DeviceAppInventory(device_id=device.id, updated_at=instant, document=serialized))
+
+
+@router.get('/devices/{device_id}/apps')
+def list_device_apps(device_id: UUID, account=Depends(auth.read_principal), db=Depends(auth.read_transaction)):
+    device = service.device_query(db, account, device_id)
+    inv_row = db.get(m.DeviceAppInventory, device.id)
+    raw_items = json.loads(inv_row.document) if inv_row else []
+    pol_rec = service.latest_policy(db, device.id)
+    app_rules = SignedPolicyEnvelope.model_validate_json(pol_rec.envelope).policy.app_rules if pol_rec else ()
+    rules_by_sha = {r.sha256: r for r in app_rules}
+    rules_by_name = {}
+    for r in app_rules:
+        rules_by_name.setdefault(r.process_name.lower(), []).append(r)
+
+    name_counts: dict[str, int] = {}
+    for item in raw_items:
+        k = str(item.get('process_name', '')).lower()
+        name_counts[k] = name_counts.get(k, 0) + 1
+
+    seen_shas = set()
+    annotated = []
+    for item in raw_items:
+        sha = str(item['sha256']).lower()
+        proc = str(item['process_name'])
+        seen_shas.add(sha)
+        matched_rule = rules_by_sha.get(sha)
+        same_name_rules = rules_by_name.get(proc.lower(), [])
+        changed_rule = None
+        if matched_rule is None and same_name_rules:
+            changed_rule = same_name_rules[0]
+        if matched_rule is not None:
+            rule_status = 'configured'
+            status = 'available'
+        elif changed_rule is not None:
+            rule_status = 'changed_hash'
+            status = 'changed'
+        else:
+            rule_status = 'unconfigured'
+            status = 'newly_detected'
+        annotated.append({
+            **item,
+            'sha256': sha,
+            'available': True,
+            'status': status,
+            'rule_status': rule_status,
+            'duplicate_name': name_counts.get(proc.lower(), 0) > 1,
+            'existing_rule_action': matched_rule.action.value if matched_rule else (changed_rule.action.value if changed_rule else None),
+            'existing_rule_group': (matched_rule.group.value if matched_rule and matched_rule.group else None),
+            'existing_rule_limit_seconds': matched_rule.daily_limit_seconds if matched_rule else None,
+            'existing_rule_sha256': changed_rule.sha256 if changed_rule else None,
+        })
+
+    # Include enrolled policy rules whose binary is not currently present in inventory.
+    for r in app_rules:
+        if r.sha256 in seen_shas:
+            continue
+        annotated.append({
+            'process_name': r.process_name,
+            'sha256': r.sha256,
+            'display_name': r.process_name[:-4].capitalize() if r.process_name.lower().endswith('.exe') else r.process_name,
+            'source': 'installed',
+            'available': False,
+            'observed_names': [r.process_name],
+            'last_seen': None,
+            'status': 'unavailable',
+            'rule_status': 'configured',
+            'duplicate_name': False,
+            'existing_rule_action': r.action.value,
+            'existing_rule_group': r.group.value if r.group else None,
+            'existing_rule_limit_seconds': r.daily_limit_seconds,
+            'existing_rule_sha256': None,
+        })
+
+    online = bool(device.last_seen and (auth.now() - device.last_seen) <= 120)
+    return {
+        'device_id': device.id,
+        'updated_at': inv_row.updated_at if inv_row else None,
+        'online': online,
+        'apps': annotated,
+    }
+
+
+@router.post('/devices/{device_id}/apps/refresh', status_code=202)
+def refresh_device_apps(device_id: UUID, account=Depends(auth.parent), db=Depends(auth.transaction)):
+    from ..services import commands
+    device = service.device_query(db, account, device_id)
+    ws_connected = commands.request_inventory_refresh(device.id)
+    online = bool(ws_connected or (device.last_seen and (auth.now() - device.last_seen) <= 120))
+    return {'device_id': device.id, 'requested': True, 'online': online}
+
+
 @router.post('/agent/collection-health', status_code=204)
 def collection_health(payload: s.CollectionHealth, device=Depends(auth.agent), db=Depends(auth.transaction)):
     row = db.get(m.CollectionHealth, device.id)
@@ -601,6 +702,11 @@ async def command_socket(socket: WebSocket):
                     'policy_version': latest_version,
                 })
                 last_sent_policy_version = latest_version
+            if commands.consume_inventory_refresh(device_id):
+                await socket.send_json({
+                    'type': 'inventory_refresh',
+                    'device_id': device_id,
+                })
             if wake.is_set():
                 continue
             timeout = (

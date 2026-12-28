@@ -229,6 +229,14 @@ class CollectionHealth(Base):
     document = Column(Text, nullable=False)
 
 
+class DeviceAppInventory(Base):
+    """Per-device verified executable inventory (ProcessName + DisplayName + SHA-256; zero paths)."""
+    __tablename__ = 'v1_device_app_inventory'
+    device_id = Column(String, ForeignKey('v1_devices.id'), primary_key=True)
+    updated_at = Column(Float, nullable=False)
+    document = Column(Text, nullable=False)
+
+
 class DeletionWipe(Base):
     """No child/device foreign keys: survives immediate profile erasure.
 

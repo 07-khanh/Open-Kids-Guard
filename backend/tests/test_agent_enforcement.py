@@ -1202,3 +1202,52 @@ def test_ux08_worker_emits_verified_sha256_for_blocked_and_renamed_app(tmp_path)
     ]
 
 
+def test_ux07_app_inventory_discovers_running_and_installed_apps_safely_without_paths(tmp_path):
+    from agent.app_inventory import AppInventoryCollector, is_protected_system_executable
+
+    putty = tmp_path / "putty.exe"
+    putty_copy = tmp_path / "test-app.exe"
+    other_ver = tmp_path / "v2" / "putty.exe"
+    other_ver.parent.mkdir(parents=True, exist_ok=True)
+    putty.write_bytes(b"putty-v1-bytes")
+    putty_copy.write_bytes(b"putty-v1-bytes")
+    other_ver.write_bytes(b"putty-v2-different-bytes")
+    sha_v1 = hashlib.sha256(b"putty-v1-bytes").hexdigest()
+    sha_v2 = hashlib.sha256(b"putty-v2-different-bytes").hexdigest()
+
+    # Protected OS/OGK executables are always excluded from parent-facing discovery.
+    assert is_protected_system_executable("ogk-agent.exe") is True
+    assert is_protected_system_executable("svchost.exe") is True
+    assert is_protected_system_executable("explorer.exe") is True
+    assert is_protected_system_executable("putty.exe") is False
+
+    collector = AppInventoryCollector(
+        installed_provider=lambda: [
+            ("putty.exe", "PuTTY SSH Client", putty),
+            ("svchost.exe", "Service Host", tmp_path / "svchost.exe"),
+            ("putty.exe", "C:\\Secret\\Users\\Kid\\putty.exe", other_ver),
+        ],
+        pe_name_provider=lambda _p: None,
+    )
+    assert collector.scan_installed(force=True) is True
+    # Running renamed binary sharing sha_v1 merges cleanly under sha_v1 without duplicating.
+    assert collector.observe_running([
+        ("test-app.exe", sha_v1, str(putty_copy)),
+        ("explorer.exe", "c" * 64, r"C:\Windows\explorer.exe"),
+    ]) is True
+
+    items = collector.consume_if_changed()
+    assert items is not None
+    # Unchanged second consume returns None (no redundant uploads).
+    assert collector.consume_if_changed() is None
+
+    by_sha = {i["sha256"]: i for i in items}
+    assert set(by_sha.keys()) == {sha_v1, sha_v2}
+    assert by_sha[sha_v1]["display_name"] == "PuTTY SSH Client"
+    assert by_sha[sha_v1]["source"] == "both"
+    assert by_sha[sha_v1]["observed_names"] == ["putty.exe", "test-app.exe"]
+    # Path-like display name is sanitized to friendly name (never leaks filesystem path).
+    assert "\\" not in by_sha[sha_v2]["display_name"] and "/" not in by_sha[sha_v2]["display_name"]
+    assert by_sha[sha_v2]["display_name"] == "PuTTY"
+
+

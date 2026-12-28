@@ -109,6 +109,7 @@ let latestFilteredReport = null;
 let latestAudit = [];
 let latestRequests = [];
 let latestCommands = [];
+let latestDeviceApps = [];
 let cachedRemoteChildOrigin = '';
 let activeTab = 'overview';
 const subtabs = {
@@ -335,6 +336,12 @@ document.querySelectorAll('[data-quota-field]').forEach(btn => {
 
 // Section-level Add Rule buttons
 document.querySelector('#add-app-rule-btn')?.addEventListener('click', () => editor.addRule('app'));
+document.querySelector('#refresh-device-apps-btn')?.addEventListener('click', () => run(async () => {
+    if (!device.value) throw Error('Hãy chọn thiết bị trước.');
+    message('Đang yêu cầu thiết bị cập nhật danh sách ứng dụng…', 'info');
+    await loadDeviceApps({requestRefresh: true});
+    message('Đã gửi yêu cầu làm mới danh sách ứng dụng.', 'success');
+}));
 document.querySelector('#add-domain-rule-btn')?.addEventListener('click', () => editor.addRule('domain'));
 document.querySelector('#add-app-group-btn')?.addEventListener('click', () => editor.addRule('app_group'));
 
@@ -798,6 +805,7 @@ function renderRequestsInboxView() {
         filter: subtabs.requests,
         childName: selectedChildName(),
         devices: latestDevices,
+        deviceApps: latestDeviceApps,
         selectedDeviceId: device.value,
         onSubmitReview: ({request, action, feedback, domain, processName, sha256, selectedDeviceId, submitButton}) => run(async () => {
             submitButton.disabled = true;
@@ -1031,6 +1039,41 @@ async function refresh({includeDevices = true} = {}) {
     await Promise.all([refreshTransparency({background: false}), commands()]);
 }
 
+async function loadDeviceApps({requestRefresh = false} = {}) {
+    if (!device.value) {
+        latestDeviceApps = [];
+        editor.setDeviceAppInventory({loaded: false, loading: false, apps: []});
+        return;
+    }
+    const id = device.value;
+    editor.setDeviceAppInventory({loading: true, loaded: true, apps: latestDeviceApps, online: deviceConnectionState(latestSelectedDevice).state === 'online'});
+    try {
+        if (requestRefresh) {
+            await api.call(`devices/${encodeURIComponent(id)}/apps/refresh`, {}).catch(() => null);
+            await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+        const data = await api.call(`devices/${encodeURIComponent(id)}/apps`);
+        if (id !== device.value) return;
+        latestDeviceApps = Array.isArray(data?.apps) ? data.apps : [];
+        editor.setDeviceAppInventory({
+            loading: false,
+            loaded: true,
+            updated_at: data?.updated_at ?? null,
+            online: Boolean(data?.online),
+            apps: latestDeviceApps,
+            error: '',
+        });
+    } catch (err) {
+        if (id !== device.value) return;
+        editor.setDeviceAppInventory({
+            loading: false,
+            loaded: true,
+            apps: latestDeviceApps,
+            error: err?.message || 'Không thể tải danh sách ứng dụng.',
+        });
+    }
+}
+
 async function loadPolicy() {
     editor.current = null;
     latestPolicyEnvelope = null;
@@ -1039,6 +1082,7 @@ async function loadPolicy() {
         if (id === device.value) {
             latestPolicyEnvelope = result;
             editor.load(result);
+            loadDeviceApps();
         }
     }
     updatePolicySyncBadges();

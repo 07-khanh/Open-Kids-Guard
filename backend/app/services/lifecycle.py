@@ -74,7 +74,7 @@ def delete_child(db, child, *, account=None, ip='127.0.0.1'):
         (m.Session.device_id.in_(device_ids))).delete(synchronize_session=False)
     db.query(m.Account).filter_by(child_id=child.id).delete(synchronize_session=False)
     for model in (m.ExtensionCredential, m.ChildPIN, m.DeviceToken, m.CollectionHealth,
-                  m.HeartbeatUsage, m.PendingCommand, m.PolicyRecord):
+                  m.DeviceAppInventory, m.HeartbeatUsage, m.PendingCommand, m.PolicyRecord):
         db.query(model).filter(model.device_id.in_(device_ids)).delete(synchronize_session=False)
     db.query(m.Device).filter_by(child_id=child.id).delete(synchronize_session=False)
     db.delete(child)

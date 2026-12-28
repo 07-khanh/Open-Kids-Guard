@@ -1487,6 +1487,49 @@ test('Phase 3 (MT-04, MT-06, UX-08): Parent blocked report separates browser vs 
     assert.match(text, /putty\.exe · cũng chạy dưới tên: test-app\.exe/);
 });
 
+test('Phase 4A Workstream 1 (UX-07): PolicyEditor creates SHA-256 app rules directly from discovered device inventory without manual hash entry', async () => {
+    const elements = dom();
+    const {PolicyEditor} = await moduleAt('parent-app/policy-editor.js');
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const cats = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor.load({
+        published: true,
+        policy: {
+            policy_id: 'p1', parent_id: 'p', child_id: 'c', device_id: 'd1', policy_version: 1,
+            key_id: 'k1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+            weekly_schedule: '1'.repeat(336), app_rules: [], app_group_rules: [], domain_rules: [],
+            category_rules: cats.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [],
+        },
+    });
+    const shaPutty = 'a'.repeat(64);
+    editor.setDeviceAppInventory({
+        loaded: true, loading: false, online: true, updated_at: Math.floor(Date.now() / 1000),
+        apps: [
+            {
+                process_name: 'putty.exe', sha256: shaPutty, display_name: 'PuTTY SSH Client',
+                source: 'installed', available: true, status: 'newly_detected', rule_status: 'unconfigured',
+            },
+        ],
+    });
+    const strip = elements.get('#detected-apps-strip');
+    assert.equal(strip.hidden, false);
+    assert.match(strip.textContent, /PuTTY SSH Client/);
+    const walk = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walk(n) : [])];
+    const blockBtn = walk(strip).find(el => el.tag === 'button' && el.textContent === 'Chặn');
+    assert.ok(blockBtn, 'Discovered app card must provide 1-click Chặn button');
+    blockBtn.onclick();
+    const rules = editor.groups.app();
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].process_name, 'putty.exe');
+    assert.equal(rules[0].sha256, shaPutty);
+    assert.equal(rules[0].action, 'block');
+    assert.equal(editor.validateBeforePublish().ok, true);
+});
+
 
 
 

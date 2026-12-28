@@ -64,6 +64,8 @@ class EnforcementWorker:
         self.app_timing = None
         self.domain_activity_sink = None
         self.app_activity_sink = None
+        self.app_inventory = None
+        self.on_inventory_changed = None
 
     def _current_period(self):
         with self.counter.locked():
@@ -266,6 +268,13 @@ class EnforcementWorker:
             self.scan_apps()
         return result
 
+    def _observe_inventory(self, observations):
+        if self.app_inventory is None:
+            return
+        changed = self.app_inventory.observe_running(observations)
+        if changed and self.on_inventory_changed is not None:
+            self.on_inventory_changed()
+
     def scan_apps(self):
         def permitted():
             return (not self._stopped and self.tray.visible() and
@@ -276,6 +285,7 @@ class EnforcementWorker:
                 self.processes(),
                 blocked=lambda name: self.event("blocked_app", name),
                 on_blocked_identity=lambda name, digest: self._emit_app_event("blocked_app", name, app_sha256=digest),
+                on_observed=self._observe_inventory if self.app_inventory is not None else None,
                 notice=self.tray.notice,
                 permitted=permitted,
             )
