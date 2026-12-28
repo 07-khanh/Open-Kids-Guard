@@ -6,6 +6,7 @@
  */
 import {node} from '/assets/v1-api.js';
 import {
+    buildAppDisambiguationInfo,
     buildSvgBarChart,
     describeAuditEntry,
     formatDurationHuman,
@@ -15,7 +16,9 @@ import {
     formatViShortDate,
     friendlyAppName,
     friendlyDuration,
+    isSystemOrInternalApp,
     normalizeFriendlyAppLabel,
+    normalizeReportAppLabel,
 } from '/assets/v1-reports.js';
 import {deviceConnectionState, formatDeviceName} from './device-status.js';
 import {formatCommandAction, renderCommandBadge, renderOnboardingGuide} from './onboarding-guide.js';
@@ -97,71 +100,7 @@ export function responsiveTable(headers, rows) {
     return wrap;
 }
 
-const SYSTEM_OR_INTERNAL_APPS = new Set([
-    'ogk-agent.exe',
-    'ogk-server.exe',
-    'mmt-agent.exe',
-    'explorer.exe',
-    'searchhost.exe',
-    'shellexperiencehost.exe',
-    'startmenuexperiencehost.exe',
-    'applicationframehost.exe',
-    'lockapp.exe',
-    'logonui.exe',
-    'systemsettings.exe',
-    'textinputhost.exe',
-    'taskmgr.exe',
-    'dwm.exe',
-    'sihost.exe',
-    'runtimebroker.exe',
-    'backgroundtaskhost.exe',
-    'tabtip.exe',
-    'tabtip32.exe',
-    'iediagcmd.exe',
-    'qemu-ga.exe',
-    'vdagent.exe',
-    'vdservice.exe',
-    'spice-webdavd.exe',
-    'blnsvr.exe',
-]);
-
-export function isSystemOrInternalApp(subject) {
-    const raw = String(subject || '').trim().toLowerCase();
-    if (!raw) return false;
-    return SYSTEM_OR_INTERNAL_APPS.has(raw) || raw.endsWith('desktopextension.exe');
-}
-
-function normalizeReportAppLabel(item) {
-    return normalizeFriendlyAppLabel(item?.display_name, item?.subject);
-}
-
-function buildAppDisambiguationInfo(items) {
-    const byLabel = new Map();
-    for (const item of items || []) {
-        const label = normalizeReportAppLabel(item).trim().toLowerCase();
-        if (!label) continue;
-        if (!byLabel.has(label)) byLabel.set(label, []);
-        byLabel.get(label).push(item);
-    }
-    const map = new Map();
-    for (const group of byLabel.values()) {
-        if (group.length <= 1) continue;
-        let verifiedIndex = 0;
-        for (const item of group) {
-            if (!item?.sha256) {
-                map.set(item, {subtle: 'dữ liệu cũ', tech: 'Bản cũ · chưa xác minh'});
-            } else {
-                verifiedIndex += 1;
-                const shortId = String(item.sha256).slice(0, 8);
-                map.set(item, {
-                    subtle: group.filter(g => g?.sha256).length > 1 ? `bản #${verifiedIndex}` : '',
-                    tech: `Đã xác minh · ID ${shortId}`,
-                });
-            }
-        }
-    }
-    return map;
-}
+export {isSystemOrInternalApp};
 
 function buildUnifiedRankList(items, {
     valueFn,

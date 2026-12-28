@@ -23,15 +23,15 @@
     <p id="script-warning" class="form-feedback" data-state="error" role="alert" style="max-width:420px;width:100%;">Đang tải ứng dụng. Nếu thông báo này không tự tắt, hãy tải lại trang (Ctrl+Shift+R).</p>
 
     <form id="login" method="post" action="" class="auth-card">
-      <h2>Chào em! Đăng nhập nhé</h2>
-      <div id="device-id-ready-bar" class="child-device-ready" hidden>
-        <span class="child-device-ready-label">Đã điền sẵn mã thiết bị (cần nhập mã PIN)</span>
-        <button type="button" id="toggle-device-id" class="child-link-btn">Đổi mã thiết bị</button>
+      <h2>Đăng nhập</h2>
+      <div id="device-id-ready-bar" class="child-device-ready-row" hidden>
+        <span class="child-device-ready-pill">Đã điền mã thiết bị</span>
+        <button type="button" id="toggle-device-id" class="child-link-btn">Đổi thiết bị</button>
       </div>
       <label id="device-id-field">Mã thiết bị<input name="device_id" required autocomplete="off" placeholder="Do bố mẹ cung cấp hoặc mở từ liên kết của bố mẹ"></label>
       <label>Mã PIN<input name="pin" type="password" pattern="[0-9]{6,12}" required inputmode="numeric" autocomplete="off" placeholder="Nhập 6–12 chữ số"></label>
       <button type="submit" disabled>Đăng nhập</button>
-      <p class="child-pin-help">Quên mã PIN? Hãy nhờ bố mẹ đặt lại trong <strong>Bảng điều khiển Phụ huynh</strong>.</p>
+      <p class="child-pin-help">Quên mã PIN? Nhờ bố mẹ đặt lại nhé.</p>
     </form>
   </div>
 
@@ -91,15 +91,16 @@
 
         <section id="child-ext-card" class="child-card child-ext-card" aria-label="Tiện ích trình duyệt" hidden>
           <div class="child-ext-head">
-            <div>
-              <h3 id="child-ext-title">Tiện ích trình duyệt chưa kết nối</h3>
-              <p id="child-ext-desc" class="muted">Bảo vệ ở mức máy tính (OpenGuard Kids Agent) chạy tách biệt với tiện ích trình duyệt — xem trạng thái máy tính ở thẻ phía trên. Kết nối tiện ích để hiển thị lý do chặn rõ ràng trên Chrome/Edge.</p>
+            <div class="child-ext-title-row">
+              <h3 id="child-ext-title">Tiện ích trình duyệt</h3>
+              <span id="child-ext-status" class="badge badge-neutral">Đang kiểm tra…</span>
             </div>
             <div class="child-ext-actions">
               <button type="button" id="child-ext-connect-btn">Kết nối tiện ích</button>
               <button type="button" id="child-ext-guide-toggle" class="btn-secondary" aria-expanded="false">Hướng dẫn cài đặt</button>
             </div>
           </div>
+          <p id="child-ext-feedback" class="child-ext-feedback" hidden></p>
 
           <div id="child-ext-guide-drawer" class="child-ext-drawer" hidden>
             <div class="child-browser-tabs" role="tablist" aria-label="Chọn trình duyệt">
@@ -118,7 +119,7 @@
               <li>Nhấn <strong>Load unpacked</strong> (Tải tiện ích đã giải nén) và chọn đúng thư mục có tệp <code>manifest.json</code>.</li>
               <li>Tải lại trang này (F5), đăng nhập lại bằng mã PIN rồi nhấn <strong>Kết nối tiện ích</strong> (nhãn xanh <strong>Đang bảo vệ</strong> trên biểu tượng chiếc khiên là hoàn tất).</li>
             </ol>
-            <p class="child-ext-note">Gặp lỗi kết nối HTTPS hoặc thông báo máy chủ cũ? Nhờ bố mẹ hoàn tất bước <strong>Tin cậy chứng chỉ gia đình</strong> trong <em>Hướng dẫn Cài đặt Tiện ích Trình duyệt</em>, hoặc nhấn biểu tượng khiên → <strong>Đổi địa chỉ máy chủ đã lưu</strong>.</p>
+            <p class="child-ext-note">Bảo vệ ở mức máy tính (Agent) hoạt động độc lập với tiện ích trình duyệt. Gặp lỗi kết nối HTTPS hoặc thông báo máy chủ cũ? Nhờ bố mẹ hoàn tất bước <strong>Tin cậy chứng chỉ gia đình</strong> trong <em>Hướng dẫn Cài đặt Tiện ích Trình duyệt</em>, hoặc nhấn biểu tượng khiên → <strong>Đổi địa chỉ máy chủ đã lưu</strong>.</p>
           </div>
         </section>
 
@@ -127,7 +128,7 @@
         <div class="child-action-grid" aria-label="Hành động nhanh">
           <button type="button" id="home-ask-time" class="child-action-card">
             <span class="child-action-icon green" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
+              <svg viewBox="0 0 36 36" width="26" height="26" fill="none">
                 <circle cx="17" cy="19" r="11" fill="#2EC46C"/>
                 <circle cx="17" cy="19" r="8" fill="#FFFFFF"/>
                 <path d="M17 14v5l3.5 2" stroke="#16A34A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -135,34 +136,28 @@
                 <path d="M28 7.8v4.4M25.8 10h4.4" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
               </svg>
             </span>
-            <span>
-              <span class="child-action-title">Xin thêm giờ</span>
-              <span class="child-action-desc">Gửi lời nhắn xin bố mẹ thêm thời gian</span>
-            </span>
+            <span class="child-action-title">Xin thêm giờ</span>
           </button>
 
           <button type="button" id="home-report-block" class="child-action-card">
             <span class="child-action-icon" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
+              <svg viewBox="0 0 36 36" width="26" height="26" fill="none">
                 <path d="M18 4L29 9V17.5C29 24 24.3 29.2 18 31.5C11.7 29.2 7 24 7 17.5V9L18 4Z" fill="#3B66F5"/>
                 <circle cx="18" cy="15" r="2" fill="#FFFFFF"/>
                 <path d="M18 19v5" stroke="#F6B91E" stroke-width="2.6" stroke-linecap="round"/>
               </svg>
             </span>
-            <span>
-              <span class="child-action-title">Báo chặn nhầm</span>
-              <span class="child-action-desc">Nhờ bố mẹ mở trang web học tập bị chặn</span>
-            </span>
+            <span class="child-action-title">Báo chặn nhầm</span>
           </button>
         </div>
 
-        <section id="child-home-updates" class="child-card" aria-label="Phản hồi và yêu cầu gần đây"></section>
+        <section id="child-home-updates" class="child-card" aria-label="Yêu cầu gần đây"></section>
       </div>
 
-      <!-- 2. SỬ DỤNG CỦA EM -->
+      <!-- 2. SỬ DỤNG -->
       <div id="panel-usage" class="child-panel" role="tabpanel" aria-labelledby="child-tab-usage" data-panel="usage" hidden>
         <div class="child-range-row">
-          <h2 style="margin:0;">Lịch sử sử dụng của em</h2>
+          <h2 style="margin:0;">Lịch sử sử dụng</h2>
           <select id="range" aria-label="Khoảng thời gian">
             <option value="7">7 ngày gần nhất</option>
             <option value="28">28 ngày gần nhất</option>
@@ -171,25 +166,40 @@
         <div id="child-usage-content" class="child-panel"></div>
       </div>
 
-      <!-- 3. YÊU CẦU CỦA EM -->
+      <!-- 3. YÊU CẦU -->
       <div id="panel-requests" class="child-panel" role="tabpanel" aria-labelledby="child-tab-requests" data-panel="requests" hidden>
         <section class="child-card" aria-label="Gửi yêu cầu cho bố mẹ">
           <h2>Gửi yêu cầu cho bố mẹ</h2>
-          <div class="quick-requests">
-            <button type="button" id="preset-time" class="btn-soft-success">Xin thêm giờ</button>
-            <button type="button" id="preset-appeal" class="btn-soft">Báo chặn nhầm</button>
+          <div class="child-seg-control" role="group" aria-label="Loại yêu cầu">
+            <button type="button" id="preset-time" class="child-seg-btn" aria-pressed="true" data-kind="time">Xin thêm giờ</button>
+            <button type="button" id="preset-appeal" class="child-seg-btn" aria-pressed="false" data-kind="appeal">Báo chặn nhầm</button>
           </div>
           <form id="request" method="post" action="">
-            <div id="request-context-chip" class="info-callout" hidden>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <div>
-                  <strong id="request-context-title">Trang web đang báo chặn nhầm</strong>
-                  <div class="muted" style="margin-top:2px;">Trang web: <code id="request-context-domain"></code></div>
-                </div>
-                <button type="button" id="request-context-clear" class="btn-secondary">Bỏ chọn trang</button>
+            <div id="request-context-chip" class="child-context-chip" hidden>
+              <div class="child-context-chip-info">
+                <strong id="request-context-title">Trang web đang báo chặn nhầm</strong>
+                <span class="muted">Trang web: <code id="request-context-domain"></code></span>
+              </div>
+              <button type="button" id="request-context-clear" class="btn-secondary btn-sm">Bỏ chọn</button>
+            </div>
+            <div id="request-appeal-fields" class="child-appeal-fields" hidden>
+              <div class="child-appeal-kind-row" role="group" aria-label="Đối tượng bị chặn nhầm">
+                <button type="button" id="appeal-target-web" class="child-pill-toggle" aria-pressed="true">Trang web</button>
+                <button type="button" id="appeal-target-app" class="child-pill-toggle" aria-pressed="false">Ứng dụng</button>
+              </div>
+              <div id="appeal-web-box" class="child-appeal-input-box">
+                <label class="field-full">Tên miền trang web
+                  <input type="text" id="appeal-domain-input" name="appeal_domain" autocomplete="off" placeholder="Ví dụ: wikipedia.org">
+                </label>
+                <div id="appeal-domain-suggestions" class="child-suggest-chips" hidden></div>
+              </div>
+              <div id="appeal-app-box" class="child-appeal-input-box" hidden>
+                <label class="field-full">Ứng dụng đang bị chặn
+                  <select id="appeal-app-select" name="appeal_app"></select>
+                </label>
               </div>
             </div>
-            <label class="field-full">Lời nhắn của em<textarea name="reason" required maxlength="2000" placeholder="Ví dụ: Bố mẹ cho con thêm 15 phút để làm xong bài tập nhé…"></textarea></label>
+            <label class="field-full">Lời nhắn của con<textarea name="reason" required maxlength="2000" placeholder="Ví dụ: Bố mẹ cho con thêm 15 phút để làm xong bài tập nhé…"></textarea></label>
             <div class="action-bar">
               <button type="submit">Gửi yêu cầu</button>
               <button type="button" id="reauth" class="btn-warning" hidden>Đăng nhập lại</button>
@@ -198,13 +208,13 @@
           </form>
         </section>
 
-        <section class="child-card" aria-label="Lịch sử yêu cầu của em">
+        <section class="child-card" aria-label="Lịch sử yêu cầu của con">
           <h2>Yêu cầu đã gửi</h2>
           <div id="reports"></div>
         </section>
       </div>
 
-      <!-- 4. QUY TẮC CỦA EM -->
+      <!-- 4. QUY TẮC -->
       <div id="panel-rules" class="child-panel" role="tabpanel" aria-labelledby="child-tab-rules" data-panel="rules" hidden>
         <div id="child-rules-content" class="child-panel"></div>
       </div>

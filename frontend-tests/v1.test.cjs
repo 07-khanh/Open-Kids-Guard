@@ -715,11 +715,11 @@ test('child companion views render calm schedule summaries, hero ring, safe requ
     renderHomeHero(hero, {report, devices: [{id: 'd1', last_seen: Date.now() / 1000}], policy});
     assert.match(hero.textContent, /Thời gian còn lại/);
     assert.match(hero.textContent, /1 giờ/);
-    assert.match(hero.textContent, /\+15p tặng thêm/);
+    assert.match(hero.textContent, /\+15 phút tặng thêm/);
 
     const schedEl = new Element('section');
     renderTodayScheduleCard(schedEl, {report, policy});
-    assert.match(schedEl.textContent, /Khung giờ được dùng:/);
+    assert.match(schedEl.textContent, /Khung giờ được phép:/);
 
     const usageEl = new Element('div');
     renderMyUsage(usageEl, report);
@@ -1966,6 +1966,233 @@ test('Phase 4B.1 UI/UX final polish: human durations, Windows Terminal, concrete
     // Legacy website request requires explicit confirmation (never silently pre-fills facebook.com)
     const legacyDomainInput = ctxNodes.find(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Tên miền được duyệt');
     assert.ok(legacyDomainInput && legacyDomainInput.value === '', 'Legacy request must not silently guess domain into input');
+});
+
+test('Phase 4B.2 Child Web UI consistency: login, hero, extension, schedule, reports, structured requests, rules, and audit history', async () => {
+    dom();
+    const fs = require('node:fs/promises');
+    const walk = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walk(n) : [])];
+
+    // 1. Child Login & HTML markup checks (index.html === v1.html)
+    const childHtml = await fs.readFile(path.join(root, 'child-app/index.html'), 'utf8');
+    const childV1Html = await fs.readFile(path.join(root, 'child-app/v1.html'), 'utf8');
+    assert.equal(childHtml, childV1Html);
+    assert.match(childHtml, /<h2>Đăng nhập<\/h2>/);
+    assert.equal(childHtml.includes('Chào em! Đăng nhập nhé'), false);
+    assert.match(childHtml, /Đã điền mã thiết bị/);
+    assert.match(childHtml, /Đổi thiết bị/);
+    assert.match(childHtml, /Quên mã PIN\? Nhờ bố mẹ đặt lại nhé\./);
+    assert.equal(childHtml.includes('Gửi lời nhắn xin bố mẹ thêm thời gian'), false);
+    assert.equal(childHtml.includes('Nhờ bố mẹ mở trang web học tập bị chặn'), false);
+    assert.match(childHtml, /Lời nhắn của con/);
+    assert.equal(childHtml.includes('Lời nhắn của em'), false);
+    assert.equal(childHtml.includes('Lịch sử sử dụng của em'), false);
+    assert.match(childHtml, /id="child-ext-status"/);
+    assert.match(childHtml, /id="request-appeal-fields"/);
+
+    const {
+        renderHomeHero,
+        renderTodayScheduleCard,
+        renderHomeRecentUpdates,
+        renderMyUsage,
+        renderMyRequestsHistory,
+        renderMyRules,
+        formatChildAuditItem,
+        sortRequestsNewestFirst,
+    } = await moduleAt('child-app/child-views.js');
+    const {normalizeDomainInput, submitChildRequest} = await moduleAt('child-app/request-submit.js');
+
+    // 2. Home hero: human duration, 2 equal cards (no "Mức đã dùng"), simplified badges
+    const hero = new Element('section');
+    renderHomeHero(hero, {
+        report: {
+            timezone: 'Asia/Ho_Chi_Minh',
+            today_quota: {
+                remaining_seconds: 6 * 3600 + 21 * 60,
+                used_seconds: 19 * 60,
+                effective_limit_seconds: 6 * 3600 + 40 * 60,
+                grant_seconds: 0,
+                weekly_schedule: '1'.repeat(336),
+                has_telemetry: true,
+            },
+        },
+        devices: [{id: 'd1', last_seen: Date.now() / 1000}],
+        policy: {timezone: 'Asia/Ho_Chi_Minh', weekly_schedule: '1'.repeat(336)},
+    });
+    assert.match(hero.textContent, /6 giờ 21 phút/);
+    assert.match(hero.textContent, /6 giờ 40 phút/);
+    assert.match(hero.textContent, /19 phút/);
+    assert.match(hero.textContent, /Máy tính hoạt động/);
+    assert.match(hero.textContent, /Trong giờ được phép/);
+    assert.equal(hero.textContent.includes('Mức đã dùng'), false);
+    assert.equal(walk(hero).filter(n => n.attributes?.class === 'child-metric-tile').length, 2);
+
+    // 3. Today's schedule: preserves allowed segments and renders separate current-time pin
+    const sched = new Element('section');
+    renderTodayScheduleCard(sched, {
+        report: {timezone: 'Asia/Ho_Chi_Minh', today_quota: {weekly_schedule: '1'.repeat(336)}},
+        policy: {timezone: 'Asia/Ho_Chi_Minh', weekly_schedule: '1'.repeat(336)},
+    });
+    const schedNodes = walk(sched);
+    assert.equal(schedNodes.filter(n => (n.attributes?.class || '').includes('child-slot allowed')).length, 48);
+    assert.equal(schedNodes.some(n => (n.attributes?.class || '').includes('child-now-pin')), true);
+    assert.match(sched.textContent, /Khung giờ được phép: 00:00 – 24:00/);
+
+    // 4. Recent updates & Request history: newest-first, target chips, truthful child statuses
+    const reqList = [
+        {request_id: 'r1', status: 'approved', reason: 'Old approved', created_at: 1700000100, feedback: 'oke con'},
+        {request_id: 'r2', status: 'answered', reason: 'Middle reply', created_at: 1700000200, feedback: 'Để bố mẹ xem nhé'},
+        {request_id: 'r3', status: 'denied', domain: 'facebook.com', target_type: 'domain', reason: 'Newest denied', created_at: 1700000300, feedback: 'Không được'},
+        {request_id: 'r4', status: 'pending', target_type: 'app', app_process_name: 'putty.exe', app_display_name: 'PuTTY', reason: 'Pending app', created_at: 1700000400},
+    ];
+    assert.deepEqual(sortRequestsNewestFirst(reqList).map(r => r.request_id), ['r4', 'r3', 'r2', 'r1']);
+    const homeRecent = new Element('section');
+    renderHomeRecentUpdates(homeRecent, {requests: reqList, onSeeAll: () => {}});
+    assert.match(homeRecent.textContent, /Yêu cầu gần đây/);
+    assert.equal(homeRecent.textContent.includes('Phản hồi & Yêu cầu gần đây'), false);
+    assert.match(homeRecent.textContent, /Ứng dụng: PuTTY/);
+    assert.match(homeRecent.textContent, /Trang web: facebook\.com/);
+    assert.match(homeRecent.textContent, /Bố mẹ đã phản hồi/);
+
+    const fullHist = new Element('div');
+    renderMyRequestsHistory(fullHist, reqList);
+    const renderedReasons = walk(fullHist).filter(n => n.attributes?.class === 'child-req-text').map(n => n.textContent);
+    assert.deepEqual(renderedReasons, ['Pending app', 'Newest denied', 'Middle reply', 'Old approved']);
+
+    // 5. Usage reports: 7-day hides weekly totals, 28-day shows weekly totals; apps filter system/background & disambiguate legacy
+    const baseUsageReport = {
+        days: 7,
+        has_telemetry: true,
+        today_quota: {used_seconds: 1200, has_telemetry: true},
+        daily: [
+            {day: '2026-12-23', overall_seconds: 0, has_telemetry: false},
+            {day: '2026-12-28', overall_seconds: 12480, has_telemetry: true},
+            {day: '2026-12-29', overall_seconds: 1200, has_telemetry: true},
+        ],
+        weekly: [
+            {week_start: '2026-12-21', overall_seconds: 0},
+            {week_start: '2026-12-28', overall_seconds: 13680},
+        ],
+        top_apps: [
+            {subject: 'msedge.exe', duration_sec: 3420},
+            {subject: 'msedge.exe', duration_sec: 2460, sha256: 'a'.repeat(64)},
+            {subject: 'WindowsTerminal.exe', duration_sec: 420, sha256: 'b'.repeat(64)},
+            {subject: 'ogk-agent.exe', duration_sec: 2160, sha256: 'c'.repeat(64)},
+            {subject: 'explorer.exe', duration_sec: 1440},
+            {subject: 'SearchHost.exe', duration_sec: 300},
+        ],
+        top_domains: [{subject: 'example.com', duration_sec: 360}],
+    };
+    const usage7 = new Element('div');
+    renderMyUsage(usage7, baseUsageReport);
+    assert.match(usage7.textContent, /Thời gian sử dụng/);
+    assert.equal(usage7.textContent.includes('Hôm nay em đã dùng gì'), false);
+    assert.equal(usage7.textContent.includes('Tổng theo tuần'), false, '7-day view should not display redundant weekly aggregation');
+    assert.match(usage7.textContent, /3 giờ 48 phút/);
+    assert.match(usage7.textContent, /Ứng dụng dùng nhiều nhất/);
+    assert.match(usage7.textContent, /Windows Terminal/);
+    assert.match(usage7.textContent, /\(dữ liệu cũ\)/);
+    assert.match(usage7.textContent, /Ứng dụng hệ thống & nền \(3\)/);
+    assert.match(usage7.textContent, /Thời gian trên trang web/);
+    assert.equal(usage7.textContent.includes('Top 10 ứng dụng em dùng nhiều'), false);
+    assert.equal(usage7.textContent.includes('Top 10 trang web em truy cập nhiều'), false);
+    assert.match(usage7.textContent, /Quyền riêng tư của con/);
+    const usage7Nodes = walk(usage7);
+    const webFill = usage7Nodes.find(n => (n.attributes?.class || '').includes('rank-fill tone-amber'));
+    assert.ok(webFill, 'Website bars must use amber tone matching Parent Dashboard');
+
+    const usage28 = new Element('div');
+    renderMyUsage(usage28, {...baseUsageReport, days: 28});
+    assert.match(usage28.textContent, /Tổng theo tuần/, '28-day view preserves weekly totals');
+
+    // 6. Structured request submission helpers (time, domain normalization, app)
+    assert.equal(normalizeDomainInput('https://Vi.Wikipedia.ORG/wiki/Test?x=1'), 'vi.wikipedia.org');
+    assert.equal(normalizeDomainInput('192.168.1.10'), '');
+    assert.equal(normalizeDomainInput('not a domain'), '');
+    const sent = [];
+    const mockApi = {async call(p, body) { sent.push({p, body}); return {request_id: 'req-new', status: 'pending'}; }};
+    const timeRes = await submitChildRequest({
+        api: mockApi, childId: 'c1', form: {reset() {}}, reasonInput: {value: 'Xin thêm 15 phút làm bài'},
+        submitButton: {disabled: false}, feedbackEl: new Element('p'), reauthButton: {hidden: true},
+        setStatus() {}, refresh: async () => {}, requestContext: {targetType: 'time'},
+    });
+    assert.equal(timeRes.submitted, true);
+    assert.equal(sent[0].body.target_type, 'time');
+
+    const appRes = await submitChildRequest({
+        api: mockApi, childId: 'c1', form: {reset() {}}, reasonInput: {value: ''},
+        submitButton: {disabled: false}, feedbackEl: new Element('p'), reauthButton: {hidden: true},
+        setStatus() {}, refresh: async () => {},
+        requestContext: {targetType: 'app', processName: 'putty.exe', displayName: 'PuTTY'},
+    });
+    assert.equal(appRes.submitted, true);
+    assert.equal(sent[1].body.target_type, 'app');
+    assert.equal(sent[1].body.process_name, 'putty.exe');
+    assert.match(sent[1].body.reason, /PuTTY/);
+
+    // 7. Rules & Child-friendly Audit History
+    const rulesEl = new Element('div');
+    renderMyRules(rulesEl, {
+        policyEnvelope: {
+            published: true,
+            policy: {
+                policy_version: 21,
+                timezone: 'Asia/Ho_Chi_Minh',
+                daily_quotas: {weekday_seconds: 24000, weekend_seconds: 7200},
+                weekly_schedule: '1'.repeat(336),
+                nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn'},
+                app_group_rules: [],
+                category_rules: [
+                    {category: 'education', action: 'allow', daily_limit_seconds: null},
+                    {category: 'entertainment', action: 'allow', daily_limit_seconds: 1800},
+                    {category: 'age_inappropriate', action: 'block', daily_limit_seconds: null},
+                    {category: 'unclassified', action: 'allow', daily_limit_seconds: null},
+                ],
+                app_rules: [{process_name: 'putty.exe', action: 'block'}],
+                domain_rules: [{domain: 'wikipedia.org', action: 'allow', daily_limit_seconds: 1800}],
+            },
+        },
+        audit: [
+            {
+                ts: '2026-12-28T16:45:00Z', actor: {role: 'parent'}, action: 'policy_changed',
+                before: {policy: {policy_version: 20, daily_quotas: {weekday_seconds: 12000, weekend_seconds: 7200}, weekly_schedule: '1'.repeat(336), app_rules: [], domain_rules: [], category_rules: [], app_group_rules: [], nt6_allowlist: {school_portals: []}}},
+                after: {policy: {policy_version: 21, daily_quotas: {weekday_seconds: 24000, weekend_seconds: 7200}, weekly_schedule: '1'.repeat(336), app_rules: [], domain_rules: [], category_rules: [], app_group_rules: [], nt6_allowlist: {school_portals: []}}},
+            },
+            {
+                ts: '2026-12-28T16:46:00Z', actor: {role: 'parent'}, action: 'policy_changed',
+                before: {policy: {policy_version: 19, daily_quotas: {weekday_seconds: 12000, weekend_seconds: 7200}, weekly_schedule: '1'.repeat(336), app_rules: [{process_name: 'putty.exe', sha256: 'a'.repeat(64), action: 'allow'}], domain_rules: [], category_rules: [], app_group_rules: [], nt6_allowlist: {school_portals: []}}},
+                after: {policy: {policy_version: 20, daily_quotas: {weekday_seconds: 12000, weekend_seconds: 7200}, weekly_schedule: '1'.repeat(336), app_rules: [{process_name: 'putty.exe', sha256: 'a'.repeat(64), action: 'block'}], domain_rules: [], category_rules: [], app_group_rules: [], nt6_allowlist: {school_portals: []}}},
+            },
+            {
+                ts: '2026-12-28T16:47:00Z', actor: {role: 'parent'}, action: 'request_reviewed',
+                before: {request_status: 'pending'}, after: {request_status: 'denied', command_action: 'deny'},
+            },
+            {
+                ts: '2026-12-28T16:58:00Z', actor: {role: 'parent'}, action: 'pairing_created',
+            },
+        ],
+    });
+    assert.equal(rulesEl.textContent.includes('Giới hạn giúp em cân bằng'), false);
+    assert.match(rulesEl.textContent, /6 giờ 40 phút \/ ngày/);
+    assert.match(rulesEl.textContent, /Ứng dụng & Trang web/);
+    assert.equal(rulesEl.textContent.includes('Giải trí phù hợp'), false);
+    assert.equal(rulesEl.textContent.includes('Trang web khác'), false);
+    assert.equal(rulesEl.textContent.includes('Nội dung không phù hợp lứa tuổi'), false);
+    assert.match(rulesEl.textContent, /Chưa phân loại/);
+    assert.match(rulesEl.textContent, /Không phù hợp lứa tuổi/);
+    assert.match(rulesEl.textContent, /Thay đổi giới hạn ngày thường/);
+    assert.match(rulesEl.textContent, /3 giờ 20 phút → 6 giờ 40 phút/);
+    assert.match(rulesEl.textContent, /Chặn ứng dụng PuTTY/);
+    assert.match(rulesEl.textContent, /Được phép → Đang chặn/);
+    assert.equal(rulesEl.textContent.includes('phiên bản 20'), false);
+    assert.equal(rulesEl.textContent.includes('Từ chối yêu cầu'), false);
+    assert.equal(rulesEl.textContent.includes('2 quy tắc → 2 quy tắc'), false);
+    assert.equal(rulesEl.textContent.includes('ẩn để bảo mật'), false);
+
+    // Honest legacy audit fallback without fabricating before/after
+    const legacyFormatted = formatChildAuditItem({action: 'policy_changed', before: null, after: {policy_version: 4}});
+    assert.equal(legacyFormatted.title, 'Cập nhật quy tắc sử dụng');
+    assert.deepEqual(legacyFormatted.lines, []);
 });
 
 

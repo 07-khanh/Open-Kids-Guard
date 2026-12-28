@@ -144,6 +144,72 @@ export function normalizeFriendlyAppLabel(displayName, processName) {
     return friendlyAppName(processName);
 }
 
+export const SYSTEM_OR_INTERNAL_APPS = new Set([
+    'ogk-agent.exe',
+    'ogk-server.exe',
+    'mmt-agent.exe',
+    'explorer.exe',
+    'searchhost.exe',
+    'shellexperiencehost.exe',
+    'startmenuexperiencehost.exe',
+    'applicationframehost.exe',
+    'lockapp.exe',
+    'logonui.exe',
+    'systemsettings.exe',
+    'textinputhost.exe',
+    'taskmgr.exe',
+    'dwm.exe',
+    'sihost.exe',
+    'runtimebroker.exe',
+    'backgroundtaskhost.exe',
+    'tabtip.exe',
+    'tabtip32.exe',
+    'iediagcmd.exe',
+    'qemu-ga.exe',
+    'vdagent.exe',
+    'vdservice.exe',
+    'spice-webdavd.exe',
+    'blnsvr.exe',
+]);
+
+export function isSystemOrInternalApp(subject) {
+    const raw = String(subject || '').trim().toLowerCase();
+    if (!raw) return false;
+    return SYSTEM_OR_INTERNAL_APPS.has(raw) || raw.endsWith('desktopextension.exe');
+}
+
+export function normalizeReportAppLabel(item) {
+    return normalizeFriendlyAppLabel(item?.display_name, item?.subject);
+}
+
+export function buildAppDisambiguationInfo(items) {
+    const byLabel = new Map();
+    for (const item of items || []) {
+        const label = normalizeReportAppLabel(item).trim().toLowerCase();
+        if (!label) continue;
+        if (!byLabel.has(label)) byLabel.set(label, []);
+        byLabel.get(label).push(item);
+    }
+    const map = new Map();
+    for (const group of byLabel.values()) {
+        if (group.length <= 1) continue;
+        let verifiedIndex = 0;
+        for (const item of group) {
+            if (!item?.sha256) {
+                map.set(item, {subtle: 'dữ liệu cũ', tech: 'Bản cũ · chưa xác minh'});
+            } else {
+                verifiedIndex += 1;
+                const shortId = String(item.sha256).slice(0, 8);
+                map.set(item, {
+                    subtle: group.filter(g => g?.sha256).length > 1 ? `bản #${verifiedIndex}` : '',
+                    tech: `Đã xác minh · ID ${shortId}`,
+                });
+            }
+        }
+    }
+    return map;
+}
+
 const CATEGORY_LABELS = OGK_TERMS.categories;
 
 const GROUP_LABELS = OGK_TERMS.appGroups;
@@ -323,7 +389,9 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
                         const oldApps = (oldPol.app_rules || []).length;
                         const newApps = (newPol.app_rules || []).length;
                         headlines.push('Cập nhật quy tắc ứng dụng');
-                        items.push({label: 'Quy tắc ứng dụng', before: `${oldApps} quy tắc`, after: `${newApps} quy tắc`});
+                        if (oldApps !== newApps) {
+                            items.push({label: 'Quy tắc ứng dụng', before: `${oldApps} quy tắc`, after: `${newApps} quy tắc`});
+                        }
                     }
                 }
                 if (JSON.stringify(oldPol.app_group_rules || []) !== JSON.stringify(newPol.app_group_rules || [])) {
@@ -350,7 +418,9 @@ export function describeAuditEntry(row, {deviceLabelFn = null} = {}) {
                         const oldDoms = (oldPol.domain_rules || []).length;
                         const newDoms = (newPol.domain_rules || []).length;
                         headlines.push('Cập nhật quy tắc trang web');
-                        items.push({label: 'Quy tắc trang web', before: `${oldDoms} trang web`, after: `${newDoms} trang web`});
+                        if (oldDoms !== newDoms) {
+                            items.push({label: 'Quy tắc trang web', before: `${oldDoms} trang web`, after: `${newDoms} trang web`});
+                        }
                     }
                 }
                 const oldCats = Object.fromEntries((oldPol.category_rules || []).map(c => [c.category, c]));

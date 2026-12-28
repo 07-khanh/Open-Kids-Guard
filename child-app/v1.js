@@ -1,6 +1,6 @@
-import {API, pages} from '/assets/v1-api.js';
-import {transparencySignature} from '/assets/v1-reports.js';
-import {submitChildRequest} from './request-submit.js';
+import {API, node, pages} from '/assets/v1-api.js';
+import {friendlyAppName, normalizeReportAppLabel, transparencySignature} from '/assets/v1-reports.js';
+import {normalizeDomainInput, submitChildRequest} from './request-submit.js';
 import {connectExtensionBridge, probeExtensionBridge} from './extension-connect.js';
 import {
     renderHomeHero,
@@ -35,13 +35,23 @@ const requestContextChip = document.querySelector('#request-context-chip');
 const requestContextTitle = document.querySelector('#request-context-title');
 const requestContextDomain = document.querySelector('#request-context-domain');
 const requestContextClear = document.querySelector('#request-context-clear');
+const presetTimeBtn = document.querySelector('#preset-time');
+const presetAppealBtn = document.querySelector('#preset-appeal');
+const requestAppealFields = document.querySelector('#request-appeal-fields');
+const appealTargetWebBtn = document.querySelector('#appeal-target-web');
+const appealTargetAppBtn = document.querySelector('#appeal-target-app');
+const appealWebBox = document.querySelector('#appeal-web-box');
+const appealAppBox = document.querySelector('#appeal-app-box');
+const appealDomainInput = document.querySelector('#appeal-domain-input');
+const appealDomainSuggestions = document.querySelector('#appeal-domain-suggestions');
+const appealAppSelect = document.querySelector('#appeal-app-select');
 const reauthButton = document.querySelector('#reauth');
 const deviceReadyBar = document.querySelector('#device-id-ready-bar');
 const deviceIdField = document.querySelector('#device-id-field');
 const toggleDeviceIdBtn = document.querySelector('#toggle-device-id');
 const extCard = document.querySelector('#child-ext-card');
-const extTitle = document.querySelector('#child-ext-title');
-const extDesc = document.querySelector('#child-ext-desc');
+const extStatus = document.querySelector('#child-ext-status');
+const extFeedback = document.querySelector('#child-ext-feedback');
 const extConnectBtn = document.querySelector('#child-ext-connect-btn');
 const extGuideToggle = document.querySelector('#child-ext-guide-toggle');
 const extGuideDrawer = document.querySelector('#child-ext-guide-drawer');
@@ -52,6 +62,12 @@ const extStepsChrome = document.querySelector('#child-ext-steps-chrome');
 const SAVED_DEVICE_KEY = 'ogk_child_device_id';
 const UUID_RE = /^[0-9a-fA-F-]{36}$/;
 
+const PLACEHOLDERS = {
+    time: 'Ví dụ: Bố mẹ cho con thêm 15 phút để làm xong bài tập nhé…',
+    appealWeb: 'Ví dụ: Con cần mở trang web này để học bài nhé…',
+    appealApp: 'Ví dụ: Con cần mở ứng dụng này để làm bài tập nhé…',
+};
+
 let child = null;
 let currentDeviceId = '';
 let generation = 0;
@@ -60,28 +76,135 @@ let lastSig = '';
 let statusTimer = null;
 let extensionConnected = false;
 let activeRequestContext = null;
+let requestMode = 'time';
+let appealTargetKind = 'web';
+let latestBlockedDomains = [];
+let latestBlockedApps = [];
+
+function syncAppealFieldsVisibility() {
+    const showManualAppeal = requestMode === 'appeal' && !activeRequestContext?.domain;
+    if (requestAppealFields) requestAppealFields.hidden = !showManualAppeal;
+    if (appealWebBox) appealWebBox.hidden = appealTargetKind !== 'web';
+    if (appealAppBox) appealAppBox.hidden = appealTargetKind !== 'app';
+    if (appealTargetWebBtn) appealTargetWebBtn.setAttribute('aria-pressed', appealTargetKind === 'web' ? 'true' : 'false');
+    if (appealTargetAppBtn) appealTargetAppBtn.setAttribute('aria-pressed', appealTargetKind === 'app' ? 'true' : 'false');
+    if (reasonInput) {
+        reasonInput.placeholder = requestMode === 'time'
+            ? PLACEHOLDERS.time
+            : (appealTargetKind === 'app' ? PLACEHOLDERS.appealApp : PLACEHOLDERS.appealWeb);
+    }
+}
+
+function setRequestMode(mode) {
+    requestMode = mode === 'appeal' ? 'appeal' : 'time';
+    if (presetTimeBtn) presetTimeBtn.setAttribute('aria-pressed', requestMode === 'time' ? 'true' : 'false');
+    if (presetAppealBtn) presetAppealBtn.setAttribute('aria-pressed', requestMode === 'appeal' ? 'true' : 'false');
+    syncAppealFieldsVisibility();
+}
+
+function setAppealTargetKind(kind) {
+    appealTargetKind = kind === 'app' ? 'app' : 'web';
+    syncAppealFieldsVisibility();
+}
+
+function refreshAppealSuggestions({policy, report}) {
+    const domSet = new Set();
+    for (const r of (policy?.domain_rules || [])) {
+        if ((r.action === 'block' || r.action === 'ask') && r.domain) domSet.add(String(r.domain).toLowerCase());
+    }
+    for (const r of (report?.blocked_navigations_top || report?.blocked_domains_top || [])) {
+        if (r?.subject) domSet.add(String(r.subject).toLowerCase());
+    }
+    latestBlockedDomains = [...domSet].slice(0, 6);
+
+    if (appealDomainSuggestions) {
+        appealDomainSuggestions.replaceChildren();
+        if (latestBlockedDomains.length) {
+            for (const domain of latestBlockedDomains) {
+                const chip = node('button', domain, {type: 'button', class: 'child-suggest-chip'});
+                chip.onclick = () => {
+                    if (appealDomainInput) {
+                        appealDomainInput.value = domain;
+                        appealDomainInput.focus();
+                    }
+                };
+                appealDomainSuggestions.append(chip);
+            }
+            appealDomainSuggestions.hidden = false;
+        } else {
+            appealDomainSuggestions.hidden = true;
+        }
+    }
+
+    const appByProc = new Map();
+    for (const r of (policy?.app_rules || [])) {
+        if (r.action === 'block' && r.process_name) {
+            const key = String(r.process_name).toLowerCase();
+            if (!appByProc.has(key)) {
+                appByProc.set(key, {
+                    processName: r.process_name,
+                    displayName: friendlyAppName(r.process_name),
+                });
+            }
+        }
+    }
+    for (const r of (report?.blocked_apps_top || [])) {
+        if (r?.subject && /\.exe$/i.test(r.subject)) {
+            const key = String(r.subject).toLowerCase();
+            if (!appByProc.has(key)) {
+                appByProc.set(key, {
+                    processName: r.subject,
+                    displayName: normalizeReportAppLabel(r),
+                });
+            } else if (r.display_name) {
+                appByProc.get(key).displayName = normalizeReportAppLabel(r);
+            }
+        }
+    }
+    latestBlockedApps = [...appByProc.values()].sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
+
+    if (appealAppSelect) {
+        const prev = appealAppSelect.value;
+        appealAppSelect.replaceChildren();
+        if (!latestBlockedApps.length) {
+            appealAppSelect.append(node('option', 'Chưa có ứng dụng bị chặn — mô tả trong lời nhắn', {value: ''}));
+        } else {
+            appealAppSelect.append(node('option', 'Chọn ứng dụng đang bị chặn…', {value: ''}));
+            for (const app of latestBlockedApps) {
+                appealAppSelect.append(node('option', app.displayName, {value: app.processName}));
+            }
+            appealAppSelect.append(node('option', 'Ứng dụng khác (mô tả trong lời nhắn)', {value: '__other__'}));
+            if (prev && [...appealAppSelect.options].some(o => o.value === prev)) {
+                appealAppSelect.value = prev;
+            }
+        }
+    }
+}
 
 function setRequestContext(ctx) {
-    const domain = String(ctx?.domain || '').trim().toLowerCase().replace(/\.+$/, '');
-    if (!domain || !/^[a-z0-9.-]{1,253}$/.test(domain)) {
+    const domain = normalizeDomainInput(ctx?.domain || '');
+    if (!domain) {
         activeRequestContext = null;
         if (requestContextChip) requestContextChip.hidden = true;
         if (requestContextDomain) requestContextDomain.textContent = '';
+        syncAppealFieldsVisibility();
         return;
     }
     const blockKind = String(ctx?.blockKind || ctx?.kind || '').trim();
+    const isTimeBlock = ['expired', 'daily'].includes(blockKind);
     activeRequestContext = {
         targetType: 'domain',
         domain,
         blockKind: ['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'].includes(blockKind) ? blockKind : '',
     };
     if (requestContextTitle) {
-        requestContextTitle.textContent = ['expired', 'daily'].includes(activeRequestContext.blockKind)
+        requestContextTitle.textContent = isTimeBlock
             ? 'Đang xin thêm thời gian cho trang web'
-            : 'Trang web đang báo chặn nhầm / xin phép mở';
+            : 'Trang web đang báo chặn nhầm';
     }
     if (requestContextDomain) requestContextDomain.textContent = domain;
     if (requestContextChip) requestContextChip.hidden = false;
+    setRequestMode(isTimeBlock ? 'time' : 'appeal');
 }
 
 requestContextClear?.addEventListener('click', () => setRequestContext(null));
@@ -121,27 +244,54 @@ extGuideToggle?.addEventListener('click', () => {
     extGuideToggle.textContent = willOpen ? 'Ẩn hướng dẫn' : 'Hướng dẫn cài đặt';
 });
 
+function setExtensionCardState({badgeText, badgeCls, connected = false, connectLabel = 'Kết nối tiện ích', feedback = ''}) {
+    if (!extCard) return;
+    extCard.hidden = false;
+    extCard.classList.toggle('is-connected', connected);
+    if (extStatus) {
+        extStatus.textContent = badgeText;
+        extStatus.className = `badge ${badgeCls}`;
+    }
+    if (extConnectBtn) {
+        extConnectBtn.hidden = connected;
+        extConnectBtn.textContent = connectLabel;
+    }
+    if (extFeedback) {
+        extFeedback.textContent = feedback;
+        extFeedback.hidden = !feedback;
+    }
+    if (connected && extGuideDrawer && extGuideToggle) {
+        extGuideDrawer.hidden = true;
+        extGuideToggle.setAttribute('aria-expanded', 'false');
+        extGuideToggle.textContent = 'Hướng dẫn cài đặt';
+    }
+}
+
 async function refreshExtensionBanner() {
     if (!extCard || !child) return;
     if (extensionConnected) {
-        extCard.hidden = true;
+        setExtensionCardState({badgeText: 'Đã kết nối', badgeCls: 'badge-applied', connected: true});
         return;
     }
+    setExtensionCardState({badgeText: 'Đang kiểm tra…', badgeCls: 'badge-neutral', connected: false});
     const probe = await probeExtensionBridge();
-    if (!child || extensionConnected) return;
-    extCard.hidden = false;
+    if (!child) return;
+    if (extensionConnected) {
+        setExtensionCardState({badgeText: 'Đã kết nối', badgeCls: 'badge-applied', connected: true});
+        return;
+    }
     if (probe === 'ready') {
-        if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt sẵn sàng kết nối';
-        if (extDesc) extDesc.textContent = 'Nhấn "Kết nối tiện ích" để đồng bộ quy tắc bảo vệ trình duyệt cho phiên này. Bảo vệ ở mức máy tính (Agent) hoạt động tách biệt với tiện ích — xem trạng thái máy tính ở thẻ phía trên.';
-        if (extConnectBtn) extConnectBtn.textContent = 'Kết nối tiện ích';
+        setExtensionCardState({badgeText: 'Sẵn sàng kết nối', badgeCls: 'badge-pending', connected: false, connectLabel: 'Kết nối tiện ích'});
     } else if (probe === 'stale') {
-        if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt vừa tải lại — cần làm mới trang';
-        if (extDesc) extDesc.textContent = 'Hãy nhấn F5 (hoặc Ctrl+R) tải lại trang, đăng nhập lại rồi nhấn "Kết nối tiện ích". Bảo vệ ở mức máy tính (Agent) hoạt động tách biệt với tiện ích — xem trạng thái máy tính ở thẻ phía trên.';
-        if (extConnectBtn) extConnectBtn.textContent = 'Thử kết nối lại';
+        setExtensionCardState({
+            badgeText: 'Cần tải lại trang (F5)',
+            badgeCls: 'badge-warning',
+            connected: false,
+            connectLabel: 'Kết nối tiện ích',
+            feedback: 'Tiện ích vừa được tải lại. Hãy nhấn F5 tải lại trang rồi kết nối lại.',
+        });
     } else {
-        if (extTitle) extTitle.textContent = 'Tiện ích trình duyệt chưa kết nối với trang này';
-        if (extDesc) extDesc.textContent = 'Chưa xác định được tiện ích chưa cài hay đang tắt. Bảo vệ ở mức máy tính (Agent) chạy tách biệt với tiện ích — hãy xem trạng thái máy tính ở thẻ phía trên hoặc xem hướng dẫn cài đặt Chrome/Edge.';
-        if (extConnectBtn) extConnectBtn.textContent = 'Thử kết nối tiện ích';
+        setExtensionCardState({badgeText: 'Chưa kết nối', badgeCls: 'badge-neutral', connected: false, connectLabel: 'Kết nối tiện ích'});
     }
 }
 
@@ -182,11 +332,22 @@ tabs.forEach((tab, index) => {
     });
 });
 activateTab('home');
+setRequestMode('time');
 
-function openRequestComposer(prefix) {
+function openRequestComposer(mode) {
     activateTab('requests');
-    if (prefix) reasonInput.value = prefix;
-    reasonInput.focus();
+    if (mode === 'time') {
+        setRequestContext(null);
+        setRequestMode('time');
+        reasonInput.focus();
+    } else {
+        setRequestMode('appeal');
+        if (!activeRequestContext?.domain && appealTargetKind === 'web' && appealDomainInput) {
+            appealDomainInput.focus();
+        } else {
+            reasonInput.focus();
+        }
+    }
 }
 
 function captureLaunchParams() {
@@ -205,13 +366,12 @@ function captureLaunchParams() {
     }
     syncDeviceIdVisibility();
     const kind = params.get('web_request');
-    const host = (params.get('host') || '').trim().toLowerCase().replace(/\.$/, '');
+    const host = normalizeDomainInput(params.get('host') || '');
     if (kind || host) {
-        const validHost = /^[a-z0-9.-]{1,253}$/.test(host) ? host : '';
-        if (validHost) {
+        if (host) {
             try {
                 sessionStorage.setItem('mmt_pending_appeal_ctx', JSON.stringify({
-                    domain: validHost,
+                    domain: host,
                     blockKind: kind || 'blocked',
                 }));
             } catch {}
@@ -220,8 +380,8 @@ function captureLaunchParams() {
                 : 'Con cần mở trang web này để học tập hoặc tra cứu.';
             try { sessionStorage.setItem('mmt_pending_appeal', defaultNote); } catch {}
         } else {
-            const prefix = kind === 'expired' || kind === 'daily' ? 'Xin thêm giờ: ' : 'Con nghĩ trang này bị chặn nhầm: ';
-            try { sessionStorage.setItem('mmt_pending_appeal', prefix); } catch {}
+            const modeHint = kind === 'expired' || kind === 'daily' ? 'time' : 'appeal';
+            try { sessionStorage.setItem('mmt_pending_request_mode', modeHint); } catch {}
         }
     }
     if ((devId || kind || host) && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
@@ -232,7 +392,9 @@ function captureLaunchParams() {
 function applyPendingAppeal() {
     let saved = '';
     let savedCtx = null;
+    let savedMode = '';
     try { saved = sessionStorage.getItem('mmt_pending_appeal') || ''; } catch {}
+    try { savedMode = sessionStorage.getItem('mmt_pending_request_mode') || ''; } catch {}
     try {
         const raw = sessionStorage.getItem('mmt_pending_appeal_ctx');
         if (raw) savedCtx = JSON.parse(raw);
@@ -240,8 +402,11 @@ function applyPendingAppeal() {
     if (savedCtx?.domain) {
         setRequestContext(savedCtx);
         try { sessionStorage.removeItem('mmt_pending_appeal_ctx'); } catch {}
+    } else if (savedMode) {
+        setRequestMode(savedMode);
+        try { sessionStorage.removeItem('mmt_pending_request_mode'); } catch {}
     }
-    if (saved || savedCtx?.domain) {
+    if (saved || savedCtx?.domain || savedMode) {
         if (saved && !reasonInput.value.trim()) reasonInput.value = saved;
         try { sessionStorage.removeItem('mmt_pending_appeal'); } catch {}
         activateTab('requests');
@@ -297,6 +462,7 @@ async function refresh({background = false} = {}) {
         renderMyUsage(usageContainer, report, devices);
         renderMyRequestsHistory(requestsHistoryContainer, requests);
         renderMyRules(rulesContainer, {policyEnvelope, audit});
+        refreshAppealSuggestions({policy, report});
     }
 }
 
@@ -335,32 +501,49 @@ if (loginSubmit) loginSubmit.disabled = false;
 if (scriptWarning) scriptWarning.hidden = true;
 
 async function triggerExtensionConnect() {
+    setExtensionCardState({badgeText: 'Đang kết nối…', badgeCls: 'badge-pending', connected: false});
     const outcome = await connectExtensionBridge({api, setStatus});
     if (outcome?.connected) {
         extensionConnected = true;
-        if (extCard) extCard.hidden = true;
-    } else if (outcome?.reason === 'no_bridge' && extGuideDrawer && extGuideToggle) {
-        extGuideDrawer.hidden = false;
-        extGuideToggle.setAttribute('aria-expanded', 'true');
-        extGuideToggle.textContent = 'Ẩn hướng dẫn';
+        setExtensionCardState({badgeText: 'Đã kết nối', badgeCls: 'badge-applied', connected: true});
+    } else {
+        extensionConnected = false;
+        const badgeText = outcome?.reason === 'stale_bridge' ? 'Cần tải lại trang (F5)' : 'Chưa kết nối được';
+        const badgeCls = outcome?.reason === 'stale_bridge' ? 'badge-warning' : 'badge-denied';
+        setExtensionCardState({badgeText, badgeCls, connected: false, connectLabel: 'Kết nối tiện ích'});
+        if (outcome?.reason === 'no_bridge' && extGuideDrawer && extGuideToggle) {
+            extGuideDrawer.hidden = false;
+            extGuideToggle.setAttribute('aria-expanded', 'true');
+            extGuideToggle.textContent = 'Ẩn hướng dẫn';
+        }
     }
 }
 
 document.querySelector('#connect').onclick = () => run(triggerExtensionConnect);
 extConnectBtn?.addEventListener('click', () => run(triggerExtensionConnect));
 
-document.querySelector('#home-ask-time')?.addEventListener('click', () => openRequestComposer('Xin thêm giờ: '));
-document.querySelector('#home-report-block')?.addEventListener('click', () => openRequestComposer('Con nghĩ trang này bị chặn nhầm: '));
-document.querySelector('#preset-time')?.addEventListener('click', () => {
+document.querySelector('#home-ask-time')?.addEventListener('click', () => openRequestComposer('time'));
+document.querySelector('#home-report-block')?.addEventListener('click', () => openRequestComposer('appeal'));
+presetTimeBtn?.addEventListener('click', () => {
     setRequestContext(null);
-    reasonInput.value = 'Xin thêm giờ: ';
+    setRequestMode('time');
     reasonInput.focus();
 });
-document.querySelector('#preset-appeal')?.addEventListener('click', () => {
-    reasonInput.value = activeRequestContext?.domain
-        ? 'Con cần mở trang web này để học tập hoặc tra cứu.'
-        : 'Con nghĩ trang này bị chặn nhầm: ';
-    reasonInput.focus();
+presetAppealBtn?.addEventListener('click', () => {
+    setRequestMode('appeal');
+    if (!activeRequestContext?.domain && appealTargetKind === 'web' && appealDomainInput) {
+        appealDomainInput.focus();
+    } else {
+        reasonInput.focus();
+    }
+});
+appealTargetWebBtn?.addEventListener('click', () => {
+    setAppealTargetKind('web');
+    appealDomainInput?.focus();
+});
+appealTargetAppBtn?.addEventListener('click', () => {
+    setAppealTargetKind('app');
+    appealAppSelect?.focus();
 });
 
 function clearChildViews() {
@@ -388,7 +571,7 @@ reauthButton?.addEventListener('click', () => {
     if (authScreen) authScreen.hidden = false;
     loginForm.hidden = false;
     reauthButton.hidden = true;
-    setStatus('Hãy đăng nhập lại. Lời nhắn nháp của em sẽ được giữ nguyên.', 'info');
+    setStatus('Hãy đăng nhập lại. Lời nhắn nháp của con sẽ được giữ nguyên.', 'info');
 });
 
 document.querySelector('#logout').onclick = () => run(async () => {
@@ -403,6 +586,8 @@ document.querySelector('#logout').onclick = () => run(async () => {
     if (extGuideDrawer) extGuideDrawer.hidden = true;
     requestForm.reset();
     setRequestContext(null);
+    setRequestMode('time');
+    setAppealTargetKind('web');
     if (requestFeedback) { requestFeedback.textContent = ''; requestFeedback.setAttribute('data-state', 'info'); }
     if (reauthButton) reauthButton.hidden = true;
     workspace.hidden = true;
@@ -414,8 +599,53 @@ document.querySelector('#logout').onclick = () => run(async () => {
     setStatus('Đã đăng xuất.', 'info');
 });
 
+function buildRequestSubmissionContext() {
+    if (activeRequestContext?.domain) {
+        return {ok: true, context: activeRequestContext};
+    }
+    if (requestMode === 'time') {
+        return {ok: true, context: {targetType: 'time'}};
+    }
+    if (appealTargetKind === 'web') {
+        const rawDomain = String(appealDomainInput?.value || '').trim();
+        if (!rawDomain) {
+            return {ok: false, error: 'Hãy nhập tên miền trang web bị chặn nhầm (ví dụ: wikipedia.org).'};
+        }
+        const clean = normalizeDomainInput(rawDomain);
+        if (!clean) {
+            return {ok: false, error: 'Tên miền trang web chưa hợp lệ (ví dụ: wikipedia.org).'};
+        }
+        return {ok: true, context: {targetType: 'domain', domain: clean, blockKind: 'blocked'}};
+    }
+    const selectedApp = String(appealAppSelect?.value || '').trim();
+    if (selectedApp && selectedApp !== '__other__') {
+        const found = latestBlockedApps.find(a => a.processName === selectedApp);
+        return {
+            ok: true,
+            context: {
+                targetType: 'app',
+                processName: selectedApp,
+                displayName: found?.displayName || friendlyAppName(selectedApp),
+            },
+        };
+    }
+    if (latestBlockedApps.length && !selectedApp) {
+        return {ok: false, error: 'Hãy chọn ứng dụng bị chặn hoặc chọn "Ứng dụng khác".'};
+    }
+    return {ok: true, context: null};
+}
+
 requestForm.onsubmit = event => {
     event.preventDefault();
+    const built = buildRequestSubmissionContext();
+    if (!built.ok) {
+        if (requestFeedback) {
+            requestFeedback.textContent = built.error;
+            requestFeedback.setAttribute('data-state', 'error');
+        }
+        setStatus(built.error, 'error');
+        return;
+    }
     submitChildRequest({
         api,
         childId: child?.id || null,
@@ -426,8 +656,12 @@ requestForm.onsubmit = event => {
         reauthButton,
         setStatus,
         refresh,
-        requestContext: activeRequestContext,
-        onSubmitted: () => setRequestContext(null),
+        requestContext: built.context,
+        onSubmitted: () => {
+            setRequestContext(null);
+            if (appealDomainInput) appealDomainInput.value = '';
+            if (appealAppSelect) appealAppSelect.value = '';
+        },
     });
 };
 
