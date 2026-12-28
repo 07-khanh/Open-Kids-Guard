@@ -341,7 +341,9 @@ class ChildTray:
         self.icon = None if diagnostic else Win32Icon(lambda: (self.root.deiconify(), self.root.lift()))
         self.root.protocol('WM_DELETE_WINDOW', self.root.destroy if diagnostic else self.root.withdraw)
         from agent.notice_manager import BlockNoticeManager
-        self.notices = BlockNoticeManager(tk, self.root, timezone_name=self.timezone)
+        self.notices = BlockNoticeManager(
+            tk, self.root, timezone_name=self.timezone, on_action=self._handle_notice_action,
+        )
         self.incoming, self.outgoing = queue.Queue(), queue.Queue()
         self.outgoing_ready = threading.Event()
         self.stopped = threading.Event()
@@ -382,7 +384,18 @@ class ChildTray:
         if ready := getattr(self, 'outgoing_ready', None):
             ready.set()
 
-    def _prompt_domain_dialog(self):
+    def _handle_notice_action(self, action_kind: str, subject: str | None = None):
+        if action_kind == 'appeal_domain':
+            self.root.deiconify()
+            self.root.lift()
+            self.appeal(True, initial_domain=subject)
+        elif action_kind == 'request_more_time':
+            self.appeal(False)
+        elif action_kind == 'open_tray':
+            self.root.deiconify()
+            self.root.lift()
+
+    def _prompt_domain_dialog(self, initial_domain: str | None = None):
         """Clean styled modal dialog for entering a blocked domain name."""
         tk = self.tk
         dialog = tk.Toplevel(self.root)
@@ -402,7 +415,7 @@ class ChildTray:
         tk.Label(card, text='Nhập tên miền (ví dụ: school.example):', font=FONTS['caption'],
                  fg=COLORS['text_secondary'], bg=COLORS['surface']).pack(anchor='w', pady=(4, 10))
 
-        entry_var = tk.StringVar(value='')
+        entry_var = tk.StringVar(value=(initial_domain or '').strip().lower())
         entry = tk.Entry(
             card, textvariable=entry_var, font=FONTS['body'], width=36,
             bg=COLORS['subtle'], fg=COLORS['text_primary'], relief='flat', bd=0,
@@ -446,11 +459,11 @@ class ChildTray:
         self.root.wait_window(dialog)
         return result['value']
 
-    def appeal(self, blocked):
+    def appeal(self, blocked, *, initial_domain: str | None = None):
         body = dict(request_id=str(uuid4()), session_id=str(self.session.session_id),
                     kind='appeal_block' if blocked else 'request_more_time')
         if blocked:
-            subject = self._prompt_domain_dialog()
+            subject = self._prompt_domain_dialog(initial_domain=initial_domain)
             if not subject:
                 return
             body.update(target_type='domain', subject=subject)

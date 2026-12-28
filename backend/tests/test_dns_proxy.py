@@ -1389,9 +1389,10 @@ def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording()
             "explanation": {"subject": subject, "target_type": target_type, "policy_id": policy_id},
         }
 
-    # Verify DNS-accurate wording (never claims user navigation).
+    # Verify DNS-accurate, child-friendly wording (never claims user navigation).
     headline, detail = format_notice_copy(make_msg("example.com"))
-    assert "Kết nối tới tên miền example.com đã bị chặn" == headline
+    assert "example.com" in headline
+    assert "Thông báo từ OGK-Agent" not in headline
     assert "You visited" not in headline and "You visited" not in detail
     assert "đã truy cập" not in headline.lower() and "đã truy cập" not in detail.lower()
     assert "trình duyệt tự tìm trước" in detail
@@ -1404,12 +1405,14 @@ def test_block_notice_manager_single_window_dedup_cooldown_history_and_wording()
     assert win.updated_count == 1
 
     # 2. Repeated identical event while window is open reuses window, does not steal focus,
-    # and reports disposition='deduplicated' (not pretending another window opened).
+    #    reports disposition='deduplicated', preserves internal count, and NEVER shows visible ×N (UX-01).
     r2 = mgr.handle(make_msg("example.com"), icon_visible=True)
     assert (r2.displayed, r2.disposition, r2.window_created, r2.window_updated) == (False, "deduplicated", False, True)
     assert len(created_windows) == 1
     assert win.focus_calls == 0 and win.lift_calls == 0
-    assert "(×2)" in mgr._headline_var.get()
+    assert mgr.active_count == 2
+    assert "×2" not in mgr._headline_var.get()
+    assert "×2" not in mgr._history_var.get()
 
     # 3. Distinct blocked domain while window is open updates the SAME single window in place.
     r3 = mgr.handle(make_msg("social.example"), icon_visible=True)
@@ -1542,6 +1545,99 @@ def test_ux04_notice_history_converts_utc_to_local_timezone_across_date_boundary
     mgr.handle(msg2, icon_visible=True)
     assert mgr.recent_history[-1]["ts"] == "13:30:45"
     assert mgr.recent_history[-1]["ts_utc"] == "2026-07-15T17:30:45+00:00"
+
+
+def test_ux01_ux02_ux03_ux12_child_notifications_clean_titles_no_xN_and_isolated_history():
+    from agent.notice_manager import BlockNoticeManager, classify_notice
+
+    class FakeVar:
+        def __init__(self, value=""):
+            self.value = value
+        def set(self, value):
+            self.value = value
+        def get(self):
+            return self.value
+
+    class FakeWidget:
+        def __init__(self, *args, **kwargs):
+            pass
+        def pack(self, **kwargs):
+            return self
+
+    class FakeToplevel:
+        def __init__(self, root):
+            self.exists = True
+        def title(self, value): pass
+        def attributes(self, key, value): pass
+        def protocol(self, name, callback): pass
+        def update_idletasks(self): pass
+        def update(self): pass
+        def deiconify(self): pass
+        def winfo_exists(self): return self.exists
+        def winfo_viewable(self): return self.exists
+        def lift(self): pass
+        def destroy(self): self.exists = False
+
+    class FakeTk:
+        Toplevel = FakeToplevel
+        StringVar = FakeVar
+        Label = FakeWidget
+        Button = FakeWidget
+
+    triggered = []
+    mgr = BlockNoticeManager(FakeTk, object(), timezone_name="Asia/Ho_Chi_Minh",
+                             on_action=lambda kind, subj: triggered.append((kind, subj)))
+
+    # 1. Domain block records history and exposes direct appeal action.
+    mgr.handle({
+        "message_id": str(uuid4()), "kind": "explanation", "name": "wikipedia.org",
+        "reason": "Bị chặn theo quy tắc gia đình", "author": "Phụ huynh",
+        "explanation": {"subject": "wikipedia.org", "target_type": "domain", "policy_id": "pol-1"},
+    }, icon_visible=True)
+    mgr.handle({
+        "message_id": str(uuid4()), "kind": "explanation", "name": "wikipedia.org",
+        "reason": "Bị chặn theo quy tắc gia đình", "author": "Phụ huynh",
+        "explanation": {"subject": "wikipedia.org", "target_type": "domain", "policy_id": "pol-1"},
+    }, icon_visible=True)
+    assert "×2" not in mgr._headline_var.get()
+    assert "×2" not in mgr._history_var.get()
+    assert "wikipedia.org" in mgr._history_var.get()
+    assert mgr._active_action == ("appeal_domain", "wikipedia.org")
+
+    # 2. Time-limit warning MUST NOT show historical blocked domains or generic "Thông báo từ OGK-Agent".
+    mgr.handle({
+        "message_id": str(uuid4()), "kind": "explanation", "name": "mmt-agent.exe",
+        "reason": "Còn 5 phút. Hãy lưu bài trước khi hết giờ.", "author": "Phụ huynh",
+    }, icon_visible=True)
+    assert mgr._headline_var.get() == "Sắp hết thời gian hôm nay"
+    assert "Thông báo từ OGK-Agent" not in mgr._headline_var.get()
+    assert mgr._history_var.get() == ""
+    assert "wikipedia.org" not in mgr._history_var.get()
+    assert mgr._active_action == ("request_more_time", None)
+
+    # 3. Schedule lock uses clear event-specific title and hides unrelated domain history.
+    mgr.handle({
+        "message_id": str(uuid4()), "kind": "explanation", "name": "mmt-agent.exe",
+        "reason": "Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây.", "author": "Phụ huynh",
+    }, icon_visible=True)
+    assert mgr._headline_var.get() == "Đã đến giờ nghỉ"
+    assert mgr._history_var.get() == ""
+
+    # 4. Blocked app uses friendly app name ("PuTTY", not raw "putty.exe") and hides domain history.
+    app_info = classify_notice({
+        "name": "putty.exe",
+        "reason": "Ứng dụng bị chặn theo quy tắc của phụ huynh",
+        "explanation": {"subject": "putty.exe", "target_type": "app"},
+    })
+    assert "PuTTY" in app_info["headline"] and "putty.exe" not in app_info["headline"]
+    assert app_info["show_domain_history"] is False
+    app_limit_info = classify_notice({
+        "name": "putty.exe",
+        "reason": "Ứng dụng đã hết thời gian sử dụng hôm nay",
+        "explanation": {"subject": "putty.exe", "target_type": "app"},
+    })
+    assert "Hết thời gian dùng PuTTY" in app_limit_info["headline"]
+    assert app_limit_info["action_kind"] == "request_more_time"
 
 
 def test_companion_bridge_explicit_receipt_dispositions_latency_and_native_lock_strictness():
