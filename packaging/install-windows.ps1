@@ -182,25 +182,37 @@ function Stop-AgentServiceAndProcesses {
     param([Parameter(Mandatory = $true)][string]$Name)
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if ($null -ne $svc) {
-        $svc.Refresh()
-        if ($svc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StartPending) {
-            $svc.WaitForStatus(
-                [System.ServiceProcess.ServiceControllerStatus]::Running,
-                [TimeSpan]::FromSeconds($StopTimeoutSeconds)
-            )
+        try {
             $svc.Refresh()
-        }
-        if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
-            if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
-                Write-Host "Stopping $Name..."
-                $svc.Stop()
+            if ($svc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StartPending) {
+                $svc.WaitForStatus(
+                    [System.ServiceProcess.ServiceControllerStatus]::Running,
+                    [TimeSpan]::FromSeconds($StopTimeoutSeconds)
+                )
+                $svc.Refresh()
             }
-            $svc.WaitForStatus(
-                [System.ServiceProcess.ServiceControllerStatus]::Stopped,
-                [TimeSpan]::FromSeconds($StopTimeoutSeconds)
-            )
+            if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+                    Write-Host "Stopping $Name..."
+                    $svc.Stop()
+                }
+                $svc.WaitForStatus(
+                    [System.ServiceProcess.ServiceControllerStatus]::Stopped,
+                    [TimeSpan]::FromSeconds($StopTimeoutSeconds)
+                )
+            }
+            Write-Host "Verified $Name is SERVICE_STOPPED."
+        } catch [System.InvalidOperationException] {
+            $stillPresent = Get-Service -Name $Name -ErrorAction SilentlyContinue
+            $msg = $_.Exception.Message
+            if ($null -eq $stillPresent -or $msg -match 'Cannot open|does not exist|marked for deletion') {
+                Write-Host "Service $Name is already removed or marked for deletion; skipping SCM stop wait."
+            } else {
+                throw
+            }
         }
-        Write-Host "Verified $Name is SERVICE_STOPPED."
+    } else {
+        Write-Host "Service $Name is not installed; skipping SCM stop wait."
     }
 
     $deadline = (Get-Date).AddSeconds($ProcessExitTimeoutSeconds)
@@ -304,6 +316,9 @@ if ($Mode -eq 'Uninstall') {
         $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if ($null -ne $svc) {
             & sc.exe delete $ServiceName | Out-Null
+            if ($LASTEXITCODE -notin @(0, 1060, 1072)) {
+                throw "sc.exe delete $ServiceName failed with exit code $LASTEXITCODE"
+            }
         }
     }
 
