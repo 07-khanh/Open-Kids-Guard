@@ -59,6 +59,30 @@ def active_session():
         token.Close()
 
 
+def session_shell_ready(session_id: int) -> bool:
+    """Return True once the Windows interactive session has a desktop shell (explorer.exe).
+
+    Prevents launching the tray companion prematurely during initial user-profile
+    provisioning before Shell_TrayWnd exists, while keeping pre-login standby
+    unenforced (NT1 compliant).
+    """
+    if os.name != 'nt':
+        return True
+    if session_id <= 0:
+        return False
+    import psutil
+    import pywintypes
+    import win32ts
+    for proc in psutil.process_iter(['name']):
+        try:
+            name = (proc.info.get('name') or '').casefold()
+            if name == 'explorer.exe' and win32ts.ProcessIdToSessionId(proc.pid) == session_id:
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, pywintypes.error):
+            continue
+    return False
+
+
 def issue_session(session_id, sid):
     return LocalSession(session_id=uuid4(), windows_session_id=session_id, user_sid=sid,
         issued_at=datetime.now(timezone.utc), token=secrets.token_urlsafe(32))

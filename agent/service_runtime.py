@@ -46,6 +46,7 @@ def create_ipc_server_config(ipc_app, *, host='127.0.0.1', port=8765, log_dir=No
         log_config=None,
         log_level='warning',
         use_colors=False,
+        timeout_graceful_shutdown=2,
     )
 
 
@@ -68,10 +69,12 @@ def build_child_dashboard_url(server_base: str | None, device_id: str | None) ->
 class AgentService:
     def __init__(self, *, cache, clock, transport, identity, keys, bridge,
                  processes, dns_upstream, settings=None, dns_port=53, session_check=lambda: True,
-                 recovery_seconds=15, startup_tracker=None, log_dir=None, pre_lock_delay=3.0):
+                 recovery_seconds=15, startup_tracker=None, log_dir=None, pre_lock_delay=3.0,
+                 ipc_port=8765):
         self.startup_tracker = startup_tracker
         self.log_dir = log_dir if log_dir is not None else getattr(cache, 'directory', None)
         self.pre_lock_delay = max(0.0, float(pre_lock_delay))
+        self.ipc_port = int(ipc_port)
         self.cache, self.clock, self.transport = cache, clock, transport
         self.bridge, self.processes, self.settings = bridge, processes, settings
         self.dns_upstream, self.dns_port, self.session_check = dns_upstream, dns_port, session_check
@@ -353,29 +356,67 @@ class AgentService:
             self.clock.save()
             await asyncio.sleep(0.5)
 
+    async def _shutdown_ipc_server(self, server, server_task):
+        """Gracefully close Uvicorn so its listening socket never leaks across sessions."""
+        if server is None:
+            return
+        server.should_exit = True
+        try:
+            if server_task is not None and not server_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(server_task), timeout=3.0)
+                except (asyncio.TimeoutError, TimeoutError):
+                    server.force_exit = True
+                    server_task.cancel()
+                    await asyncio.gather(server_task, return_exceptions=True)
+                except BaseException:
+                    if not server_task.done():
+                        server.force_exit = True
+                        server_task.cancel()
+                        await asyncio.gather(server_task, return_exceptions=True)
+                    raise
+            elif server_task is not None:
+                await asyncio.gather(server_task, return_exceptions=True)
+        finally:
+            for srv in list(getattr(server, 'servers', None) or ()):
+                try:
+                    srv.close()
+                except OSError:
+                    pass
+                try:
+                    await asyncio.wait_for(srv.wait_closed(), timeout=2.0)
+                except (asyncio.TimeoutError, TimeoutError, OSError, asyncio.CancelledError):
+                    pass
+
     async def run(self, *, serve_ipc=True):
         import uvicorn
         self._mark('init_ipc_server')
         server = uvicorn.Server(
-            create_ipc_server_config(self.ipc_app, host='127.0.0.1', port=8765, log_dir=self.log_dir)
+            create_ipc_server_config(self.ipc_app, host='127.0.0.1', port=self.ipc_port, log_dir=self.log_dir)
         ) if serve_ipc else None
+        if server is not None:
+            # SCM service threads cannot install process signal handlers; avoid Uvicorn touching them.
+            server.install_signal_handlers = lambda: None
+        server_task = None
         tasks = []
         try:
             if self.settings:
                 self._mark('restore_pending_dns')
                 await asyncio.to_thread(self.settings.restore)
-            if server:
+            if server is not None:
                 self._mark('start_ipc_server')
-                tasks.append(asyncio.create_task(server.serve()))
+                server_task = asyncio.create_task(server.serve())
             # Pre-login/startup never enables enforcers before a genuine icon
             # heartbeat. The same bounded recovery applies at startup and later.
             self._mark('wait_companion_visible')
             deadline = time.monotonic() + self.recovery_seconds
             while not self.bridge.visible():
+                if not await asyncio.to_thread(self.session_check):
+                    raise SessionChanged('interactive session changed while waiting for companion')
                 if time.monotonic() >= deadline or self.stop_event.is_set():
                     raise VisibilityUnavailable('companion did not become visible')
-                if tasks and tasks[0].done():
-                    await tasks[0]
+                if server_task is not None and server_task.done():
+                    await server_task
                     raise RuntimeError('IPC listener stopped')
                 await asyncio.sleep(0.1)
             self._mark('send_startup_notice')
@@ -401,23 +442,34 @@ class AgentService:
                 self.engine.outbox_loop(), self.engine.websocket_loop(), self.engine.browser_loop()))
             stop = asyncio.create_task(self.stop_event.wait())
             tasks.append(stop)
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            wait_set = [*tasks, server_task] if server_task is not None else list(tasks)
+            done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if not task.cancelled() and isinstance(task.exception(), SessionChanged):
+                    await task
             for task in done:
                 try:
                     await task
-                except Exception:
+                except SessionChanged:
+                    raise
+                except Exception as exc:
                     if not self.engine.wiped:
+                        if not self.stopping and not await asyncio.to_thread(self.session_check):
+                            raise SessionChanged('interactive session changed; rotate credentials for next session') from exc
                         raise
+                else:
+                    if task is server_task and not self.stopping and not self.engine.wiped:
+                        raise RuntimeError('IPC listener stopped unexpectedly')
         finally:
             self.stopping = True
             if self.worker:
                 self.worker._stopped = True
+                self.worker._stop_event.set()
             self.bridge.stop()
-            if server:
-                server.should_exit = True
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await self._shutdown_ipc_server(server, server_task)
             if self.settings:
                 await asyncio.to_thread(self.settings.restore)
             if not self.cache.get('wiped'):

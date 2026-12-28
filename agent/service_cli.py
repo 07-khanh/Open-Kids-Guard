@@ -20,8 +20,9 @@ from agent.loopback import CompanionBridge
 from agent.platform_adapters import WindowsProtectedFiles, WindowsProcesses
 from agent.secure_transport import SecureTransport
 from agent.service_platform import (active_session, boot_clock, data_directory,
-    issue_session, WindowsHandoff, launch_companion, stop_companion)
+    issue_session, session_shell_ready, WindowsHandoff, launch_companion, stop_companion)
 from agent.service_runtime import AgentService, SessionChanged
+from agent.startup_diagnostics import record_runtime_event
 from agent.time_enforcer import TimeEnforcer, TimePolicy, SessionObservation
 from agent.trusted_clock import TrustedClock
 from shared.contracts.policy import SignedPolicyEnvelope, verify_policy
@@ -176,15 +177,28 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
                     while True:
                         try:
                             session_id, sid = await asyncio.to_thread(active_session)
-                            break
                         except RuntimeError:
                             await asyncio.sleep(1)  # pre-login: no observation/enforcement
+                            continue
+                        if not await asyncio.to_thread(session_shell_ready, session_id):
+                            await asyncio.sleep(0.5)  # wait for user desktop shell before launching tray
+                            continue
+                        break
                     mark('create_session_handoff')
                     session = issue_session(session_id, sid)
                     handoff = WindowsHandoff(directory.parent / 'OGK-Agent-IPC' / str(session_id), session)
                     mark('launch_companion')
-                    process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
-                        working_directory=companion_working_directory(), python_executable=interpreter)
+                    try:
+                        process = await asyncio.to_thread(launch_companion, session_id, handoff.path,
+                            working_directory=companion_working_directory(), python_executable=interpreter)
+                    except Exception as exc:
+                        try:
+                            still_same = (await asyncio.to_thread(active_session)) == (session_id, sid)
+                        except RuntimeError:
+                            still_same = False
+                        if not still_same:
+                            raise SessionChanged('interactive session changed during companion launch') from exc
+                        raise
                     mark('init_windows_adapters')
                     def check(expected_sid=sid, expected_session=session_id):
                         try:
@@ -227,6 +241,7 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
             except SessionChanged:
                 if diagnostic:
                     return
+                record_runtime_event(directory, 'session_changed', reason='rotate_ipc_and_standby')
                 # Interactive user logged off or switched users: clean up old session
                 # credentials/companion in finally and return to pre-login standby.
                 continue

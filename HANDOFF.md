@@ -200,6 +200,22 @@ Verify using the actual administrator and `OGKChild` accounts:
 
 Record the evidence for each result.
 
+#### Phase 1 Remediation & Verification Status (MT-09 — 2026-12-28)
+
+- **Status:** **PENDING INTERACTIVE DUAL-ACCOUNT CONFIRMATION** (implementation complete; automated macOS + real Windows Winsock regression tests PASS; live ARM64 Child VM upgraded in-place and running cleanly under `OGKChild` Session 2; interactive Admin ↔ `OGKChild` Fast User Switching, logoff/login, and reboot confirmation awaiting manual desktop walkthrough; native `AMD64` verification remains OPEN under `F-P0-05`).
+- **Confirmed Root Cause (Forensic Evidence from `WIN-PVDT5LE5C5D`):**
+  - Application Event Log (`Event ID 255` at `11:40:17 AM` and `11:48:49 AM`) and `C:\ProgramData\OGK-Agent\startup-diagnostics.log` (`PID 3272` at `04:40:16Z`, `PID 13712` at `04:48:49Z`) proved both stops failed with `OSError: [WinError 10048] error while attempting to bind on address ('127.0.0.1', 8765)` → Uvicorn `SystemExit: 3` → `OGKAgentService.SvcDoRun()` exited cleanly (`State: Stopped, ExitCode: 0`).
+  - In `agent/service_runtime.py`, `AgentService.run()` placed `server.serve()` inside `tasks` and in `finally:` set `server.should_exit = True` followed immediately by `task.cancel()`. Because `uvicorn.Server._serve()` has no `try/finally` around `await self.main_loop()`, cancelling `server_task` skipped `server.shutdown()`, leaking the `127.0.0.1:8765` listening socket open inside `OGKAgentService`. When `agent/service_cli.py` caught `SessionChanged` and started the next `AgentService` for `OGKChild` (Session 2), Uvicorn failed to rebind `127.0.0.1:8765` and called `sys.exit(3)`.
+- **Implemented Fix (`agent/service_runtime.py`, `agent/service_platform.py`, `agent/service_cli.py`):**
+  - Separated `server_task` from `worker_tasks`, set `timeout_graceful_shutdown=2` and `install_signal_handlers = lambda: None`, and added `AgentService._shutdown_ipc_server()` to gracefully shut down Uvicorn (`should_exit = True`, bounded wait, defensive `srv.close()` + `wait_closed()`) so `127.0.0.1:8765` is always unbound before returning.
+  - Checked `session_check()` during `wait_companion_visible` and when runtime errors occur so session-switch teardown races are classified as `SessionChanged` while same-session visibility loss still stops the service per NT1 (`FAILURE_ACTIONS_ON_NONCRASH_FAILURES: FALSE` preserved).
+  - Added `session_shell_ready(session_id)` (`explorer.exe` present in target Windows session) in `wait_active_session` and mid-launch `SessionChanged` recovery around `launch_companion()`.
+- **Verification Recorded:**
+  - macOS full `pytest`: **509 passed, 0 failed, 1 skipped** (macOS `pwsh` skip), including 4 new MT-09 tests (`test_mt09_*` in `backend/tests/test_agent_service.py`).
+  - Design system & Node unit tests: `generate.py --check` (`17/17`), `pip check` clean, `node --test` unit suites **38/38 passed**.
+  - Windows ARM64 Child VM (`WIN-PVDT5LE5C5D`, Python `3.13.17` real Winsock): **5/5 targeted MT-09 & visibility tests PASSED** (`test_mt09_session_changed_closes_real_ipc_listener_and_rebinds_same_port_preserving_usage` confirmed real Windows `127.0.0.1` loopback rebind with token rotation & preserved `used_seconds`).
+  - Rebuilt ARM64 smoke bundle (`OGK-Agent.exe` SHA-256 `4e6f54424c7dd332d3a3afa1ed5a94b7e90f740f6cb16d9c54c2c55daaca9742`, `OGK-Agent-Setup-arm64.exe` SHA-256 `7a9f0f5cdeb2f341275855706a9d0d022a9861861cde5b4b9d671fcab712e182`), upgraded `C:\Program Files\OGK-Agent` in-place preserving `C:\ProgramData\OGK-Agent`, and verified live execution under Standard User `OGKChild` (Session 2): `OGKAgentService` `Running` (`LocalSystem`, `PID 15856`), `--companion` `PID 1252` running as `WIN-PVDT5LE5C5D\OGKChild` (`OGKCHILD_IN_ADMINISTRATORS=False`), `session.json` picked up & deleted, DNS `Ethernet={127.0.0.1}` active (`dns_proxy_started`).
+
 ## 4. P1 — Reliability and functional backlog
 
 The following issues must be tracked, but should not be implemented until MT-09 is resolved and verified and Phase 2 is approved.
@@ -651,6 +667,15 @@ Coordinate application identity changes with Phase 4 before making incompatible 
 - Perform native Windows x64 verification separately.
 - Record remaining limitations honestly.
 - Produce an evidence-based GO/NO-GO assessment against the SPEC and mandatory native AMD64 matrix in the existing release documentation.
+
+#### Deferred repository hygiene backlog (from Phase 0 audit)
+
+Do not execute until Phases 1–4 functional/UX remediation is verified. Preserve Category D compatibility/safety guards (`parent-app/style.css`, `dashboard.css`, `Tailwind-LICENSE`, `child-app/v1.html`, `agent/anti_tamper/*`, `kiosk_lock.py`, `tray_companion.py`, `agent/lan_discovery.py`, `fonts.css` + `fonts/`, `qr-svg.js`, `update-windows.ps1`, `CaiDat_MayCon.bat`, `KhoiDong_ChaMe.*`, compatibility `requirements.txt`, and `.venv/local-data/`):
+
+- [ ] **Category B documentation sync:** Update `DESIGN.md` (`13` → `17` generated assets), `README.md`, `PROGRESS.md`, `AUDIT.md`, `docs/onboarding-overhaul.md` (Section 4 table & `## 8` / `## 7` ordering), consolidate `docs/windows-amd64-handoff.md` with `docs/onboarding-overhaul.md` Section 8, and refresh `docs/evidence/onboarding-screenshots/`.
+- [ ] **Category C low-risk dead asset/stub cleanup (verify + full regression):** Remove unused root `style.css`, `child-app/style.css`, `child-app/script.js`, `backend/app/assets/dashboard.js`, `agent/cloud_sync.py`, and retired `parent-app/parent_dashboard.py` / `child-app/child_dashboard.py` (prevents bundling `.py` stubs under static mounts `/parent/` and `/child/`).
+- [ ] **macOS pytest stray-directory fix:** Prevent `backend/tests/test_phase2_edge_cases.py` (`test_checkpoint_directory_invokes_windows_protected_files`) from mutating `os.name = 'nt'` across POSIX `Path` operations.
+- [ ] **Explicitly retained under feature freeze (`F-P2-12`):** Keep gated legacy backend routers/models/compatibility fixtures intact unless explicitly authorized.
 
 Do not claim release readiness while a critical issue or required native verification gate remains open.
 

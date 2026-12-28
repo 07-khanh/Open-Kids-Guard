@@ -2157,6 +2157,334 @@ def test_supervise_visibility_stop_anchors_at_last_heartbeat_avoiding_6s_plus_15
     assert clock_val[0] <= 116.0, f'Expected stop by t<=116.0s (15s after last_seen), got t={clock_val[0]}s'
 
 
+def test_mt09_session_changed_closes_real_ipc_listener_and_rebinds_same_port_preserving_usage(cache):
+    """MT-09 regression: switching Windows accounts (SessionChanged) must shut down
+    the loopback Uvicorn IPC server cleanly and close its listening socket before the
+    next session binds the exact same port (no WinError 10048 / EADDRINUSE / SystemExit 3),
+    rotate IPC tokens across sessions, and preserve accumulated quota without reset."""
+    import socket
+    import httpx
+    from agent.service_platform import issue_session
+    from agent.service_runtime import AgentService, SessionChanged
+
+    engine, _, _, key = setup_engine(cache)
+    engine.counter.state.used_seconds = 321.0
+    cache.put('counter', engine.counter.state.dump())
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(('127.0.0.1', 0))
+    ipc_port = probe.getsockname()[1]
+    probe.close()
+
+    async def run_one_session(win_session_id, sid, *, prior_headers=None, trigger_switch=True):
+        session = issue_session(win_session_id, sid)
+        bridge = CompanionBridge(session)
+        headers = {**ipc_headers(bridge), 'Host': '127.0.0.1:8765'}
+        active = [True]
+
+        class DummyTransport:
+            base = 'https://127.0.0.1:8008/api/v1'
+            async def close(self):
+                return None
+
+        svc = AgentService(
+            cache=cache, clock=engine.clock, transport=DummyTransport(),
+            identity=engine.identity, keys={'lab': key.public_key()}, bridge=bridge,
+            processes=lambda: [], dns_upstream=lambda _: None, settings=None,
+            dns_port=0, session_check=lambda: active[0], recovery_seconds=5,
+            ipc_port=ipc_port, pre_lock_delay=0.0,
+        )
+        async def idle():
+            await asyncio.Future()
+        svc.components = idle
+        svc.engine.heartbeat_loop = idle
+        svc.engine.websocket_loop = idle
+        svc.engine.outbox_loop = idle
+        svc.engine.browser_loop = idle
+
+        async def drive_companion():
+            base = f'http://127.0.0.1:{ipc_port}'
+            async with httpx.AsyncClient(base_url=base, timeout=2.0) as client:
+                # Wait until real Uvicorn listener accepts connections.
+                body = dict(
+                    session_id=str(session.session_id),
+                    ts=NOW.isoformat(),
+                    icon_visible=True,
+                    unlocked=True,
+                    idle_seconds=0,
+                )
+                for _ in range(50):
+                    try:
+                        r = await client.post('/v1/tray/heartbeat', headers=headers, json=body)
+                        if r.status_code == 200:
+                            break
+                    except httpx.HTTPError:
+                        await asyncio.sleep(0.05)
+                else:
+                    raise AssertionError(f'Session {win_session_id} IPC listener did not accept heartbeat')
+
+                if prior_headers is not None:
+                    stale = await client.get('/v1/tray/remaining-time', headers=prior_headers)
+                    assert stale.status_code == 403, 'Previous session IPC token must be rejected after rotation'
+
+                # Acknowledge startup notice so AgentService reaches stage=running.
+                for _ in range(50):
+                    op = await client.get('/v1/tray/operations', headers=headers)
+                    if op.status_code == 200:
+                        msg = op.json()
+                        ack = await client.post(
+                            '/v1/tray/display-receipt',
+                            headers=headers,
+                            json={'message_id': msg['message_id'], 'displayed': True, 'disposition': 'displayed'},
+                        )
+                        assert ack.status_code == 204
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise AssertionError('Startup notice was never delivered over IPC')
+
+                # Wait briefly for supervise() to populate remaining-time, keeping HTTP pool alive.
+                for _ in range(40):
+                    rem = await client.get('/v1/tray/remaining-time', headers=headers)
+                    if rem.status_code == 200:
+                        break
+                    await asyncio.sleep(0.05)
+                assert rem.status_code == 200
+
+                if trigger_switch:
+                    active[0] = False
+                else:
+                    svc.stop_event.set()
+
+        driver = asyncio.create_task(drive_companion())
+        try:
+            if trigger_switch:
+                with pytest.raises(SessionChanged):
+                    await svc.run(serve_ipc=True)
+            else:
+                await svc.run(serve_ipc=True)
+        finally:
+            await driver
+        return headers, svc.counter.state.used_seconds
+
+    async def exercise():
+        s1_headers, used_after_s1 = await run_one_session(1, 'S-1-5-21-1001', trigger_switch=True)
+        # Session 2 must bind the EXACT same ipc_port immediately after Session 1 exits via SessionChanged.
+        _, used_after_s2 = await run_one_session(2, 'S-1-5-21-1002', prior_headers=s1_headers, trigger_switch=False)
+        assert used_after_s1 == 321.0
+        assert used_after_s2 == 321.0
+
+    asyncio.run(exercise())
+
+
+def test_mt09_session_change_during_wait_companion_visible_raises_session_changed_while_same_session_stops(cache):
+    """MT-09 regression: switching users during startup wait_companion_visible must raise
+    SessionChanged (returning to standby) rather than VisibilityUnavailable, while an unchanged
+    session with no visible companion must still raise VisibilityUnavailable (NT1)."""
+    from agent.enforcement_worker import VisibilityUnavailable
+    from agent.service_platform import issue_session
+    from agent.service_runtime import AgentService, SessionChanged
+
+    engine, _, _, key = setup_engine(cache)
+    cache.put('counter', engine.counter.state.dump())
+
+    class DummyTransport:
+        base = 'https://127.0.0.1:8008/api/v1'
+        async def close(self):
+            return None
+
+    async def exercise():
+        # 1. Session changes while waiting for companion -> SessionChanged
+        checks = iter([True, False])
+        svc_switch = AgentService(
+            cache=cache, clock=engine.clock, transport=DummyTransport(),
+            identity=engine.identity, keys={'lab': key.public_key()},
+            bridge=CompanionBridge(issue_session(1, 'S-1-5-21-1')),
+            processes=lambda: [], dns_upstream=lambda _: None, settings=None,
+            dns_port=0, session_check=lambda: next(checks, False), recovery_seconds=5,
+        )
+        with pytest.raises(SessionChanged):
+            await svc_switch.run(serve_ipc=False)
+
+        # 2. Same session stays active but companion never appears -> VisibilityUnavailable (NT1 preserved)
+        svc_missing = AgentService(
+            cache=cache, clock=engine.clock, transport=DummyTransport(),
+            identity=engine.identity, keys={'lab': key.public_key()},
+            bridge=CompanionBridge(issue_session(1, 'S-1-5-21-1')),
+            processes=lambda: [], dns_upstream=lambda _: None, settings=None,
+            dns_port=0, session_check=lambda: True, recovery_seconds=0.05,
+        )
+        with pytest.raises(VisibilityUnavailable):
+            await svc_missing.run(serve_ipc=False)
+
+    asyncio.run(exercise())
+
+
+def test_mt09_visibility_error_caused_by_session_switch_raises_session_changed_while_same_session_stops(cache):
+    """MT-09 regression: if companion exit on Windows logoff/account switch makes components()
+    raise VisibilityUnavailable before supervise() polls session_check(), run() must classify it
+    as SessionChanged; if the session did NOT change, VisibilityUnavailable must still stop the service."""
+    from agent.enforcement_worker import VisibilityUnavailable
+    from agent.service_platform import issue_session
+    from agent.service_runtime import AgentService, SessionChanged
+
+    engine, _, _, key = setup_engine(cache)
+    cache.put('counter', engine.counter.state.dump())
+
+    class DummyTransport:
+        base = 'https://127.0.0.1:8008/api/v1'
+        async def close(self):
+            return None
+
+    async def run_case(*, session_still_same: bool):
+        session_flag = [True]
+        bridge = CompanionBridge(issue_session(1, 'S-1-5-21-1'))
+        bridge.last_seen = time.monotonic()
+        bridge.icon_visible = True
+        bridge.notice = lambda _decision: None
+
+        svc = AgentService(
+            cache=cache, clock=engine.clock, transport=DummyTransport(),
+            identity=engine.identity, keys={'lab': key.public_key()}, bridge=bridge,
+            processes=lambda: [], dns_upstream=lambda _: None, settings=None,
+            dns_port=0, session_check=lambda: session_flag[0], recovery_seconds=5,
+        )
+        async def idle():
+            await asyncio.Future()
+        async def failing_components():
+            if not session_still_same:
+                session_flag[0] = False
+            raise VisibilityUnavailable('companion exited during desktop teardown')
+        svc.components = failing_components
+        svc.supervise = idle
+        svc.engine.heartbeat_loop = idle
+        svc.engine.websocket_loop = idle
+        svc.engine.outbox_loop = idle
+        svc.engine.browser_loop = idle
+        await svc.run(serve_ipc=False)
+
+    async def exercise():
+        with pytest.raises(SessionChanged):
+            await run_case(session_still_same=False)
+        with pytest.raises(VisibilityUnavailable):
+            await run_case(session_still_same=True)
+
+    asyncio.run(exercise())
+
+
+def test_mt09_service_cli_waits_for_session_shell_and_recovers_mid_launch_session_switch(tmp_path, monkeypatch):
+    """MT-09 regression: service_cli.run() must wait in pre-login standby until the session's
+    desktop shell is ready (e.g. first Standard User profile logon) and treat a launch_companion
+    failure caused by a concurrent session switch as SessionChanged rather than a fatal crash."""
+    from pathlib import Path
+    from agent import service_cli
+    from agent.enforcement_worker import VisibilityUnavailable
+    from agent.time_enforcer import SessionObservation, TimeEnforcer, TimePolicy
+    from backend.scripts.lab_tls import generate as generate_lab_tls
+    import base64
+
+    data_dir = tmp_path / 'data'
+    data_dir.mkdir()
+    tls_dir = tmp_path / 'tls'
+    trust = generate_lab_tls(tls_dir, ['localhost', '127.0.0.1'])
+    envelope, key = signed_policy()
+    policy = envelope.policy
+    trust['signing_keys'] = {'lab': base64.b64encode(key.public_key().public_bytes_raw()).decode()}
+    config = {
+        'server_url': 'https://127.0.0.1:8008/api/v1',
+        'ca_file': str(tls_dir / 'cert.pem'),
+        'tls_pins': trust['tls_pins'],
+        'signing_keys': trust['signing_keys'],
+        'identity': {
+            'parent_id': str(policy.parent_id),
+            'child_id': str(policy.child_id),
+            'device_id': str(policy.device_id),
+        },
+        'dns_upstream': '192.168.1.1',
+        'interface_indexes': [1],
+        'provision_file': str(data_dir / 'bootstrap.json'),
+    }
+    config_path = data_dir / 'service.json'
+    config_path.write_text(json.dumps(config))
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'k' * 32).decode())
+    cache = LocalCache(data_dir, service_cli.DevelopmentProtection(data_dir))
+    counter = TimeEnforcer.provision(
+        TimePolicy(policy.daily_quotas.weekday_seconds, policy.daily_quotas.weekend_seconds, policy.weekly_schedule, policy.timezone),
+        NOW, monotonic=0.0, observation=SessionObservation(False, 300),
+    )
+    cache.put_many({
+        'tokens': {'device_id': config['identity']['device_id'], 'child_id': config['identity']['child_id'],
+                   'access_token': 'a' * 40, 'refresh_token': 'r' * 40},
+        'policy': envelope.model_dump(mode='json'),
+        'counter': counter.state.dump(),
+    })
+    cache.close()
+
+    # Sequence:
+    # 1) Session 2 appears, shell not ready yet -> wait; shell ready -> launch_companion fails because
+    #    active_session switched to RuntimeError (no interactive session) -> must recover via SessionChanged!
+    # 2) Session 2 returns with shell ready -> launch succeeds -> FakeService runs once cleanly and exits on VisibilityUnavailable.
+    active_seq = iter([
+        (2, 'S-1-5-21-1002'),  # poll 1: shell not ready
+        (2, 'S-1-5-21-1002'),  # poll 2: shell ready, launch fails
+        RuntimeError('session disconnected mid-launch'),  # re-check inside launch_companion except
+        (2, 'S-1-5-21-1002'),  # poll 3: next session ready
+    ])
+    shell_seq = iter([False, True, True])
+    launch_calls = [0]
+    run_calls = [0]
+
+    def fake_active():
+        val = next(active_seq)
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+    def fake_launch(sid, h, **kw):
+        launch_calls[0] += 1
+        if launch_calls[0] == 1:
+            raise OSError('WTSQueryUserToken failed during fast user switch')
+        return SimpleNamespace(sid=sid)
+
+    class FakeHandoff:
+        def __init__(self, directory, session):
+            self.path = Path(directory) / 'session.json'
+        def pickup(self):
+            pass
+        def close(self):
+            pass
+
+    class FakeService:
+        def __init__(self, **kwargs):
+            self.stop_event = asyncio.Event()
+        async def run(self):
+            run_calls[0] += 1
+            raise VisibilityUnavailable('stop test after verifying recovery')
+
+    monkeypatch.setattr(service_cli, '_is_windows', lambda: True)
+    monkeypatch.setattr(service_cli, '_is_frozen', lambda: True)
+    monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: service_cli.DevelopmentProtection(d))
+    monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
+    monkeypatch.setattr(service_cli, 'active_session', fake_active)
+    monkeypatch.setattr(service_cli, 'session_shell_ready', lambda _sid: next(shell_seq))
+    monkeypatch.setattr(service_cli, 'WindowsHandoff', FakeHandoff)
+    monkeypatch.setattr(service_cli, 'WindowsProcesses', lambda sid: (lambda: []))
+    monkeypatch.setattr(service_cli, 'WindowsDNSDriver', lambda idxs: SimpleNamespace())
+    monkeypatch.setattr(service_cli, 'SettingsTransaction', lambda driver, journal: SimpleNamespace())
+    monkeypatch.setattr(service_cli, 'AgentService', FakeService)
+    monkeypatch.setattr(service_cli, 'launch_companion', fake_launch)
+    monkeypatch.setattr(service_cli, 'stop_companion', lambda _proc: None)
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(service_cli.asyncio, 'sleep', lambda _s: real_sleep(0))
+
+    with pytest.raises(VisibilityUnavailable, match='stop test after verifying recovery'):
+        asyncio.run(service_cli.run(config_path, directory=data_dir, diagnostic=False, service_mode=True))
+
+    assert launch_calls[0] == 2
+    assert run_calls[0] == 1
+
+
+
 
 
 
