@@ -176,6 +176,44 @@ export function detectDomainRuleConflicts(rules) {
     return conflicts;
 }
 
+const INVENTORY_NOISE_EXECUTABLES = new Set([
+    'iediagcmd.exe',
+    'iexplore.exe',
+    'ie4uinit.exe',
+    'ieinstal.exe',
+    'tabtip.exe',
+    'tabtip32.exe',
+    'wab.exe',
+    'wabmig.exe',
+    'storedesktopextension.exe',
+    'mip.exe',
+    'migwiz.exe',
+    'mshta.exe',
+    'qemu-ga.exe',
+    'vdagent.exe',
+    'vdservice.exe',
+    'spice-webdavd.exe',
+    'blnsvr.exe',
+    'vmtoolsd.exe',
+    'vmwaretray.exe',
+    'vmwareuser.exe',
+    'vboxservice.exe',
+    'vboxtray.exe',
+    'prl_tools.exe',
+    'prl_cc.exe',
+    'ogk-agent.exe',
+    'ogk-server.exe',
+    'mmt-agent.exe',
+]);
+
+export function isInventoryNoiseApp(item) {
+    const proc = String(item?.process_name || '').trim().toLowerCase();
+    if (!proc) return false;
+    if (INVENTORY_NOISE_EXECUTABLES.has(proc)) return true;
+    if (proc.endsWith('desktopextension.exe') || proc.endsWith('backgroundtaskhost.exe')) return true;
+    return false;
+}
+
 function appBadgeGlyph(processName) {
     const name = friendlyAppName(processName);
     const letter = name.slice(0, 1).toUpperCase();
@@ -195,6 +233,8 @@ export class PolicyEditor {
         this._detectedApps = [];
         this._deviceInventory = {loading: false, loaded: false, updated_at: null, online: false, apps: [], error: ''};
         this._inventorySearch = '';
+        this._showNoiseApps = false;
+        this._configuringSha = '';
         this._onRefreshInventory = null;
         this._gridCells = [];
         this._dayHourEls = [];
@@ -257,37 +297,38 @@ export class PolicyEditor {
         if (inv.loaded || inv.loading || inv.error) {
             holder.hidden = false;
             holder.replaceChildren();
-            const head = node('div', undefined, {class: 'detected-apps-head'});
+            const metaLine = node('div', undefined, {class: 'picker-status-bar'});
             const syncMeta = inv.loading
                 ? 'Đang tải danh sách ứng dụng từ thiết bị…'
                 : (inv.error
-                    ? `Chưa tải được danh sách ứng dụng: ${inv.error}`
+                    ? `Không thể tải danh sách ứng dụng: ${inv.error}`
                     : (inv.updated_at
-                        ? `Cập nhật lúc ${formatViDateTime(inv.updated_at)}${inv.online ? '' : ' · Thiết bị hiện ngoại tuyến'}`
+                        ? `Cập nhật ${formatViDateTime(inv.updated_at)}${inv.online ? '' : ' · Thiết bị ngoại tuyến'}`
                         : (inv.online
-                            ? 'Thiết bị đang đồng bộ danh sách ứng dụng tự động…'
-                            : 'Thiết bị chưa gửi danh sách ứng dụng (hãy bật máy con hoặc nhấn Làm mới danh sách).')));
-            head.append(
-                node('strong', 'Ứng dụng phát hiện trên thiết bị của con'),
-                node('span', syncMeta, {class: 'muted'}),
-            );
-            holder.append(head);
+                            ? 'Thiết bị đang đồng bộ danh sách ứng dụng…'
+                            : 'Chưa nhận được danh sách ứng dụng từ thiết bị.')));
+            metaLine.append(node('span', syncMeta, {class: inv.error ? 'picker-status-error' : 'muted'}));
+            holder.append(metaLine);
 
-            const availableItems = (inv.apps || []).filter(item => item && item.available !== false);
-            if (!availableItems.length) {
+            const allAvailable = (inv.apps || []).filter(item => item && item.available !== false);
+            const primaryItems = allAvailable.filter(item => !isInventoryNoiseApp(item));
+            const noiseCount = allAvailable.length - primaryItems.length;
+            const pool = this._showNoiseApps ? allAvailable : primaryItems;
+
+            if (!allAvailable.length) {
                 if (!inv.loading && !inv.error) {
-                    holder.append(node('p', 'Chưa phát hiện ứng dụng người dùng nào. Hãy mở ứng dụng trên máy con hoặc nhấn "Làm mới danh sách".', {class: 'muted', style: 'margin:8px 0 0;'}));
+                    holder.append(node('p', 'Chưa phát hiện ứng dụng nào. Hãy mở ứng dụng trên máy con hoặc nhấn Làm mới.', {class: 'empty-state'}));
                 }
                 return;
             }
 
-            const searchRow = node('div', undefined, {style: 'margin:8px 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;'});
+            const searchRow = node('div', undefined, {class: 'picker-search-row'});
             const searchInput = node('input', undefined, {
                 id: 'inventory-app-search',
                 type: 'search',
-                placeholder: 'Tìm ứng dụng đã phát hiện (ví dụ: PuTTY, Chrome, Roblox)…',
+                placeholder: 'Tìm theo tên ứng dụng…',
                 'aria-label': 'Tìm ứng dụng đã phát hiện trên thiết bị',
-                style: 'flex:1;min-width:220px;',
+                class: 'toolbar-search',
             });
             searchInput.value = this._inventorySearch;
             if (typeof searchInput.addEventListener === 'function') {
@@ -305,77 +346,148 @@ export class PolicyEditor {
                 });
             }
             searchRow.append(searchInput);
+            if (noiseCount > 0) {
+                const noiseToggle = node('button', this._showNoiseApps ? 'Ẩn mục hệ thống' : `Hiện mục nền (${noiseCount})`, {
+                    type: 'button',
+                    class: 'btn-tertiary btn-sm',
+                });
+                noiseToggle.onclick = () => {
+                    this._showNoiseApps = !this._showNoiseApps;
+                    this.renderDetectedApps();
+                };
+                searchRow.append(noiseToggle);
+            }
             holder.append(searchRow);
 
             const q = this._inventorySearch;
-            const filtered = availableItems.filter(item => {
+            const filtered = pool.filter(item => {
                 if (!q) return true;
-                const disp = String(item.display_name || '').toLowerCase();
+                const disp = String(item.display_name || friendlyAppName(item.process_name)).toLowerCase();
                 const proc = String(item.process_name || '').toLowerCase();
                 return disp.includes(q) || proc.includes(q);
             });
             if (!filtered.length) {
-                holder.append(node('p', 'Không tìm thấy ứng dụng nào khớp với từ khóa.', {class: 'muted', style: 'margin:6px 0 0;'}));
+                holder.append(node('p', 'Không tìm thấy ứng dụng phù hợp.', {class: 'empty-state'}));
                 return;
             }
 
-            const chips = node('div', undefined, {class: 'detected-apps-list'});
-            for (const item of filtered.slice(0, 24)) {
+            // Count display-name collisions so we only reveal identifiers when disambiguation is needed
+            const displayCounts = new Map();
+            for (const item of filtered) {
+                const d = String(item.display_name || friendlyAppName(item.process_name)).trim().toLowerCase();
+                displayCounts.set(d, (displayCounts.get(d) || 0) + 1);
+            }
+
+            const listEl = node('div', undefined, {class: 'picker-app-list'});
+            for (const item of filtered.slice(0, 40)) {
                 const sha = String(item.sha256 || '').toLowerCase();
                 const proc = String(item.process_name || '');
                 const alreadyConfigured = configuredShas.has(sha);
                 const oldShaForName = !alreadyConfigured ? configuredByName.get(proc.toLowerCase()) : null;
                 const isChangedHash = Boolean(oldShaForName && oldShaForName !== sha);
-
-                const chip = node('div', undefined, {class: 'detected-app-chip'});
-                const nameWrap = node('div', undefined, {class: 'detected-app-meta'});
                 const dispTitle = item.display_name || friendlyAppName(proc);
-                const idHint = item.duplicate_name ? `${proc} · ID ${sha.slice(0, 8)}` : proc;
-                const statusBadge = alreadyConfigured
-                    ? node('span', 'Đã có quy tắc', {class: 'badge badge-online'})
-                    : (isChangedHash
-                        ? node('span', 'Phiên bản mới', {class: 'badge badge-warning'})
-                        : node('span', 'Mới phát hiện', {class: 'badge badge-neutral'}));
-                nameWrap.append(
-                    node('span', dispTitle, {class: 'detected-app-name'}),
-                    node('span', idHint, {class: 'muted'}),
-                    statusBadge,
-                );
+                const needsDisambig = Boolean(item.duplicate_name || isChangedHash || (displayCounts.get(dispTitle.trim().toLowerCase()) || 0) > 1);
 
-                const actionsWrap = node('div', undefined, {style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;'});
+                const rowWrap = node('div', undefined, {class: `picker-app-item${this._configuringSha === sha ? ' is-configuring' : ''}`});
+                const rowMain = node('div', undefined, {class: 'picker-app-row'});
+                const identity = node('div', undefined, {class: 'picker-app-identity'});
+                const meta = node('div', undefined, {class: 'picker-app-meta'});
+                const nameLine = node('div', undefined, {class: 'picker-app-name-line'});
+                nameLine.append(node('span', dispTitle, {class: 'picker-app-name', title: dispTitle}));
                 if (alreadyConfigured) {
-                    actionsWrap.append(node('span', 'Đang quản lý bên dưới', {class: 'muted', style: 'font-size:12px;'}));
+                    nameLine.append(node('span', 'Đã có quy tắc', {class: 'badge badge-applied'}));
                 } else if (isChangedHash) {
-                    const updateBtn = node('button', '+ Thêm bản mới', {type: 'button', class: 'chip-btn'});
-                    updateBtn.title = 'Tạo quy tắc cho phiên bản ứng dụng mới (giữ nguyên quy tắc bản cũ để không nới lỏng bảo vệ)';
+                    nameLine.append(node('span', 'Phiên bản mới', {class: 'badge badge-warning'}));
+                }
+                meta.append(nameLine);
+                if (needsDisambig) {
+                    meta.append(node('span', `${proc} · ID ${sha.slice(0, 8)}`, {class: 'picker-app-disambig'}));
+                }
+                identity.append(appBadgeGlyph(dispTitle), meta);
+
+                const actionsWrap = node('div', undefined, {class: 'picker-app-actions'});
+                if (alreadyConfigured) {
+                    actionsWrap.append(node('span', 'Đang áp dụng', {class: 'muted', style: 'font-size:12px;'}));
+                } else if (isChangedHash) {
+                    const updateBtn = node('button', 'Thêm bản mới', {type: 'button', class: 'btn-secondary btn-sm'});
+                    updateBtn.title = 'Tạo quy tắc cho phiên bản ứng dụng mới (giữ nguyên quy tắc bản cũ)';
                     updateBtn.onclick = () => {
+                        this._configuringSha = '';
                         this.addRule('app', {process_name: proc, sha256: sha, action: item.existing_rule_action || 'block', group: ''});
                     };
                     actionsWrap.append(updateBtn);
                 } else {
-                    const blockBtn = node('button', 'Chặn', {type: 'button', class: 'chip-btn'});
+                    const blockBtn = node('button', 'Chặn', {type: 'button', class: 'btn-secondary btn-sm'});
                     blockBtn.onclick = () => {
+                        this._configuringSha = '';
                         this.addRule('app', {process_name: proc, sha256: sha, action: 'block', group: ''});
                     };
-                    const allowBtn = node('button', 'Cho phép / Giới hạn', {type: 'button', class: 'chip-btn'});
-                    allowBtn.onclick = () => {
-                        this.addRule('app', {process_name: proc, sha256: sha, action: 'allow', group: ''});
+                    const configBtn = node('button', this._configuringSha === sha ? 'Thu gọn' : 'Tùy chỉnh', {
+                        type: 'button',
+                        class: 'btn-tertiary btn-sm',
+                    });
+                    configBtn.onclick = () => {
+                        this._configuringSha = this._configuringSha === sha ? '' : sha;
+                        this.renderDetectedApps();
                     };
-                    actionsWrap.append(blockBtn, allowBtn);
+                    actionsWrap.append(blockBtn, configBtn);
                 }
-                chip.append(appBadgeGlyph(dispTitle), nameWrap, actionsWrap);
-                chips.append(chip);
+                rowMain.append(identity, actionsWrap);
+                rowWrap.append(rowMain);
+
+                // Inline quick-config drawer when parent picks "Tùy chỉnh"
+                if (!alreadyConfigured && !isChangedHash && this._configuringSha === sha) {
+                    const cfg = node('div', undefined, {class: 'picker-config-panel'});
+                    const actSel = select(actions, 'allow');
+                    actSel.setAttribute('aria-label', 'Quy tắc cho ứng dụng');
+                    const grpSel = select(['', ...appGroups], '');
+                    grpSel.setAttribute('aria-label', 'Nhóm ứng dụng');
+                    const limInput = node('input', undefined, {
+                        type: 'number', min: '0', max: '1440', step: '1',
+                        placeholder: 'Không giới hạn',
+                        'aria-label': 'Giới hạn phút mỗi ngày',
+                    });
+                    const syncCfgLim = () => {
+                        const allow = actSel.value === 'allow';
+                        limInput.disabled = !allow;
+                        limInput.placeholder = allow ? 'Không giới hạn' : '—';
+                        if (!allow) limInput.value = '';
+                    };
+                    if (typeof actSel.addEventListener === 'function') actSel.addEventListener('change', syncCfgLim);
+                    syncCfgLim();
+
+                    const actField = node('label', 'Quy tắc'); actField.append(actSel);
+                    const grpField = node('label', 'Nhóm'); grpField.append(grpSel);
+                    const limField = node('label', 'Giới hạn (phút/ngày)'); limField.append(limInput);
+                    const addConfirm = node('button', 'Thêm quy tắc', {type: 'button', class: 'btn-sm'});
+                    addConfirm.onclick = () => {
+                        const limitSec = actSel.value === 'allow' && limInput.value !== ''
+                            ? Math.round(Number(limInput.value) * 60)
+                            : null;
+                        this._configuringSha = '';
+                        this.addRule('app', {
+                            process_name: proc,
+                            sha256: sha,
+                            action: actSel.value,
+                            group: grpSel.value,
+                            daily_limit_seconds: limitSec,
+                        });
+                    };
+                    cfg.append(actField, grpField, limField, addConfirm);
+                    rowWrap.append(cfg);
+                }
+                listEl.append(rowWrap);
             }
-            holder.append(chips);
+            holder.append(listEl);
             return;
         }
 
-        // Legacy fallback when only top_apps from reports is supplied (e.g. unit tests)
+        // Fallback when only top_apps from reports is supplied
         const configuredNames = new Set(
             currentRules.map(r => String(r.process_name || '').trim().toLowerCase()),
         );
         const candidates = this._detectedApps.filter(
-            item => item?.subject && !configuredNames.has(String(item.subject).trim().toLowerCase()),
+            item => item?.subject && !isInventoryNoiseApp({process_name: item.subject}) && !configuredNames.has(String(item.subject).trim().toLowerCase()),
         );
         if (!candidates.length) {
             holder.hidden = true;
@@ -384,27 +496,24 @@ export class PolicyEditor {
         }
         holder.hidden = false;
         holder.replaceChildren();
-        const head = node('div', undefined, {class: 'detected-apps-head'});
-        head.append(
-            node('strong', 'Ứng dụng đã phát hiện gần đây trên thiết bị'),
-            node('span', 'Chưa có quy tắc riêng — đang áp dụng theo giới hạn chung', {class: 'muted'}),
-        );
-        const chips = node('div', undefined, {class: 'detected-apps-list'});
-        for (const item of candidates.slice(0, 8)) {
-            const chip = node('div', undefined, {class: 'detected-app-chip'});
-            const nameWrap = node('div', undefined, {class: 'detected-app-meta'});
-            nameWrap.append(
-                node('span', item.display_name || friendlyAppName(item.subject), {class: 'detected-app-name'}),
-                node('span', friendlyDuration(item.duration_sec), {class: 'muted'}),
+        const listEl = node('div', undefined, {class: 'picker-app-list'});
+        for (const item of candidates.slice(0, 12)) {
+            const rowMain = node('div', undefined, {class: 'picker-app-row'});
+            const identity = node('div', undefined, {class: 'picker-app-identity'});
+            const meta = node('div', undefined, {class: 'picker-app-meta'});
+            meta.append(
+                node('span', item.display_name || friendlyAppName(item.subject), {class: 'picker-app-name'}),
+                node('span', friendlyDuration(item.duration_sec), {class: 'muted', style: 'font-size:12px;'}),
             );
-            const btn = node('button', '+ Tạo quy tắc', {type: 'button', class: 'chip-btn'});
+            identity.append(appBadgeGlyph(item.subject), meta);
+            const btn = node('button', 'Chặn', {type: 'button', class: 'btn-secondary btn-sm'});
             btn.onclick = () => {
                 this.addRule('app', {process_name: item.subject, sha256: item.sha256 || '', action: 'block', group: ''});
             };
-            chip.append(appBadgeGlyph(item.subject), nameWrap, btn);
-            chips.append(chip);
+            rowMain.append(identity, btn);
+            listEl.append(rowMain);
         }
-        holder.append(head, chips);
+        holder.append(listEl);
     }
 
     addRule(kind, initial = null) {
@@ -769,16 +878,26 @@ export class PolicyEditor {
         for (const item of entries || []) {
             const box = node('div', undefined, {class: 'safesearch-item'});
             const title = item.provider === 'google' ? 'Google SafeSearch' : (item.provider === 'bing' ? 'Bing SafeSearch' : item.provider);
-            box.append(
-                node('strong', title, {style: 'display:block;margin-bottom:4px;'}),
-                node('div', `Áp dụng cho: ${(item.query_domains || []).join(', ')}`, {class: 'muted', style: 'font-size:12.5px;'}),
+            const head = node('div', undefined, {class: 'safesearch-item-head'});
+            head.append(
+                node('strong', title),
+                node('span', 'Đang lọc', {class: 'muted', style: 'font-size:12px;'}),
             );
-            if (item.cname) {
-                const tech = node('details', undefined, {class: 'rule-details', style: 'margin-top:6px;'});
-                tech.append(node('summary', 'Thông tin kỹ thuật'));
-                const line = node('div', 'Ánh xạ chuyển hướng: ', {class: 'muted', style: 'margin-top:4px;'});
-                line.append(node('code', item.cname));
-                tech.append(line);
+            box.append(head);
+            const domainsList = (item.query_domains || []).join(', ');
+            if (domainsList || item.cname) {
+                const tech = node('details', undefined, {class: 'rule-details'});
+                tech.append(node('summary', 'Chi tiết kỹ thuật'));
+                const body = node('div', undefined, {class: 'safesearch-tech-body'});
+                if (domainsList) {
+                    body.append(node('div', `Tên miền áp dụng: ${domainsList}`, {class: 'muted'}));
+                }
+                if (item.cname) {
+                    const line = node('div', 'Ánh xạ chuyển hướng: ', {class: 'muted'});
+                    line.append(node('code', item.cname));
+                    body.append(line);
+                }
+                tech.append(body);
                 box.append(tech);
             }
             holder.append(box);
@@ -819,7 +938,7 @@ export class PolicyEditor {
             if (!row.action || !row.daily_limit_seconds) return;
             const allowsLimit = row.action.value === 'allow';
             row.daily_limit_seconds.disabled = !allowsLimit;
-            row.daily_limit_seconds.placeholder = allowsLimit ? 'Không giới hạn' : 'Chỉ dùng khi cho phép';
+            row.daily_limit_seconds.placeholder = allowsLimit ? 'Không giới hạn' : '—';
             if (!allowsLimit) row.daily_limit_seconds.value = '';
         };
 
@@ -866,30 +985,29 @@ export class PolicyEditor {
             const visibleRows = rows.filter(matchesFilter);
 
             if (kind === 'category') {
-                const list = node('div', undefined, {class: 'rule-card-list'});
+                const list = node('div', undefined, {class: 'category-table'});
+                const head = node('div', undefined, {class: 'category-table-head'});
+                head.append(
+                    node('span', 'Nhóm nội dung'),
+                    node('span', 'Quy tắc'),
+                    node('span', 'Giới hạn (phút/ngày)'),
+                );
+                list.append(head);
                 for (const row of visibleRows) {
                     syncLimitAvailability(row);
                     const catKey = row.category.value;
-                    const [actText, actCls] = ACTION_BADGE_MAP[row.action.value] || [row.action.value, 'badge-neutral'];
-                    const card = node('div', undefined, {class: 'category-row-card'});
-                    const info = node('div');
-                    const titleRow = node('div', undefined, {class: 'category-title-row'});
-                    titleRow.append(
-                        node('span', OPTION_LABELS[catKey] || catKey, {class: 'category-row-title'}),
-                        node('span', actText, {class: `badge ${actCls}`}),
-                    );
+                    const item = node('div', undefined, {class: 'category-table-row'});
+                    const info = node('div', undefined, {class: 'category-row-info'});
                     info.append(
-                        titleRow,
+                        node('div', OPTION_LABELS[catKey] || catKey, {class: 'category-row-title'}),
                         node('div', CATEGORY_DESCRIPTIONS[catKey] || '', {class: 'category-row-desc'}),
                     );
-                    const actWrap = node('label', 'Quy tắc');
-                    actWrap.append(row.action);
-                    const limWrap = node('label', 'Giới hạn (phút/ngày)', {
-                        class: row.action.value === 'allow' ? '' : 'field-disabled',
+                    const limWrap = node('div', undefined, {
+                        class: `category-limit-cell${row.action.value === 'allow' ? '' : ' field-disabled'}`,
                     });
                     limWrap.append(row.daily_limit_seconds);
-                    card.append(info, actWrap, limWrap);
-                    list.append(card);
+                    item.append(info, row.action, limWrap);
+                    list.append(item);
                 }
                 holder.append(list);
                 return;
@@ -897,85 +1015,146 @@ export class PolicyEditor {
 
             if (!visibleRows.length) {
                 const emptyText = rows.length
-                    ? 'Không có quy tắc nào khớp với bộ lọc hiện tại.'
+                    ? 'Không có quy tắc nào khớp với bộ lọc.'
                     : (kind === 'app'
-                        ? 'Chưa có quy tắc riêng cho ứng dụng nào. Mọi ứng dụng đang tuân theo giới hạn thời gian chung.'
+                        ? 'Chưa có quy tắc ứng dụng nào. Nhấn "+ Thêm ứng dụng" để bắt đầu.'
                         : kind === 'domain'
-                            ? 'Chưa có quy tắc riêng cho trang web nào. Trang web đang được lọc theo 6 nhóm nội dung và danh sách an toàn.'
-                            : 'Chưa thiết lập giới hạn riêng theo nhóm ứng dụng.');
+                            ? 'Chưa có quy tắc trang web riêng. Các trang web đang áp dụng theo Nhóm nội dung.'
+                            : 'Chưa đặt giới hạn riêng theo nhóm ứng dụng.');
                 holder.append(node('p', emptyText, {class: 'empty-state'}));
-            } else {
-                const list = node('div', undefined, {class: 'rule-card-list'});
+            } else if (kind === 'app') {
+                // Count display names across rows so identifiers appear only when disambiguation is needed
+                const nameFreq = new Map();
+                for (const r of rows) {
+                    const d = r.process_name.value.trim()
+                        ? this._displayNameForRule(r.process_name.value, r.sha256.value).toLowerCase()
+                        : '';
+                    if (d) nameFreq.set(d, (nameFreq.get(d) || 0) + 1);
+                }
+
+                const tableBox = node('div', undefined, {class: 'rules-table rules-table-apps'});
+                const head = node('div', undefined, {class: 'rules-table-head'});
+                head.append(
+                    node('span', 'Ứng dụng'),
+                    node('span', 'Quy tắc'),
+                    node('span', 'Nhóm'),
+                    node('span', 'Giới hạn (phút)'),
+                    node('span', 'Thao tác', {class: 'rules-col-actions'}),
+                );
+                tableBox.append(head);
+
                 for (const row of visibleRows) {
                     syncLimitAvailability(row);
-                    const card = node('div', undefined, {class: 'rule-card'});
-                    if (kind === 'app') {
-                        const head = node('div', undefined, {class: 'app-rule-head'});
-                        const left = node('div', undefined, {class: 'app-rule-identity'});
-                        const displayName = row.process_name.value.trim()
-                            ? this._displayNameForRule(row.process_name.value, row.sha256.value)
-                            : 'Ứng dụng mới';
-                        const [actText, actCls] = ACTION_BADGE_MAP[row.action.value] || [row.action.value, 'badge-neutral'];
-                        const titleBox = node('div');
-                        titleBox.append(
-                            node('div', displayName, {class: 'app-rule-title'}),
-                            node('div', row.process_name.value.trim() || 'Chưa nhập tên tệp ứng dụng', {class: 'app-rule-sub'}),
-                        );
-                        left.append(appBadgeGlyph(row.process_name.value), titleBox);
-                        head.append(left, node('span', actText, {class: `badge ${actCls}`}));
-                        card.append(head);
+                    const procVal = row.process_name.value.trim();
+                    const shaVal = row.sha256.value.trim();
+                    const displayName = procVal ? this._displayNameForRule(procVal, shaVal) : 'Ứng dụng mới';
+                    const isIncomplete = !procVal || !shaVal;
+                    const needsDisambig = !isIncomplete && (nameFreq.get(displayName.toLowerCase()) || 0) > 1;
+                    if (isIncomplete && row._expanded == null) row._expanded = true;
 
-                        const grid = node('div', undefined, {class: 'rule-card-grid'});
-                        const aLbl = node('label', 'Quy tắc'); aLbl.append(row.action);
-                        const gLbl = node('label', 'Nhóm ứng dụng'); gLbl.append(row.group);
-                        const lLbl = node('label', 'Giới hạn riêng (phút/ngày)', {
-                            class: row.action.value === 'allow' ? '' : 'field-disabled',
-                        });
-                        lLbl.append(row.daily_limit_seconds);
-                        grid.append(aLbl, gLbl, lLbl);
-                        card.append(grid);
+                    const rowGroup = node('div', undefined, {class: `rules-row-group${row._expanded ? ' is-expanded' : ''}`});
+                    const tr = node('div', undefined, {class: 'rules-table-row'});
 
-                        const foot = node('div', undefined, {class: 'rule-card-footer'});
-                        const details = node('details', undefined, {class: 'rule-details'});
-                        if (!row.sha256.value || !row.process_name.value) details.setAttribute('open', '');
-                        details.append(node('summary', row.sha256.value && row.process_name.value
-                            ? 'Cài đặt nhận diện nâng cao (Tên tiến trình & SHA-256)'
-                            : 'Nhập tên tệp thực thi & mã SHA-256 (bắt buộc)'));
-                        const dBody = node('div', undefined, {class: 'rule-details-body'});
-                        const pLbl = node('label', 'Tên tiến trình Windows (.exe)'); pLbl.append(row.process_name);
-                        const hLbl = node('label', 'Mã băm SHA-256 tệp thực thi (64 ký tự — giúp nhận diện ngay cả khi đổi tên tệp)');
-                        hLbl.append(row.sha256);
-                        dBody.append(pLbl, hLbl);
-                        details.append(dBody);
-                        foot.append(details, row.remove);
-                        card.append(foot);
-                    } else if (kind === 'domain') {
-                        const grid = node('div', undefined, {class: 'rule-card-grid'});
-                        const dLbl = node('label', 'Tên miền (gồm cả tên miền con)'); dLbl.append(row.domain);
-                        const cLbl = node('label', 'Nhóm nội dung'); cLbl.append(row.category);
-                        const aLbl = node('label', 'Quy tắc'); aLbl.append(row.action);
-                        const lLbl = node('label', 'Giới hạn (phút/ngày)', {
-                            class: row.action.value === 'allow' ? '' : 'field-disabled',
-                        });
-                        lLbl.append(row.daily_limit_seconds);
-                        grid.append(dLbl, cLbl, aLbl, lLbl);
-                        card.append(grid);
-                        const foot = node('div', undefined, {class: 'rule-card-footer'});
-                        foot.append(node('span', 'Áp dụng cho tên miền chính và tất cả tên miền con.', {class: 'muted', style: 'font-size:12px;'}), row.remove);
-                        card.append(foot);
-                    } else if (kind === 'app_group') {
-                        const grid = node('div', undefined, {class: 'rule-card-grid'});
-                        const gLbl = node('label', 'Nhóm ứng dụng'); gLbl.append(row.group);
-                        const lLbl = node('label', 'Giới hạn riêng (phút/ngày)'); lLbl.append(row.daily_limit_seconds);
-                        grid.append(gLbl, lLbl);
-                        card.append(grid);
-                        const foot = node('div', undefined, {class: 'rule-card-footer'});
-                        foot.append(node('span', 'Để trống nếu không giới hạn riêng (vẫn tính trong tổng giới hạn ngày).', {class: 'muted', style: 'font-size:12px;'}), row.remove);
-                        card.append(foot);
+                    const idCell = node('div', undefined, {class: 'rules-cell-identity'});
+                    const titleBox = node('div', undefined, {class: 'rules-identity-copy'});
+                    titleBox.append(node('div', displayName, {class: 'rules-item-title', title: displayName}));
+                    if (isIncomplete) {
+                        titleBox.append(node('div', 'Cần nhập tên tệp & SHA-256', {class: 'rules-item-warn'}));
+                    } else if (needsDisambig) {
+                        titleBox.append(node('div', `${procVal} · ID ${shaVal.slice(0, 8)}`, {class: 'rules-item-sub'}));
                     }
-                    list.append(card);
+                    idCell.append(appBadgeGlyph(displayName), titleBox);
+
+                    const actCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Quy tắc'});
+                    actCell.append(row.action);
+                    const grpCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Nhóm'});
+                    grpCell.append(row.group);
+                    const limCell = node('div', undefined, {
+                        class: `rules-cell${row.action.value === 'allow' ? '' : ' field-disabled'}`,
+                        'data-label': 'Giới hạn (phút)',
+                    });
+                    limCell.append(row.daily_limit_seconds);
+
+                    const opsCell = node('div', undefined, {class: 'rules-cell-actions'});
+                    const detailBtn = node('button', row._expanded ? 'Thu gọn' : 'Chi tiết', {
+                        type: 'button',
+                        class: 'btn-tertiary btn-sm',
+                        'aria-expanded': row._expanded ? 'true' : 'false',
+                    });
+                    detailBtn.onclick = () => {
+                        row._expanded = !row._expanded;
+                        redraw();
+                    };
+                    opsCell.append(detailBtn, row.remove);
+
+                    tr.append(idCell, actCell, grpCell, limCell, opsCell);
+                    rowGroup.append(tr);
+
+                    if (row._expanded) {
+                        const drawer = node('div', undefined, {class: 'rules-detail-drawer'});
+                        const pLbl = node('label', 'Tên tệp thực thi (.exe)');
+                        pLbl.append(row.process_name);
+                        const hLbl = node('label', 'Mã nhận diện SHA-256 (64 ký tự)');
+                        hLbl.append(row.sha256);
+                        drawer.append(pLbl, hLbl);
+                        rowGroup.append(drawer);
+                    }
+                    tableBox.append(rowGroup);
                 }
-                holder.append(list);
+                holder.append(tableBox);
+            } else if (kind === 'domain') {
+                const tableBox = node('div', undefined, {class: 'rules-table rules-table-domains'});
+                const head = node('div', undefined, {class: 'rules-table-head'});
+                head.append(
+                    node('span', 'Tên miền'),
+                    node('span', 'Quy tắc'),
+                    node('span', 'Nhóm nội dung'),
+                    node('span', 'Giới hạn (phút)'),
+                    node('span', 'Thao tác', {class: 'rules-col-actions'}),
+                );
+                tableBox.append(head);
+
+                for (const row of visibleRows) {
+                    syncLimitAvailability(row);
+                    const tr = node('div', undefined, {class: 'rules-table-row'});
+                    const domCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Tên miền'});
+                    domCell.append(row.domain);
+                    const actCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Quy tắc'});
+                    actCell.append(row.action);
+                    const catCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Nhóm nội dung'});
+                    catCell.append(row.category);
+                    const limCell = node('div', undefined, {
+                        class: `rules-cell${row.action.value === 'allow' ? '' : ' field-disabled'}`,
+                        'data-label': 'Giới hạn (phút)',
+                    });
+                    limCell.append(row.daily_limit_seconds);
+                    const opsCell = node('div', undefined, {class: 'rules-cell-actions'});
+                    opsCell.append(row.remove);
+                    tr.append(domCell, actCell, catCell, limCell, opsCell);
+                    tableBox.append(tr);
+                }
+                holder.append(tableBox);
+            } else if (kind === 'app_group') {
+                const tableBox = node('div', undefined, {class: 'rules-table rules-table-groups'});
+                const head = node('div', undefined, {class: 'rules-table-head'});
+                head.append(
+                    node('span', 'Nhóm ứng dụng'),
+                    node('span', 'Giới hạn (phút/ngày)'),
+                    node('span', 'Thao tác', {class: 'rules-col-actions'}),
+                );
+                tableBox.append(head);
+                for (const row of visibleRows) {
+                    const tr = node('div', undefined, {class: 'rules-table-row'});
+                    const gCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Nhóm ứng dụng'});
+                    gCell.append(row.group);
+                    const lCell = node('div', undefined, {class: 'rules-cell', 'data-label': 'Giới hạn (phút/ngày)'});
+                    lCell.append(row.daily_limit_seconds);
+                    const opsCell = node('div', undefined, {class: 'rules-cell-actions'});
+                    opsCell.append(row.remove);
+                    tr.append(gCell, lCell, opsCell);
+                    tableBox.append(tr);
+                }
+                holder.append(tableBox);
             }
 
             if (kind === 'app') this.renderDetectedApps();
@@ -1022,7 +1201,7 @@ export class PolicyEditor {
             if (kind === 'domain' && row.domain && typeof row.domain.addEventListener === 'function') {
                 row.domain.addEventListener('input', () => renderDomainConflictsBanner());
             }
-            row.remove = kind === 'category' ? node('span', '') : node('button', 'Xóa', {type: 'button', class: 'btn-secondary'});
+            row.remove = kind === 'category' ? node('span', '') : node('button', 'Xóa', {type: 'button', class: 'btn-danger-ghost btn-sm'});
             row.remove.onclick = () => { rows.splice(rows.indexOf(row), 1); this.setDirty(true); redraw(); };
             rows.push(row);
         };
@@ -1060,8 +1239,8 @@ export class PolicyEditor {
         const tzEl = document.querySelector('#timezone');
         if (tzEl) tzEl.textContent = p.timezone;
         const stateText = result.published
-            ? `Đang áp dụng phiên bản ${p.policy_version}. Nhấn "Lưu & áp dụng" sau khi chỉnh sửa.`
-            : 'Đang hiển thị gợi ý mặc định cho trẻ 6–11 tuổi. Nhấn "Lưu & áp dụng" để kích hoạt trên thiết bị.';
+            ? (p.issued_at ? `Cập nhật gần nhất ${formatViDateTime(p.issued_at)}` : '')
+            : 'Đang dùng cấu hình mặc định 6–11 tuổi (chưa áp dụng)';
         const stateEl = document.querySelector('#policy-state');
         if (stateEl) stateEl.textContent = stateText;
         const stateAppsEl = document.querySelector('#policy-state-apps');

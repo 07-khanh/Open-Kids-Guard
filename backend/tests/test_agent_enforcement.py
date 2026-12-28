@@ -1259,6 +1259,12 @@ def test_ux07_app_inventory_discovers_running_and_installed_apps_safely_without_
     assert is_protected_system_executable("MpDefenderCoreService.exe") is True
     assert is_protected_system_executable("TrustedInstaller.exe", r"C:\Windows\servicing\TrustedInstaller.exe") is True
     assert is_protected_system_executable("VC_redist.arm64.exe", r"C:\ProgramData\Package Cache\{abc}\VC_redist.arm64.exe") is True
+    # Phase 4B: legacy Windows inbox stubs & VM guest utilities excluded without hiding legitimate Microsoft user apps.
+    for noise_exe in ("IEDIAGCMD.EXE", "IEXPLORE.EXE", "TabTip.exe", "wab.exe", "wabmig.exe",
+                      "StoreDesktopExtension.exe", "qemu-ga.exe", "vdagent.exe", "spice-webdavd.exe"):
+        assert is_protected_system_executable(noise_exe) is True, noise_exe
+    for user_ms_exe in ("msedge.exe", "winword.exe", "excel.exe", "code.exe", "notepad.exe", "mspaint.exe", "calc.exe"):
+        assert is_protected_system_executable(user_ms_exe) is False, user_ms_exe
     peek1 = collector.peek_if_changed(force=True)
     assert peek1 is not None
     # Still pending if mark_uploaded() was not called (transient upload failure must retry).

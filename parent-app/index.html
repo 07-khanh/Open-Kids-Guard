@@ -120,6 +120,29 @@
     </div>
   </div>
 
+  <!-- Hộp thoại thêm ứng dụng từ danh sách phát hiện trên máy con -->
+  <div id="add-app-modal-backdrop" class="modal-backdrop" hidden>
+    <div id="add-app-modal" class="modal-dialog modal-dialog-wide" role="dialog" aria-modal="true" aria-labelledby="add-app-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="add-app-modal-title">Thêm ứng dụng</h2>
+          <p class="section-sub">Chọn ứng dụng trên thiết bị của con để tạo quy tắc.</p>
+        </div>
+        <div class="modal-head-actions">
+          <button type="button" id="refresh-device-apps-btn" class="btn-secondary btn-sm">Làm mới</button>
+          <button id="add-app-modal-close" type="button" class="icon-close-btn" aria-label="Đóng hộp thoại thêm ứng dụng">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="detected-apps-strip" class="detected-apps-modal-body"></div>
+      <div class="modal-footer-bar">
+        <button type="button" id="add-app-rule-btn" class="btn-tertiary btn-sm">Nhập thủ công (nâng cao)</button>
+        <button type="button" id="add-app-modal-done" class="btn-secondary btn-sm">Đóng</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Giao diện chính hai cột sau khi đăng nhập -->
   <div id="workspace" class="app-shell" hidden>
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
@@ -478,98 +501,90 @@
             <!-- 4a. Ứng dụng -->
             <section id="apps-web-sub-apps" aria-label="Quản lý ứng dụng">
               <div class="section-head">
-                <div>
-                  <h2>Quản lý ứng dụng trên máy tính</h2>
-                  <p class="section-sub">Chọn trực tiếp ứng dụng đã phát hiện trên thiết bị để cho phép, chặn hoặc đặt giới hạn thời gian — hệ thống tự động nhận diện tệp an toàn.</p>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button type="button" id="refresh-device-apps-btn" class="btn-secondary">Làm mới danh sách</button>
-                  <button type="button" id="add-app-rule-btn" class="btn-secondary">+ Thêm thủ công (nâng cao)</button>
-                </div>
+                <h2>Quy tắc ứng dụng</h2>
+                <button type="button" id="open-add-app-modal-btn">+ Thêm ứng dụng</button>
               </div>
-              <div id="detected-apps-strip" class="detected-apps-box" hidden></div>
-              <div class="filter-bar" style="margin-bottom:12px;">
-                <label>Tìm ứng dụng<input id="app-search" type="search" placeholder="Tìm theo tên ứng dụng…"></label>
-                <label>Trạng thái
-                  <select id="app-action-filter">
-                    <option value="">Tất cả trạng thái</option>
-                    <option value="allow">Cho phép</option>
-                    <option value="ask">Cần xin phép</option>
-                    <option value="block">Chặn</option>
-                  </select>
-                </label>
-                <label>Nhóm ứng dụng
-                  <select id="app-group-filter">
-                    <option value="">Tất cả nhóm</option>
-                    <option value="study">Học tập</option>
-                    <option value="games">Trò chơi</option>
-                    <option value="entertainment">Giải trí</option>
-                    <option value="social">Mạng xã hội</option>
-                    <option value="other">Khác</option>
-                  </select>
-                </label>
+              <div class="toolbar-inline" role="search" aria-label="Tìm và lọc quy tắc ứng dụng">
+                <input id="app-search" type="search" placeholder="Tìm ứng dụng…" aria-label="Tìm ứng dụng" class="toolbar-search">
+                <select id="app-action-filter" aria-label="Lọc theo trạng thái quy tắc">
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="allow">Cho phép</option>
+                  <option value="ask">Cần xin phép</option>
+                  <option value="block">Chặn</option>
+                </select>
+                <select id="app-group-filter" aria-label="Lọc theo nhóm ứng dụng">
+                  <option value="">Tất cả nhóm</option>
+                  <option value="study">Học tập</option>
+                  <option value="games">Trò chơi</option>
+                  <option value="entertainment">Giải trí</option>
+                  <option value="social">Mạng xã hội</option>
+                  <option value="other">Khác</option>
+                </select>
               </div>
               <div id="app-rules"></div>
             </section>
 
             <!-- 4b. Website -->
             <div id="apps-web-sub-websites" class="panel-stack" hidden>
-              <section class="nt6-protected-card" aria-label="Trang học tập và an toàn luôn được phép">
-                <h3>Trang học tập &amp; an toàn luôn được phép</h3>
-                <p class="protected-desc">Các cổng hỗ trợ trẻ em, cứu hộ khẩn cấp và cổng trường học dưới đây luôn được ưu tiên mở và không thể bị chặn.</p>
-                <div class="protected-chips" aria-label="Các địa chỉ bảo vệ cố định">
-                  <span class="protected-chip">Tổng đài 111 · tongdai111.vn</span>
-                  <span class="protected-chip">Bộ GD&amp;ĐT · moet.gov.vn</span>
-                  <span class="protected-chip">Cứu hộ khẩn cấp · bocongan.gov.vn</span>
-                  <span class="protected-chip">Cuộc gọi khẩn cấp của hệ thống</span>
-                </div>
-                <label class="field-full" style="margin-top:10px;color:var(--success-ink);">Cổng trường học của con (mỗi dòng một tên miền)
-                  <textarea name="schools" required placeholder="moet.gov.vn&#10;truonghoc.edu.vn"></textarea>
-                </label>
-              </section>
-
-              <section aria-label="Tìm kiếm an toàn SafeSearch">
-                <div class="section-head">
-                  <div>
-                    <h2>Tìm kiếm an toàn (SafeSearch)</h2>
-                    <p class="section-sub">Tự động lọc kết quả tìm kiếm không phù hợp trên các công cụ tìm kiếm được hỗ trợ.</p>
-                  </div>
-                  <span class="badge badge-applied">Đang bật</span>
-                </div>
-                <div id="safesearch-status" class="safesearch-list"></div>
-              </section>
-
               <section aria-label="Quy tắc theo trang web">
                 <div class="section-head">
                   <div>
-                    <h2>Danh sách cho phép &amp; chặn trang web</h2>
-                    <p class="section-sub">Quy tắc áp dụng cho tên miền chính và toàn bộ tên miền con. Nếu có quy tắc riêng cho tên miền con, quy tắc chi tiết hơn sẽ được ưu tiên.</p>
+                    <h2>Quy tắc trang web</h2>
+                    <p class="section-sub">Áp dụng cho tên miền chính và tên miền con; quy tắc cụ thể hơn được ưu tiên.</p>
                   </div>
-                  <button type="button" id="add-domain-rule-btn" class="btn-secondary">+ Thêm trang web</button>
+                  <button type="button" id="add-domain-rule-btn">+ Thêm trang web</button>
                 </div>
-                <div class="filter-bar" style="margin-bottom:12px;">
-                  <label>Tìm trang web<input id="domain-search" type="search" placeholder="Ví dụ: youtube.com, khanacademy.org…"></label>
-                  <label>Trạng thái
-                    <select id="domain-action-filter">
-                      <option value="">Tất cả trạng thái</option>
-                      <option value="allow">Cho phép</option>
-                      <option value="ask">Cần xin phép</option>
-                      <option value="block">Chặn</option>
-                    </select>
-                  </label>
+                <div class="toolbar-inline" role="search" aria-label="Tìm và lọc quy tắc trang web">
+                  <input id="domain-search" type="search" placeholder="Tìm tên miền…" aria-label="Tìm trang web" class="toolbar-search">
+                  <select id="domain-action-filter" aria-label="Lọc theo trạng thái trang web">
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="allow">Cho phép</option>
+                    <option value="ask">Cần xin phép</option>
+                    <option value="block">Chặn</option>
+                  </select>
                 </div>
                 <div id="domain-rules"></div>
               </section>
+
+              <div class="web-secondary-grid">
+                <section class="safe-sites-card" aria-label="Trang học tập và an toàn luôn được phép">
+                  <div class="section-head" style="margin-bottom:10px;">
+                    <h2>Trang học tập &amp; an toàn</h2>
+                    <span class="badge badge-applied">Luôn mở</span>
+                  </div>
+                  <div class="safe-sites-block">
+                    <div class="safe-sites-label">Tài nguyên bảo vệ cố định (không thể chặn hoặc xóa)</div>
+                    <div class="protected-chips" aria-label="Các địa chỉ bảo vệ cố định">
+                      <span class="protected-chip">Tổng đài 111 · tongdai111.vn</span>
+                      <span class="protected-chip">Bộ GD&amp;ĐT · moet.gov.vn</span>
+                      <span class="protected-chip">Cứu hộ · bocongan.gov.vn</span>
+                      <span class="protected-chip">Cuộc gọi khẩn cấp</span>
+                    </div>
+                  </div>
+                  <label class="field-full" style="margin:10px 0 0;">Cổng trường học của con (mỗi dòng một tên miền)
+                    <textarea name="schools" required rows="3" placeholder="moet.gov.vn&#10;truonghoc.edu.vn"></textarea>
+                  </label>
+                </section>
+
+                <section aria-label="Tìm kiếm an toàn SafeSearch">
+                  <div class="section-head" style="margin-bottom:10px;">
+                    <h2>Tìm kiếm an toàn (SafeSearch)</h2>
+                    <span class="badge badge-applied">Đang bật</span>
+                  </div>
+                  <p class="section-sub" style="margin:0 0 10px;">Tự động lọc kết quả tìm kiếm không phù hợp trên các công cụ được hỗ trợ.</p>
+                  <div id="safesearch-status" class="safesearch-list"></div>
+                </section>
+              </div>
             </div>
 
             <!-- 4c. Nhóm nội dung -->
             <section id="apps-web-sub-categories" aria-label="Lọc theo 6 nhóm nội dung" hidden>
               <div class="section-head">
                 <div>
-                  <h2>Quy tắc theo nhóm nội dung</h2>
-                  <p class="section-sub">Cài đặt mặc định phù hợp với trẻ 6–11 tuổi. Giới hạn phút/ngày áp dụng khi chọn "Cho phép" và có tiện ích trình duyệt kết nối.</p>
+                  <h2>Nhóm nội dung trang web</h2>
+                  <p class="section-sub">Giới hạn phút/ngày áp dụng khi chọn “Cho phép” và có tiện ích trình duyệt kết nối.</p>
                 </div>
-                <button type="button" id="reset-categories-6-11" class="btn-secondary">Khôi phục mặc định 6–11 tuổi</button>
+                <button type="button" id="reset-categories-6-11" class="btn-secondary btn-sm">Khôi phục mặc định 6–11 tuổi</button>
               </div>
               <div id="category-rules"></div>
             </section>

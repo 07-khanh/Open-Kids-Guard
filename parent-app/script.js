@@ -72,6 +72,10 @@ const deleteChildNameEl = document.querySelector('#delete-child-name');
 const profileModalBackdrop = document.querySelector('#profile-modal-backdrop');
 const profileModalClose = document.querySelector('#profile-modal-close');
 const profileListEl = document.querySelector('#profile-list');
+const addAppModalBackdrop = document.querySelector('#add-app-modal-backdrop');
+const addAppModalClose = document.querySelector('#add-app-modal-close');
+const addAppModalDone = document.querySelector('#add-app-modal-done');
+const openAddAppModalBtn = document.querySelector('#open-add-app-modal-btn');
 const pinModalBackdrop = document.querySelector('#pin-modal-backdrop');
 const pinModalTitle = document.querySelector('#pin-modal-title');
 const pinModalClose = document.querySelector('#pin-modal-close');
@@ -335,8 +339,39 @@ document.querySelectorAll('[data-quota-field]').forEach(btn => {
     });
 });
 
-// Section-level Add Rule buttons
-document.querySelector('#add-app-rule-btn')?.addEventListener('click', () => editor.addRule('app'));
+// Section-level Add Rule buttons & Dedicated Add Application Modal
+function openAddAppModal() {
+    if (!addAppModalBackdrop) {
+        editor.addRule('app');
+        return;
+    }
+    if (!device.value) {
+        message('Hãy chọn thiết bị trước khi thêm ứng dụng.', 'warning');
+        return;
+    }
+    addAppModalBackdrop.hidden = false;
+    editor.renderDetectedApps();
+    if (!latestDeviceApps.length) {
+        loadDeviceApps();
+    }
+    addAppModalBackdrop.querySelector('#inventory-app-search')?.focus?.();
+}
+
+function closeAddAppModal() {
+    if (!addAppModalBackdrop) return;
+    addAppModalBackdrop.hidden = true;
+}
+
+openAddAppModalBtn?.addEventListener('click', openAddAppModal);
+addAppModalClose?.addEventListener('click', closeAddAppModal);
+addAppModalDone?.addEventListener('click', closeAddAppModal);
+addAppModalBackdrop?.addEventListener('click', event => {
+    if (event.target === addAppModalBackdrop) closeAddAppModal();
+});
+document.querySelector('#add-app-rule-btn')?.addEventListener('click', () => {
+    closeAddAppModal();
+    editor.addRule('app');
+});
 document.querySelector('#refresh-device-apps-btn')?.addEventListener('click', () => run(async () => {
     if (!device.value) throw Error('Hãy chọn thiết bị trước.');
     message('Đang yêu cầu thiết bị cập nhật danh sách ứng dụng…', 'info');
@@ -1179,6 +1214,8 @@ if (scriptWarning) scriptWarning.hidden = true;
 document.querySelector('#logout').onclick = () => run(async () => {
     setSidebarOpen(false);
     closeProfileModal();
+    closeAddAppModal();
+    closePinModal();
     closeBindingView({restoreWorkspace: false});
     await api.logout();
     cachedRemoteChildOrigin = '';
@@ -1296,7 +1333,11 @@ document.querySelector('#new-child').onsubmit = event => {
 
 document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
-        if (profileModalBackdrop && !profileModalBackdrop.hidden) {
+        if (addAppModalBackdrop && !addAppModalBackdrop.hidden) {
+            closeAddAppModal();
+        } else if (pinModalBackdrop && !pinModalBackdrop.hidden) {
+            closePinModal();
+        } else if (profileModalBackdrop && !profileModalBackdrop.hidden) {
             closeProfileModal();
         } else if (sidebarEl?.classList.contains('is-open')) {
             setSidebarOpen(false);

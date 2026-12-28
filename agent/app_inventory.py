@@ -80,13 +80,10 @@ PROTECTED_SYSTEM_EXECUTABLES = frozenset({
     'lockapp.exe',
     'logonui.exe',
     # Windows Defender, servicing, IME, and browser updater/runtime helpers
-    'msmpeng.exe',
     'mpdefendercorservice.exe',
     'mpdefendercoreService.exe'.lower(),
     'nissrv.exe',
     'defendersessionhelper.exe',
-    'securityhealthservice.exe',
-    'securityhealthsystray.exe',
     'trustedinstaller.exe',
     'tiworker.exe',
     'textinputhost.exe',
@@ -94,8 +91,33 @@ PROTECTED_SYSTEM_EXECUTABLES = frozenset({
     'microsoftedgeupdate.exe',
     'microsoftstartfeedprovider.exe',
     'widgetboard.exe',
-    'widgets.exe',
     'crossdeviceresume.exe',
+    # Legacy Windows inbox stubs, touch keyboard/IME, address book & Store extension helpers
+    'iediagcmd.exe',
+    'iexplore.exe',
+    'ie4uinit.exe',
+    'ieinstal.exe',
+    'tabtip.exe',
+    'tabtip32.exe',
+    'wab.exe',
+    'wabmig.exe',
+    'storedesktopextension.exe',
+    'mip.exe',
+    'migwiz.exe',
+    'mshta.exe',
+    # VM guest utilities & virtualization background daemons
+    'qemu-ga.exe',
+    'vdagent.exe',
+    'vdservice.exe',
+    'spice-webdavd.exe',
+    'blnsvr.exe',
+    'vmtoolsd.exe',
+    'vmwaretray.exe',
+    'vmwareuser.exe',
+    'vboxservice.exe',
+    'vboxtray.exe',
+    'prl_tools.exe',
+    'prl_cc.exe',
 })
 
 KNOWN_FRIENDLY_NAMES = {
@@ -139,10 +161,12 @@ def is_protected_system_executable(process_name: str, exe_path: str | None = Non
         return True
     if name.startswith('unins') and name.endswith('.exe'):
         return True
+    if name.endswith('desktopextension.exe') or name.endswith('backgroundtaskhost.exe'):
+        return True
     if exe_path:
         norm = str(exe_path).replace('/', '\\').lower()
-        # Exclude core Windows OS, servicing, SystemApps, Defender, and installer Package Cache binaries
-        # except user-facing utilities like notepad/mspaint/calc.
+        # Exclude core Windows OS, servicing, SystemApps, Defender, legacy IE/Mail/Ink stubs,
+        # VM guest tool folders, and installer Package Cache binaries except user-facing utilities.
         protected_dirs = (
             '\\windows\\system32\\',
             '\\windows\\syswow64\\',
@@ -151,6 +175,14 @@ def is_protected_system_executable(process_name: str, exe_path: str | None = Non
             '\\windows\\systemapps\\',
             '\\programdata\\microsoft\\windows defender\\',
             '\\programdata\\package cache\\',
+            '\\internet explorer\\',
+            '\\common files\\microsoft shared\\ink\\',
+            '\\windows mail\\',
+            '\\qemu-ga\\',
+            '\\spice guest tools\\',
+            '\\virtio-win\\',
+            '\\vmware\\vmware tools\\',
+            '\\virtualbox guest additions\\',
         )
         if any(seg in norm for seg in protected_dirs):
             if name not in {'notepad.exe', 'mspaint.exe', 'calc.exe', 'write.exe', 'wordpad.exe'}:
