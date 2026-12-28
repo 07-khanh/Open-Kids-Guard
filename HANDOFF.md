@@ -1,0 +1,686 @@
+# OpenGuard Kids (OGK) — Final Remediation Handoff
+
+**Updated:** 2026-12-28  
+**Purpose:** Transfer the remaining post-manual-test remediation to a teammate and their coding agent without relying on the previous agent's conversation history.
+
+## 0. Handoff baseline, status and context recovery
+
+- Repository: OpenGuard Kids / MMT-Project.
+- Source branch: `feature/setup-onboarding`.
+- Handoff source baseline: `0cf5999dfbf74de87ecade4bfecc72a7a3ac021b` (pushed to `origin/feature/setup-onboarding`).
+- Original developer's remote: `https://github.com/07-khanh/Open-Kids-Guard.git`.
+- Upstream: `git@github.com:huynhyesen/MMT-Project.git`.
+- Latest manually tested artifact source: `2dc6706`. This differs from the handoff source baseline: commit `0cf5999` records verification evidence in documentation.
+- Latest development milestone: Phase 8B.2 of the onboarding overhaul.
+- The previous developer reports the working tree was clean and the branch pushed before preparing this handoff. Verify the current state rather than assuming it remains unchanged.
+- This is a feature-frozen student project in the final remediation and submission-preparation stage. The explicitly listed mandatory UX fixes, including UX-07, are in scope; unrelated feature additions are not.
+- The backlog below was originally prepared after the manual acceptance session but was **not sent to the previous coding agent for implementation**. No fix in this new backlog is claimed complete solely by its inclusion here. Check the current code and Git history for any subsequent independent fixes.
+
+### 0.1 Verification status and distinction between evidence sources
+
+The recorded Phase 8B.2 build and non-destructive verification at `2dc6706` reported PASS for staged SHA-256 checks, HTTPS and real download checks, Parent PIN success and LAN links, headless Edge initial connection and stale-origin recovery, website blocking, and a targeted TLS-reset stability check (50 HTTPS requests and 30 abrupt resets, with no reported errors or lingering CLOSE_WAIT sockets).
+
+The baseline documentation still marked interactive desktop acceptance NOT TESTED when it was written. The **subsequent** user-reported interactive manual session on two Windows ARM64 UTM VMs observed both successful flows (Section 7) and the defects/usability findings in Sections 3–6. These newer observations supplement the older documentation; they do not constitute a complete PASS of interactive acceptance.
+
+- **MT-09:** P0 release blocker observed when changing Windows accounts; root cause and fix not yet verified.
+- **F-P0-05:** Native Windows 10/11 AMD64 release gate remains OPEN. ARM64 UTM and headless browser verification cannot close it.
+- The earlier Inno Setup `READYLABEL1` build failure was fixed in `2dc6706` by using `WizardForm.ReadyLabel.Caption`; do not treat it as a newly open manual-test defect without fresh evidence.
+- The earlier `test_v1_dashboards.py::test_reports_household_zone_and_dst_interval_split` failure was reported outside Phase 8B.1 scope. Check its status during appropriate regression verification; do not misclassify it as a newly confirmed manual-test failure or assume it is still failing.
+- The findings intentionally retain their original identifiers. MT-07 is not present in the provided report; do not invent it.
+
+### 0.2 Minimal context recovery
+
+Read repository instructions before editing:
+
+1. `AGENTS.md` — applicable agent instructions.
+2. `SPEC.md` — required system behavior and submission scope.
+3. `PROGRESS.md` — project status and unresolved gates.
+4. `docs/onboarding-overhaul.md` — prioritize the latest Phase 8B.2 evidence, native AMD64 gate (Section 8), and interactive verification checklist.
+
+Read other documentation on demand, as relevant to the current issue:
+
+- `agent/SERVICE.md`, `agent/ENFORCEMENT.md`, `agent/DNS.md`
+- `docs/offline-and-timing.md`, `docs/v1-dashboards-and-reports.md`, `docs/extension-navigation-blocking.md`
+- `docs/auth-and-trust.md`, `docs/lifecycle-and-release.md`
+- `docs/windows-acceptance.md`, `docs/windows-amd64-handoff.md`, `docs/windows-development.md`
+- `DESIGN.md`, `PRIVACY.md`, `AUDIT.md`, `README.md`, and applicable shared contracts.
+
+Do not conduct another comprehensive audit, read every historical document upfront, or generate a second roadmap. Recover the minimum context required for the current phase, use targeted searches and tests, and keep reports concise. Treat older commit references in historical documents as historical, not as the handoff baseline. Check the actual code and evidence when documentation is stale.
+
+### 0.3 Git and team workflow
+
+- Fetch the shared branch, confirm the handoff baseline is in its ancestry, and check the working tree before creating a dedicated branch (suggested: `fix/post-manual-acceptance`).
+- If the remote contains newer commits, inspect the differences and coordinate with the team; do not reset or overwrite them.
+- Keep each logically related fix separately committed. Do not force-push, merge into main, or overwrite teammate changes without coordination.
+- Update this handoff and the existing relevant documentation with actual results and commit IDs. Reuse existing progress and acceptance records instead of generating redundant reports.
+- Begin with **Phase 1 only**. Continue to later phases only after the preceding phase's required verification and the teammate/developer's approval. If the necessary Windows environment or evidence is unavailable, report the blocker and provide specific manual verification steps rather than claiming a PASS.
+
+## Post-manual acceptance remediation report
+
+The previous developer completed an extensive manual acceptance testing session on two Windows ARM64 UTM virtual machines using the verified build from commit `2dc6706`. Most core functionality worked in that session. The report revealed one critical release blocker, several reliability and reporting issues, and multiple UX problems.
+
+The following sections preserve the original remediation instructions, observed symptoms, acceptance criteria, exclusions and phase order. Investigate these findings and remediate them without introducing regressions or weakening the existing security architecture.
+
+## 1. Working principles
+
+Before changing code:
+
+- Inspect the current branch, working tree, recent commits, relevant architecture, existing tests, and remediation documentation using the targeted context-recovery approach in Section 0.
+- Verify that the tested artifacts correspond to the reported source revision.
+- Integrate these findings into the existing remediation tracker or onboarding documentation. Do not create unnecessary duplicate Markdown documents.
+- Treat the following findings as observed behavior, not as confirmed root causes.
+- Reproduce issues and trace their actual execution paths before implementing fixes.
+- Do not perform broad refactoring unrelated to the findings.
+- Preserve existing security guarantees, privacy boundaries, cryptographic verification, policy semantics, and user-facing visual identity.
+- Add regression tests for every functional fix.
+- Make small, independently verifiable commits.
+- Do not reset, reinstall, unpair, or delete existing VM data before collecting relevant diagnostic evidence.
+- Do not mark an issue as resolved solely because unit tests pass.
+
+For UX changes:
+
+- Design for ordinary parents and children, not developers or system administrators.
+- Keep technical complexity behind the interface whenever possible.
+- Preserve the existing design system, terminology, colors, and component consistency across Parent Web, Child Web, Windows dialogs, Tray Companion, and Browser Extension.
+- Avoid unnecessary changes to existing layouts.
+- Distinguish required controls from advanced technical controls.
+- Do not merely add documentation for a workflow that should be simplified through implementation.
+
+## 2. Test environment
+
+Parent VM:
+
+- Hostname: `WIN-OGK-SERVER`
+- IPv4: `192.168.64.3`
+- Windows ARM64
+- OGK Server port: `8008`
+
+Child VM:
+
+- Hostname: `WIN-PVDT5LE5C5D`
+- IPv4: `192.168.64.2`
+- Windows ARM64
+- Existing administrator account: `khanh` (verify)
+- Newly created standard account: `OGKChild`
+
+Tested artifact revision: `2dc6706`. These are the original developer's test VMs, not guaranteed to be available to a teammate. If unavailable, use equivalent isolated Windows test environments and accounts, record the actual environment, and coordinate any remaining required verification. Do not treat the listed hostnames, IPs, or port as universal defaults.
+
+The previous cleanup preserved backups under `C:\Temp\ogk-clean-backup-20261228\`.
+
+## 3. P0 — MT-09: Agent Service stops when switching Windows accounts
+
+### Observed behavior
+
+This is the highest-priority release blocker.
+
+The Agent worked normally during extensive testing under the original administrator account.
+
+A separate Standard User account, `OGKChild`, was subsequently created to simulate the intended real-world deployment.
+
+After switching to this account, the Agent appeared absent.
+
+PowerShell confirmed:
+
+```
+Name      : OGKAgentService
+State     : Stopped
+StartMode : Auto
+StartName : LocalSystem
+ExitCode  : 0
+```
+
+Switching back to the administrator account did not restore the service.
+
+The service was manually restarted under the administrator account. After switching to the Standard User account again, the service was stopped.
+
+The Windows System event log query returned event 7045, confirming that the service had been installed as an automatically starting LocalSystem service. This does not establish the cause of the subsequent stop.
+
+### Expected behavior
+
+The Agent Service must remain active independently of interactive Windows user sessions.
+
+Installing OGK under an administrator account must protect the intended standard user account without requiring another Agent installation or administrator privileges for the child.
+
+### Investigation requirements
+
+Inspect and instrument, where necessary:
+
+- Windows Service entry point and lifecycle.
+- Service shutdown and stop paths.
+- Windows session change notifications.
+- Fast User Switching.
+- Logon, logoff, disconnect, reconnect, lock, and unlock handling.
+- Active console session selection.
+- Tray Companion creation and termination.
+- Child process supervision.
+- IPC lifecycle and session-specific IPC resources.
+- Exceptions triggered by user profile changes.
+- Resources that incorrectly depend on the installer account's environment or profile.
+- Service recovery configuration.
+- Potential duplicate-process or single-instance locking conflicts.
+- Policy enforcement and usage accounting across user sessions.
+
+Determine whether the service is intentionally stopping, silently exiting, crashing, or being stopped by another component.
+
+Collect evidence from Windows Event Logs, OGK logs, service state, process state, and before/after session transitions.
+
+### Required fix
+
+- Decouple the Windows Service lifecycle from Tray Companion lifecycle.
+- Ensure interactive-session changes cannot terminate the core service.
+- Ensure the appropriate child-facing companion starts in the intended interactive session.
+- Do not grant elevated privileges to the child-facing companion.
+- Maintain existing filesystem ACLs, IPC authorization, and protected machine-level state.
+- Ensure enforcement remains active during session transitions.
+- Ensure usage accounting does not reset or double-count due to multiple sessions.
+- Configure appropriate recovery for unexpected service failures, while also fixing the underlying cause.
+- Preserve legitimate authorized uninstall and maintenance flows.
+- Keep all monitoring transparent and within the existing privacy model.
+
+Do NOT resolve this by making the child an administrator, installing a separate service for every user, disabling security checks, or merely adding a restart loop that hides the underlying defect.
+
+### Native Windows acceptance criteria
+
+Verify using the actual administrator and `OGKChild` accounts:
+
+1. Service starts after installation or authorized start.
+2. Service remains running when switching from Administrator to Standard User.
+3. Service remains running when switching back.
+4. Service survives repeated account switches.
+5. Service survives normal logoff and login.
+6. Service survives Windows reboot.
+7. Companion appears in the intended child session.
+8. Website blocking remains operational.
+9. Application blocking remains operational.
+10. Time enforcement and scheduled restrictions remain operational.
+11. Usage and policy state remain intact.
+12. Telemetry continues to synchronize.
+13. Standard User cannot stop, uninstall, or modify the protected Agent without authorization.
+14. Authorized administrator maintenance still works.
+
+Record the evidence for each result.
+
+## 4. P1 — Reliability and functional backlog
+
+The following issues must be tracked, but should not be implemented until MT-09 is resolved and verified and Phase 2 is approved.
+
+### MT-08: Extension does not automatically reconnect
+
+Observed after restarting Windows and previously after browser restarts.
+
+The Extension requires manual reconnection from the child portal.
+
+Expected:
+
+- Restore valid persisted connection state after browser or Windows restart.
+- Handle MV3 Service Worker restarts correctly.
+- Automatically resume synchronization when the server becomes reachable.
+- Preserve valid offline policy enforcement.
+- Require user intervention only when authorization is genuinely expired, revoked, or invalid.
+- Clearly distinguish online protection, offline cached protection, synchronization, and disconnected states.
+
+Do not weaken token expiration, revocation, TLS validation, or origin restrictions.
+
+### MT-02: Extension context invalidated
+
+The browser extension error page reported:
+
+```
+Uncaught Error: Extension context invalidated
+```
+
+The stack trace pointed to `pulse.js`, approximately line 4:
+
+```
+chrome.runtime.sendMessage({ type: "pulse" }).catch(() => {});
+```
+
+Investigate synchronous exceptions as well as Promise rejections.
+
+Ensure stale content scripts stop their timers when the Extension context becomes invalid. Preserve the privacy-minimal timing-only behavior.
+
+Test extension reload, update, disable/enable, browser restart, stale tabs, and worker lifecycle transitions.
+
+### MT-03: Uninstall lifecycle failure
+
+During cleanup, `install-windows.ps1 -Mode Uninstall` invoked headless maintenance uninstall, which removed `OGKAgentService`.
+
+The script then called `Stop-AgentServiceAndProcesses`, whose `WaitForStatus` failed because the service no longer existed.
+
+The script exited with code 1.
+
+Make the uninstall lifecycle idempotent and robust to an already stopped or already removed service.
+
+Preserve authorized uninstall requirements and existing cleanup guarantees.
+
+### MT-01: Intermittent Agent installer download failure
+
+Edge occasionally reported:
+
+```
+Couldn't download — Network issue
+```
+
+The same ARM64 installer subsequently downloaded successfully, and its SHA-256 matched the verified artifact.
+
+Investigate server download handling, connection interruption, response headers, content length, streaming, and any relevant timeout behavior.
+
+Distinguish network download failures from Microsoft SmartScreen reputation warnings.
+
+Do not bypass SmartScreen, disable browser security, or bypass certificate verification as a permanent solution.
+
+## 5. P1 — Reporting and notification correctness
+
+### MT-04: Inflated website block counts
+
+Observed counts included:
+
+- 304 website blocks after a small number of manual attempts.
+- Later, 349 blocks for `example.com`.
+- 40 blocks for `wikipedia.org`.
+
+Investigate whether the report aggregates raw DNS queries, retries, A/AAAA lookups, speculative connections, extension navigation blocks, or duplicate telemetry events.
+
+Requirements:
+
+- Distinguish DNS-level blocked requests from confirmed browser navigation blocks.
+- Do not represent raw DNS queries as intentional visits by the child.
+- Avoid accidental double-counting across Agent and Extension.
+- Preserve accurate technical counters where useful.
+- Use documented aggregation and deduplication semantics.
+- Clearly label metrics in the parent UI.
+- Do not introduce browsing-history collection, page-content inspection, keystroke monitoring, or other invasive tracking.
+
+### MT-05: Premature block notifications during browser autocomplete
+
+A native OGK block popup appeared while Edge was suggesting `example.com` in the address bar, before Enter was pressed.
+
+This is consistent with speculative DNS resolution, although the exact execution path needs verification.
+
+Do not disable DNS protection.
+
+Instead:
+
+- Separate network-level enforcement from intrusive user-facing notifications.
+- Avoid disruptive popups triggered solely by DNS prefetch or retry traffic where intentional navigation cannot be established.
+- Prefer browser block pages for confirmed browser navigation when the Extension is available.
+- Use appropriately aggregated, non-intrusive fallback notifications for DNS-only protection.
+- Avoid duplicate native popups and browser block pages for the same action.
+- Preserve protection when the browser Extension is disabled.
+
+Do not attempt to infer user intent through invasive browser monitoring.
+
+### MT-06: Delayed application block reporting
+
+PuTTY and its renamed copy were successfully blocked, but the parent report initially showed only Notepad.
+
+Several minutes later, the report displayed:
+
+- `test-app.exe`: 4 blocks.
+- `putty.exe`: 3 blocks.
+- `Notepad.exe`: 1 block.
+
+This is delayed synchronization, not confirmed event loss.
+
+Investigate batching intervals, upload scheduling, report refresh behavior, server caching, and UI freshness.
+
+Aim for reasonable bounded reporting latency, preferably within 10–30 seconds while online if compatible with the existing architecture.
+
+Preserve offline queues, retry behavior, bounded resource usage, and deduplication.
+
+Expose meaningful last synchronization information where appropriate.
+
+## 6. P2 — Mandatory UX improvements
+
+### UX-01 and UX-02: Notification presentation
+
+Remove visible aggregation suffixes such as `×2`, `×5`, and similar counters from child-facing notifications.
+
+Preserve necessary internal aggregation and anti-spam behavior.
+
+Do not show historical blocked websites in unrelated notifications, especially time-limit and schedule notifications.
+
+Use event-specific notification layouts and titles.
+
+The notification should focus only on the current event and the actions relevant to the child.
+
+### UX-03 and UX-12: Clear, child-friendly wording
+
+Replace generic technical titles such as “Thông báo từ OGK-Agent” with event-specific wording.
+
+Prefer friendly application names over raw executable filenames where reliable.
+
+Avoid redundant descriptions of the parent as the rule source.
+
+Distinguish explicit website denial, category-based restrictions, exhausted app time, exhausted total time, and schedule restrictions.
+
+Do not invent a reason that differs from the actual policy decision.
+
+Provide direct access to the appropriate request flow where supported.
+
+### UX-04: Timezone consistency
+
+Native notification history appeared to display UTC timestamps while the browser and Windows desktop displayed local Vietnamese time.
+
+Verify serialization and presentation.
+
+Keep canonical timestamps internally where appropriate, but consistently convert human-facing timestamps to the intended local timezone.
+
+Test date boundaries and timezone conversion.
+
+### UX-05: False-positive website request flow
+
+When a child opens the request flow from a blocked website, the blocked domain should be carried into the request as a structured field.
+
+The parent should not have to manually extract the domain from the child's free-text explanation.
+
+Validate and normalize domains server-side.
+
+Clearly show what domain and subdomains will be allowed before confirmation.
+
+Do not require the parent to re-enter information that OGK already knows.
+
+### UX-06: Overlapping domain rules
+
+The parent had these two rules:
+
+- `wikipedia.org`: Block.
+- `www.wikipedia.org`: Allow.
+
+The `www` domain was accessible. After removing the explicit allow rule, all tested domains were blocked correctly.
+
+This is not a confirmed domain matching defect.
+
+Explain rule precedence and overlapping rules in the UI.
+
+Show a contextual warning when parent-domain and subdomain rules conflict.
+
+Preserve intentional exceptions and existing policy priority semantics.
+
+Ensure DNS Agent and Extension decisions remain consistent.
+
+### UX-07: Eliminate mandatory manual executable filename and SHA-256 entry
+
+**This is a mandatory product usability requirement, not an optional enhancement.**
+
+The current application rule creation workflow requires parents to manually enter a Windows executable filename and calculate a SHA-256 hash.
+
+This is unsuitable for the intended non-technical users.
+
+The parent should not need to understand executable filenames, process names, application installation paths, hashing algorithms, or PowerShell.
+
+Do not address this problem by merely adding instructions explaining how to calculate SHA-256.
+
+Redesign the normal application rule creation workflow so that the Agent performs technical application identification automatically.
+
+#### Expected parent workflow
+
+1. Select the child's device.
+2. Open application management.
+3. Search or browse the applications detected on that device.
+4. Select an application using its friendly display name and icon where available.
+5. Choose Allow or Block.
+6. Optionally configure an individual daily time limit or application group.
+7. Save and apply.
+
+No manual executable filename or SHA-256 entry should be required during this normal workflow.
+
+#### Application discovery and inventory
+
+- Inspect and reuse existing application inventory, process observation, application usage metadata, and executable identification mechanisms before adding new infrastructure.
+- Support discovering applications on the child's computer, including newly installed or newly detected applications.
+- Obtain the executable filename and calculate SHA-256 automatically on the Agent side.
+- Perform hashing efficiently, with appropriate bounded caching and invalidation when files change.
+- Present friendly application names, icons, and relevant identification information where reliably available.
+- Avoid exposing unnecessary private file paths or unrelated filesystem contents.
+- Avoid collecting sensitive process arguments, document names, window titles, or other information outside the existing privacy model.
+- Do not upload executable files merely to identify applications.
+- Scope discovered applications to the correct paired device.
+- Clearly distinguish applications that are available, newly detected, unavailable, or changed.
+
+#### Parent interface
+
+- Provide a searchable list of detected applications.
+- Reuse the existing OGK design system.
+- Make rule creation understandable without requiring technical knowledge.
+- Display useful loading, empty, offline, and synchronization states.
+- Allow parents to request an application inventory refresh where appropriate.
+- Avoid duplicate entries for identical application identities.
+- Integrate detected application selection into the existing application management workflow rather than creating unnecessary separate interfaces.
+- Keep executable filename and SHA-256 details within an optional advanced section.
+- Manual rule creation can remain available for technical users, but it must not be the default or mandatory workflow.
+
+#### Security and policy semantics
+
+Automatic identification must preserve, not replace, existing security guarantees.
+
+- Maintain SHA-256-based identification and enforcement when an executable is renamed.
+- Do not fall back to unverified filename-only identification simply to simplify the interface.
+- Ensure application identity metadata originates from the authorized paired Agent and follows existing authentication and integrity requirements.
+- Validate application rule creation on the server.
+- Prevent cross-device and cross-profile identity confusion.
+- Handle application updates, changed hashes, legitimate versions, and replaced executables explicitly.
+- Document the intended policy behavior when an application changes identity.
+- Do not silently broaden allow rules or weaken an existing block when an application is updated.
+- Preserve the intended child-versus-administrator privilege boundary.
+- Keep protected system and essential components safe from inappropriate rule creation under the existing policy model.
+
+#### Acceptance criteria
+
+Using a fresh parent account and a paired child device:
+
+1. Install or launch PuTTY on the child computer.
+2. OGK detects the application and presents it in the parent's application management interface.
+3. The parent selects PuTTY and creates a block rule without entering any executable filename or SHA-256 hash.
+4. The Agent automatically supplies the required application identity.
+5. PuTTY is successfully blocked.
+6. A renamed copy with the same SHA-256 remains blocked.
+7. The parent can allow PuTTY again without manual technical input.
+8. The parent can configure an individual time limit for PuTTY using the same simple workflow.
+9. Offline, stale inventory, changed application identity, and synchronization states are handled clearly.
+10. Existing manually created rules remain compatible.
+11. Existing security and privacy requirements remain satisfied.
+
+A non-technical parent must be able to manage application rules end-to-end without opening PowerShell, Command Prompt, Task Manager, or File Explorer.
+
+### UX-08: Application identity in reports
+
+The original `putty.exe` and renamed copy `test-app.exe` had the same SHA-256 and were correctly blocked.
+
+However, they appeared as separate applications in the aggregate report.
+
+Where reliable identity information exists:
+
+- Group matching binaries by application identity or SHA-256.
+- Use a recognizable application display name in the aggregate report.
+- Preserve actual observed executable names in appropriate diagnostic details.
+- Maintain accurate total block counts.
+
+Avoid incorrectly merging unrelated applications or assuming that different legitimate versions always have identical hashes.
+
+Coordinate the implementation with UX-07 so that application discovery, rule creation, enforcement, and reporting use compatible identity semantics.
+
+### UX-09: Scheduled restriction warnings
+
+Changing the schedule to exclude the current time locked the child session immediately.
+
+Enforcement worked correctly, and opening the schedule restored access.
+
+Improve advance warnings for scheduled restrictions.
+
+Consider a short, clearly communicated save-work grace period for ordinary schedule changes, subject to the intended policy semantics.
+
+Preserve explicit immediate-lock behavior.
+
+Do not introduce repeatable grace-period bypasses or weaken enforcement.
+
+### UX-10: Onboarding friction
+
+Review the HTTPS trust setup and Extension installation experience.
+
+- Make certificate verification instructions understandable and concise.
+- Preserve explicit certificate fingerprint verification and trusted certificate installation.
+- Clarify why the initial browser privacy warning appears and how the intended secure onboarding flow resolves it.
+- Avoid unnecessary console windows behind graphical setup guides.
+- Reduce repetitive instructions across the installer, `/kids/`, and child portal while keeping security-critical steps clear.
+- Ensure instructions are understandable to ordinary parents.
+- Prefer the already bundled browser extension directory when appropriate to avoid unnecessary downloads and extraction steps.
+
+Do not remove security-critical verification steps merely to reduce friction.
+
+### UX-11: Architecture-specific installer selection
+
+The Windows download page described the ARM64 installer as recommended for most Windows computers.
+
+Correct architecture labeling and provide appropriate installer selection.
+
+Do not label an ARM64 artifact as a universal Windows installer.
+
+Verify native x64 independently before claiming x64 release readiness.
+
+## 7. Previously successful manual tests — preserve these behaviors
+
+The following flows worked during manual testing on Windows ARM64:
+
+- Server installation and setup wizard.
+- LAN access.
+- HTTPS certificate verification and trust setup.
+- Agent installer download with matching SHA-256.
+- Agent installation and device pairing.
+- Child PIN creation and login.
+- Extension installation and initial connection.
+- Explicit website blocking and unblocking.
+- False-positive requests and parental approval.
+- Daily screen-time enforcement.
+- One-minute warning and automatic Windows session locking.
+- Continued enforcement after login.
+- Additional-time requests and approval.
+- Schedule enforcement and restoration.
+- Application blocking and unblocking.
+- SHA-256-based enforcement after executable renaming.
+- Per-application time limits.
+- Offline enforcement when the Server is unavailable.
+- Core protection when the browser Extension is disabled.
+- Most reboot-persistence checks.
+
+Do not regress these flows.
+
+These observations do not replace automated regression coverage, native x64 verification, or full release acceptance testing.
+
+## 8. Findings that must NOT be misclassified as confirmed OGK defects
+
+### HTTP 400 for example.com
+
+The same HTTP 400 and HTTPS issue occurred on both the child and parent VMs.
+
+`www.example.com` remained accessible.
+
+No sufficient evidence establishes OGK as the cause.
+
+Do not modify the DNS filtering implementation solely to address this observation.
+
+### Wikipedia subdomain exception
+
+The `www.wikipedia.org` accessibility issue was caused by an existing explicit Allow rule overlapping with the parent-domain Block rule.
+
+After removing the Allow rule, the domain was blocked.
+
+Do not change working subdomain precedence semantics without a documented reason.
+
+### SmartScreen warnings
+
+The installer was successfully downloaded and verified against its expected SHA-256 despite SmartScreen warnings.
+
+Treat signing and reputation as distribution concerns, not as evidence of a broken installer.
+
+### Missing Extension in a new Windows user profile
+
+Browser extensions are generally installed per browser profile.
+
+The absence of an Extension in a newly created Windows account is not itself evidence of a failure in machine-level Agent protection.
+
+The separate Agent Service stopping issue remains critical.
+
+### Delayed PuTTY report
+
+The events eventually appeared.
+
+Investigate synchronization delay rather than assuming permanently lost telemetry.
+
+## 9. Execution plan
+
+### Phase 1 — Critical Windows Service remediation
+
+- MT-09.
+- Verify on the actual Administrator and Standard User accounts.
+- Verify protection and privilege boundaries.
+
+### Phase 2 — Runtime and installer reliability
+
+- MT-08.
+- MT-02.
+- MT-03.
+- MT-01.
+
+### Phase 3 — Reporting and notification correctness
+
+- MT-04.
+- MT-05.
+- MT-06.
+- UX-04.
+- The reporting portion of UX-08.
+
+Coordinate application identity changes with Phase 4 before making incompatible schema or identity changes.
+
+### Phase 4 — Mandatory usability improvements
+
+- UX-01 through UX-12, excluding portions already completed.
+- Give particular priority to UX-07: eliminating manual executable and SHA-256 entry.
+- Implement coherent application discovery, identification, rule creation, and reporting behavior.
+- Preserve the existing visual design system.
+
+### Phase 5 — Full regression and release verification
+
+- Run the full automated regression suite.
+- Run complete native Windows integration tests.
+- Rebuild and verify release artifacts.
+- Verify a clean installation on both Parent and Child VMs.
+- Verify installation under an administrator account followed by ordinary use under a Standard User account.
+- Verify uninstall and reinstall workflows.
+- Verify offline enforcement, reconnect behavior, and reboot persistence.
+- Perform native Windows x64 verification separately.
+- Record remaining limitations honestly.
+- Produce an evidence-based GO/NO-GO assessment against the SPEC and mandatory native AMD64 matrix in the existing release documentation.
+
+Do not claim release readiness while a critical issue or required native verification gate remains open.
+
+## 10. Immediate instructions
+
+**Start with Phase 1 ONLY.**
+
+First reproduce MT-09 and provide a concise evidence-based diagnosis.
+
+Then implement the smallest complete fix, add regression tests, and validate the behavior on the actual Windows ARM64 Child VM using both Administrator and Standard User accounts, or an equivalent isolated Windows test environment if the original VM is unavailable. If interactive verification cannot be performed, provide precise manual steps and keep MT-09 unresolved pending evidence.
+
+Preserve the entire backlog above for subsequent phases.
+
+Do not proceed to Phase 2 until Phase 1 has been verified and the teammate/developer has approved continuation.
+
+At the end of Phase 1, report:
+
+- Confirmed root cause with code references.
+- Reproduction evidence before the fix.
+- Files changed and rationale.
+- Security implications.
+- Automated tests added and results.
+- Native VM test results with actual evidence.
+- Remaining limitations.
+- Commit ID.
+- Manual steps required from me, if any.
+- Explicit PASS/FAIL status for MT-09.
+
+If the issue cannot be reproduced or verified, report it as unresolved rather than claiming success.
+
+Prioritize correctness and security over cosmetic improvements.
+
+For later phases, request approval before expanding scope beyond the findings documented here. Do not omit mandatory usability requirements simply because the underlying technical functionality already works.
