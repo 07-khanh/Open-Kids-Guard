@@ -69,7 +69,11 @@ def classify_notice(body: dict) -> dict:
     target_type = explanation.get('target_type')
 
     if subject.lower() == SYSTEM_SUBJECT:
-        if 'khung giờ nghỉ' in reason_low or ('theo lịch' in reason_low and 'còn' in reason_low):
+        if (
+            'khung giờ nghỉ' in reason_low
+            or ('theo lịch' in reason_low and 'còn' in reason_low)
+            or 'lịch sử dụng vừa được' in reason_low
+        ):
             return {
                 'category': 'schedule_warning',
                 'headline': 'Sắp đến giờ nghỉ theo lịch',

@@ -1251,3 +1251,74 @@ def test_ux07_app_inventory_discovers_running_and_installed_apps_safely_without_
     assert by_sha[sha_v2]["display_name"] == "PuTTY"
 
 
+def test_ux09_schedule_advance_5m_1m_warnings_and_one_time_live_tightening_grace():
+    """UX-09: emit 5-min and 1-min schedule warnings, grant a one-time non-repeatable
+    60s monotonic save-work grace on live schedule tightening, and preserve immediate lock
+    for already-disallowed startup slots and locked sessions."""
+    from agent.notice_manager import classify_notice
+
+    # 1. Advance 5-minute + 1-minute warnings before 09:30 blocked slot (Monday).
+    start = MONDAY + timedelta(minutes=24, seconds=59)  # 09:24:59 local
+    bitmap = list("1" * 336)
+    bitmap[19] = "0"  # Monday 09:30 blocked
+    engine = counter(bitmap="".join(bitmap), start=start)
+
+    r0 = engine.tick(monotonic=0, wall_time=start, observation=ACTIVE)
+    assert not r0.schedule_warning_5m and not r0.schedule_warning and r0.lock_reason is None
+
+    r1 = engine.tick(monotonic=1, wall_time=start + timedelta(seconds=1), observation=ACTIVE)  # 09:25:00
+    assert r1.schedule_warning_5m is True and r1.schedule_warning is False and r1.lock_reason is None
+
+    r2 = engine.tick(monotonic=2, wall_time=start + timedelta(seconds=2), observation=ACTIVE)
+    assert r2.schedule_warning_5m is False and r2.schedule_warning is False
+
+    r_1m = engine.tick(monotonic=241, wall_time=start + timedelta(seconds=241), observation=ACTIVE)  # 09:29:00
+    assert r_1m.schedule_warning is True and r_1m.schedule_warning_5m is False and r_1m.lock_reason is None
+
+    r_lock = engine.tick(monotonic=301, wall_time=start + timedelta(seconds=301), observation=ACTIVE)  # 09:30:00
+    assert r_lock.lock_reason == "schedule"
+
+    # 2. Live schedule tightening on an active unlocked session -> one-time 60s monotonic grace.
+    live = counter(bitmap="1" * 336, start=MONDAY)
+    live.tick(monotonic=10, wall_time=MONDAY + timedelta(seconds=10), observation=ACTIVE)
+    closed = TimePolicy(5400, 7200, "0" * 336, "Asia/Ho_Chi_Minh")
+    live.update_policy(closed)
+
+    # First tick after tightening: emits grace warning once, does not lock yet.
+    g1 = live.tick(monotonic=11, wall_time=MONDAY + timedelta(seconds=11), observation=ACTIVE)
+    assert g1.schedule_grace_warning is True
+    assert g1.lock_reason is None
+
+    # Wall-clock rollback during grace cannot extend monotonic 60s deadline.
+    g2 = live.tick(monotonic=69, wall_time=MONDAY - timedelta(hours=2), observation=ACTIVE)
+    assert g2.schedule_grace_warning is False
+    assert g2.lock_reason is None
+
+    # At monotonic 70 (10 + 60s): locks immediately.
+    g3 = live.tick(monotonic=70, wall_time=MONDAY + timedelta(seconds=70), observation=ACTIVE)
+    assert g3.lock_reason == "schedule"
+
+    # Non-repeatable: toggling schedule open and closed again in the same slot grants NO second grace!
+    live.update_policy(TimePolicy(5400, 7200, "1" * 336, "Asia/Ho_Chi_Minh"))
+    live.tick(monotonic=71, wall_time=MONDAY + timedelta(seconds=71), observation=ACTIVE)
+    live.update_policy(closed)
+    g4 = live.tick(monotonic=72, wall_time=MONDAY + timedelta(seconds=72), observation=ACTIVE)
+    assert g4.schedule_grace_warning is False
+    assert g4.lock_reason == "schedule"
+
+    # 3. Already-disallowed startup slot -> NO grace (immediate schedule lock).
+    cold = counter(bitmap="0" * 336, start=MONDAY)
+    cold_res = cold.tick(monotonic=1, wall_time=MONDAY + timedelta(seconds=1), observation=ACTIVE)
+    assert cold_res.schedule_grace_warning is False
+    assert cold_res.lock_reason == "schedule"
+
+    # 4. Grace notification classifies cleanly into child-friendly schedule warning without domain history.
+    info = classify_notice({
+        "name": "mmt-agent.exe",
+        "reason": "Lịch sử dụng vừa được bố mẹ cập nhật — máy sẽ khóa sau 1 phút để con kịp lưu bài.",
+    })
+    assert info["headline"] == "Sắp đến giờ nghỉ theo lịch"
+    assert info["show_domain_history"] is False
+
+
+

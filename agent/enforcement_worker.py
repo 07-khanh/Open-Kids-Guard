@@ -236,8 +236,14 @@ class EnforcementWorker:
         for seconds in result.warnings:
             self.tray.notice(AppDecision("mmt-agent.exe", f"Còn {seconds // 60} phút. Hãy lưu bài trước khi hết giờ."))
             self.event("quota_warning")
+        if result.schedule_warning_5m:
+            self.tray.notice(AppDecision("mmt-agent.exe", "Còn 5 phút trước khung giờ nghỉ theo lịch. Hãy chuẩn bị lưu bài."))
+            self.event("quota_warning")
         if result.schedule_warning:
             self.tray.notice(AppDecision("mmt-agent.exe", "Còn 1 phút trước khung giờ nghỉ. Hãy lưu bài."))
+            self.event("quota_warning")
+        if result.schedule_grace_warning:
+            self.tray.notice(AppDecision("mmt-agent.exe", "Lịch sử dụng vừa được bố mẹ cập nhật — máy sẽ khóa sau 1 phút để con kịp lưu bài."))
             self.event("quota_warning")
         if result.lock_reason and observation.unlocked:
             # Explain before native locking; pause briefly (<=3s, within the 5s

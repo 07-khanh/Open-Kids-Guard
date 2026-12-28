@@ -46,11 +46,13 @@ class CounterState:
     rollover_trusted: bool = True
     schedule_warned: str | None = None
     reset_state: dict | None = None
+    schedule_warned_5m: str | None = None
 
     def dump(self):
         return {"trusted_time": self.trusted_time.isoformat(), "period": self.period,
                 "used_seconds": self.used_seconds, "warned": sorted(self.warned),
-                "schedule_warned": self.schedule_warned, "reset_state": self.reset_state}
+                "schedule_warned": self.schedule_warned, "reset_state": self.reset_state,
+                "schedule_warned_5m": self.schedule_warned_5m}
 
     @classmethod
     def restore(cls, value):
@@ -59,7 +61,8 @@ class CounterState:
             raise ValueError("invalid persisted counter")
         # Offline process/reboot duration is ambiguous. Never mint a new day.
         return cls(anchor, value["period"], value["used_seconds"], set(value["warned"]),
-                   False, value.get("schedule_warned"), value.get('reset_state'))
+                   False, value.get("schedule_warned"), value.get('reset_state'),
+                   value.get("schedule_warned_5m"))
 
 
 @dataclass(frozen=True)
@@ -77,9 +80,13 @@ class TickResult:
     schedule_warning: bool
     lock_reason: str | None
     clock_fault: ClockFault | None
+    schedule_warning_5m: bool = False
+    schedule_grace_warning: bool = False
 
 
 class TimeEnforcer:
+    schedule_change_grace_seconds: float = 60.0
+
     def __init__(self, policy, state, *, monotonic, observation):
         if state.trusted_time.tzinfo is None:
             raise ValueError("trusted anchor must be timezone aware")
@@ -92,6 +99,9 @@ class TimeEnforcer:
         self._reboot_reported = state.rollover_trusted
         self.remaining_override = None
         self.schedule_override = lambda: False
+        self._schedule_grace_until_mono: float | None = None
+        self._schedule_grace_notified: bool = False
+        self._schedule_grace_used: set[tuple[str, int]] = set()
         if self.state.reset_state is None:
             self.state.reset_state = advance(None, self.state.trusted_time, self.policy.timezone)
             self.state.reset_state['day'] = self.state.period
@@ -111,7 +121,27 @@ class TimeEnforcer:
 
     def update_policy(self, policy):
         with self._lock:
+            old_policy = self.policy
+            old_local = self.state.trusted_time.astimezone(ZoneInfo(old_policy.timezone))
+            old_slot = old_local.weekday() * 48 + old_local.hour * 2 + old_local.minute // 30
+            old_allowed = old_policy.weekly_schedule[old_slot] == "1"
+
+            new_local = self.state.trusted_time.astimezone(ZoneInfo(policy.timezone))
+            new_slot = new_local.weekday() * 48 + new_local.hour * 2 + new_local.minute // 30
+            new_allowed = policy.weekly_schedule[new_slot] == "1"
+
             self.policy = policy
+            if new_allowed:
+                self._schedule_grace_until_mono = None
+                self._schedule_grace_notified = False
+            elif old_allowed and not new_allowed and self._observation.unlocked and not self.schedule_override():
+                grace_key = (new_local.date().isoformat(), new_slot)
+                if grace_key not in self._schedule_grace_used and self.schedule_change_grace_seconds > 0:
+                    if len(self._schedule_grace_used) >= 64:
+                        self._schedule_grace_used.clear()
+                    self._schedule_grace_used.add(grace_key)
+                    self._schedule_grace_until_mono = self._mono + float(self.schedule_change_grace_seconds)
+                    self._schedule_grace_notified = False
 
     def _remaining_locked(self) -> float:
         quota_day = datetime.fromisoformat(self.state.period).weekday()
@@ -232,17 +262,56 @@ class TimeEnforcer:
         self.state.warned.update(warnings)
         slot = local.weekday() * 48 + local.hour * 2 + local.minute // 30
         allowed = self.policy.weekly_schedule[slot] == "1" or self.schedule_override()
-        # Schedule warning in the last sixty seconds of an allowed slot.
+        # Advance schedule warnings at 5 minutes (300s) and 1 minute (60s) before a blocked slot.
         seconds_in_slot = (local.minute % 30) * 60 + local.second + local.microsecond / 1e6
         boundary_id = local.strftime("%Y-%m-%dT%H:") + str(local.minute // 30)
         next_local = (end + timedelta(seconds=1800 - seconds_in_slot)).astimezone(zone)
         next_slot = next_local.weekday() * 48 + next_local.hour * 2 + next_local.minute // 30
-        schedule_warning = (allowed and not self.schedule_override() and seconds_in_slot >= 1740 and
-                            self.policy.weekly_schedule[next_slot] == "0" and
-                            self.state.schedule_warned != boundary_id)
+        approaching_curfew = allowed and not self.schedule_override() and self.policy.weekly_schedule[next_slot] == "0"
+        schedule_warning_5m = (
+            approaching_curfew
+            and 1500 <= seconds_in_slot < 1740
+            and self.state.schedule_warned_5m != boundary_id
+        )
+        if schedule_warning_5m:
+            self.state.schedule_warned_5m = boundary_id
+        schedule_warning = (
+            approaching_curfew
+            and seconds_in_slot >= 1740
+            and self.state.schedule_warned != boundary_id
+        )
         if schedule_warning:
             self.state.schedule_warned = boundary_id
+
+        # One-time, monotonic-clock 60s save-work grace only after live schedule tightening.
+        schedule_grace_warning = False
+        in_schedule_grace = False
+        if allowed or not observation.unlocked:
+            self._schedule_grace_until_mono = None
+            self._schedule_grace_notified = False
+        elif self._schedule_grace_until_mono is not None:
+            if monotonic < self._schedule_grace_until_mono:
+                in_schedule_grace = True
+                if not self._schedule_grace_notified:
+                    self._schedule_grace_notified = True
+                    schedule_grace_warning = True
+            else:
+                self._schedule_grace_until_mono = None
+                self._schedule_grace_notified = False
+
         self.state.trusted_time = end
         self._mono, self._observation = monotonic, observation
-        return TickResult(remaining, warnings, schedule_warning,
-                          "schedule" if not allowed else "quota" if remaining == 0 else None, fault)
+        lock_reason = (
+            "schedule" if (not allowed and not in_schedule_grace)
+            else "quota" if remaining == 0
+            else None
+        )
+        return TickResult(
+            remaining,
+            warnings,
+            schedule_warning,
+            lock_reason,
+            fault,
+            schedule_warning_5m=schedule_warning_5m,
+            schedule_grace_warning=schedule_grace_warning,
+        )
