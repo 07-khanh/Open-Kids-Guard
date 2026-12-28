@@ -1250,6 +1250,23 @@ def test_ux07_app_inventory_discovers_running_and_installed_apps_safely_without_
     assert "\\" not in by_sha[sha_v2]["display_name"] and "/" not in by_sha[sha_v2]["display_name"]
     assert by_sha[sha_v2]["display_name"] == "PuTTY"
 
+    # Real Windows PE edge cases caught during ARM64 2-VM integration verification:
+    # single-backslash vendor strings (e.g. Microsoft\App), Defender/servicing/Package Cache binaries,
+    # and retry preservation when peek_if_changed() is not yet marked uploaded.
+    from agent.app_inventory import sanitize_display_name
+    assert "\\" not in sanitize_display_name(r"Microsoft\SomeApp", "someapp.exe")
+    assert sanitize_display_name("Microsoft\ufffd Windows\ufffd Operating System", "cooltool.exe") == "Cooltool"
+    assert is_protected_system_executable("MpDefenderCoreService.exe") is True
+    assert is_protected_system_executable("TrustedInstaller.exe", r"C:\Windows\servicing\TrustedInstaller.exe") is True
+    assert is_protected_system_executable("VC_redist.arm64.exe", r"C:\ProgramData\Package Cache\{abc}\VC_redist.arm64.exe") is True
+    peek1 = collector.peek_if_changed(force=True)
+    assert peek1 is not None
+    # Still pending if mark_uploaded() was not called (transient upload failure must retry).
+    peek2 = collector.peek_if_changed(force=False)
+    assert peek2 is not None
+    collector.mark_uploaded(peek2[1])
+    assert collector.peek_if_changed(force=False) is None
+
 
 def test_ux09_schedule_advance_5m_1m_warnings_and_one_time_live_tightening_grace():
     """UX-09: emit 5-min and 1-min schedule warnings, grant a one-time non-repeatable

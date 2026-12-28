@@ -307,9 +307,11 @@ class SyncEngine:
             self._inventory_force_refresh = False
             try:
                 await asyncio.to_thread(self.app_inventory.scan_installed, force=force_inv)
-                items = self.app_inventory.consume_if_changed(force=force_inv)
-                if items is not None:
+                pending = self.app_inventory.peek_if_changed(force=force_inv)
+                if pending is not None:
+                    items, sig = pending
                     await self.request('POST', 'agent/app-inventory', {'apps': items})
+                    self.app_inventory.mark_uploaded(sig)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in {404, 405}:
                     raise

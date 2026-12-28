@@ -79,6 +79,23 @@ PROTECTED_SYSTEM_EXECUTABLES = frozenset({
     'systemsettings.exe',
     'lockapp.exe',
     'logonui.exe',
+    # Windows Defender, servicing, IME, and browser updater/runtime helpers
+    'msmpeng.exe',
+    'mpdefendercorservice.exe',
+    'mpdefendercoreService.exe'.lower(),
+    'nissrv.exe',
+    'defendersessionhelper.exe',
+    'securityhealthservice.exe',
+    'securityhealthsystray.exe',
+    'trustedinstaller.exe',
+    'tiworker.exe',
+    'textinputhost.exe',
+    'msedgewebview2.exe',
+    'microsoftedgeupdate.exe',
+    'microsoftstartfeedprovider.exe',
+    'widgetboard.exe',
+    'widgets.exe',
+    'crossdeviceresume.exe',
 })
 
 KNOWN_FRIENDLY_NAMES = {
@@ -113,7 +130,7 @@ KNOWN_FRIENDLY_NAMES = {
     'putty.exe': 'PuTTY',
 }
 
-_PATH_LIKE_RE = re.compile(r'[A-Za-z]:\\|\\\\|/')
+_PATH_LIKE_RE = re.compile(r'[\\/]')
 
 
 def is_protected_system_executable(process_name: str, exe_path: str | None = None) -> bool:
@@ -124,8 +141,18 @@ def is_protected_system_executable(process_name: str, exe_path: str | None = Non
         return True
     if exe_path:
         norm = str(exe_path).replace('/', '\\').lower()
-        # Exclude core Windows System32/SysWOW64/WinSxS binaries except user-facing utilities like notepad/mspaint/calc.
-        if ('\\windows\\system32\\' in norm or '\\windows\\syswow64\\' in norm or '\\windows\\winsxs\\' in norm):
+        # Exclude core Windows OS, servicing, SystemApps, Defender, and installer Package Cache binaries
+        # except user-facing utilities like notepad/mspaint/calc.
+        protected_dirs = (
+            '\\windows\\system32\\',
+            '\\windows\\syswow64\\',
+            '\\windows\\winsxs\\',
+            '\\windows\\servicing\\',
+            '\\windows\\systemapps\\',
+            '\\programdata\\microsoft\\windows defender\\',
+            '\\programdata\\package cache\\',
+        )
+        if any(seg in norm for seg in protected_dirs):
             if name not in {'notepad.exe', 'mspaint.exe', 'calc.exe', 'write.exe', 'wordpad.exe'}:
                 return True
     return False
@@ -135,11 +162,12 @@ def sanitize_display_name(raw_name: str | None, process_name: str) -> str:
     """Return a clean, path-free human-readable display name (<=100 chars)."""
     lower = (process_name or '').strip().lower()
     if raw_name and isinstance(raw_name, str):
-        cleaned = ' '.join(raw_name.strip().split())
-        # Never leak raw filesystem paths or control characters as display names.
+        cleaned = ' '.join(raw_name.replace('\ufffd', '').strip().split())
+        # Never leak raw filesystem paths, backslashes, slashes, or generic OS banners.
         if cleaned and not _PATH_LIKE_RE.search(cleaned):
             cleaned = re.sub(r'[\x00-\x1f\x7f]+', '', cleaned).strip()
-            if cleaned and cleaned.lower() != lower:
+            generic_os = re.sub(r'[®™]+', '', cleaned).strip().lower() == 'microsoft windows operating system'
+            if cleaned and not generic_os and cleaned.lower() != lower:
                 return cleaned[:100]
     if lower in KNOWN_FRIENDLY_NAMES:
         return KNOWN_FRIENDLY_NAMES[lower]
@@ -284,6 +312,48 @@ def discover_windows_installed_candidates() -> list[tuple[str, str, Path]]:
                     winreg.CloseKey(app_key)
         finally:
             winreg.CloseKey(key)
+
+    # Also inspect standard Windows App Paths registrations (e.g., chrome.exe, winword.exe, putty.exe).
+    try:
+        app_paths_key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths',
+        )
+    except OSError:
+        app_paths_key = None
+    if app_paths_key is not None:
+        try:
+            idx = 0
+            while idx < 256 and len(results) < MAX_INVENTORY_ITEMS:
+                try:
+                    sub_name = winreg.EnumKey(app_paths_key, idx)
+                except OSError:
+                    break
+                idx += 1
+                try:
+                    entry_key = winreg.OpenKey(app_paths_key, sub_name)
+                except OSError:
+                    continue
+                try:
+                    raw_default, _ = winreg.QueryValueEx(entry_key, '')
+                except OSError:
+                    raw_default = None
+                finally:
+                    winreg.CloseKey(entry_key)
+                exe_path = _extract_exe_from_command(raw_default)
+                if exe_path is None:
+                    continue
+                proc_name = exe_path.name
+                if is_protected_system_executable(proc_name, str(exe_path)):
+                    continue
+                norm_path = os.path.normcase(str(exe_path.resolve()))
+                if norm_path in seen_paths:
+                    continue
+                seen_paths.add(norm_path)
+                pe_name = _windows_pe_display_name(exe_path)
+                results.append((proc_name, sanitize_display_name(pe_name, proc_name), exe_path))
+        finally:
+            winreg.CloseKey(app_paths_key)
     return results
 
 
@@ -332,7 +402,11 @@ class AppInventoryCollector:
             try:
                 proc_name = _validate_process_name(raw_name)
             except ValueError:
-                proc_name = canonical_process_subject(raw_name)
+                candidate_name = canonical_process_subject(raw_name)
+                try:
+                    proc_name = _validate_process_name(candidate_name)
+                except ValueError:
+                    continue
             if is_protected_system_executable(proc_name, exe_path):
                 continue
             existing = self._running.get(digest)
@@ -389,7 +463,11 @@ class AppInventoryCollector:
             try:
                 proc_name = _validate_process_name(raw_name)
             except ValueError:
-                proc_name = canonical_process_subject(raw_name)
+                candidate_name = canonical_process_subject(raw_name)
+                try:
+                    proc_name = _validate_process_name(candidate_name)
+                except ValueError:
+                    continue
             if is_protected_system_executable(proc_name, str(exe_path)):
                 continue
             # Respect bounded per-scan new hashing budget (cached entries are free).
@@ -462,7 +540,10 @@ class AppInventoryCollector:
         )
         return items[:MAX_INVENTORY_ITEMS]
 
-    def consume_if_changed(self, *, force: bool = False) -> list[dict] | None:
+    def peek_if_changed(self, *, force: bool = False) -> tuple[list[dict], str] | None:
+        """Return (items, signature) if inventory needs uploading without clearing dirty state yet."""
+        if force:
+            self._dirty = True
         items = self.snapshot()
         sig_items = [
             (i['sha256'], i['process_name'], i['display_name'], i['source'], tuple(i['observed_names']))
@@ -471,6 +552,17 @@ class AppInventoryCollector:
         sig = repr(sig_items)
         if not force and not self._dirty and sig == self._last_uploaded_digest:
             return None
+        return items, sig
+
+    def mark_uploaded(self, sig: str) -> None:
+        """Record successful upload of the given snapshot signature."""
         self._dirty = False
         self._last_uploaded_digest = sig
+
+    def consume_if_changed(self, *, force: bool = False) -> list[dict] | None:
+        pending = self.peek_if_changed(force=force)
+        if pending is None:
+            return None
+        items, sig = pending
+        self.mark_uploaded(sig)
         return items
