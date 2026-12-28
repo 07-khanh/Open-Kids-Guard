@@ -237,20 +237,39 @@ function buildUnifiedRankList(items, {
 }
 
 export function classifyRequestKind(reason, row = null) {
-    if (row?.domain) {
-        if (row.block_kind === 'expired' || row.block_kind === 'daily') {
-            return {kind: 'time', label: 'Xin thêm thời gian', cls: 'badge-pending'};
-        }
-        return {kind: 'appeal', label: 'Báo chặn nhầm', cls: 'badge-warning'};
+    const rk = row?.request_kind || '';
+    if (rk === 'website' || (row?.domain && !['expired', 'daily', 'curfew'].includes(row?.block_kind))) {
+        return {kind: 'appeal', workflowKind: 'website', label: 'Báo chặn nhầm', cls: 'badge-warning'};
+    }
+    if (rk === 'app' || (row?.target_type === 'app' && (row?.app_process_name || row?.subject))) {
+        return {kind: 'appeal', workflowKind: 'app', label: 'Yêu cầu ứng dụng', cls: 'badge-warning'};
+    }
+    if (rk === 'time' || ['expired', 'daily'].includes(row?.block_kind) || row?.target_type === 'time') {
+        return {kind: 'time', workflowKind: 'time', label: 'Xin thêm giờ', cls: 'badge-pending'};
+    }
+    if (rk === 'unlock' || row?.block_kind === 'curfew' || row?.target_type === 'unlock') {
+        return {kind: 'unlock', workflowKind: 'unlock', label: 'Xin mở khóa', cls: 'badge-pending'};
+    }
+    if (rk === 'legacy_website') {
+        return {kind: 'appeal', workflowKind: 'legacy_website', label: 'Báo chặn nhầm', cls: 'badge-neutral'};
+    }
+    if (rk === 'legacy_app') {
+        return {kind: 'appeal', workflowKind: 'legacy_app', label: 'Yêu cầu ứng dụng', cls: 'badge-neutral'};
     }
     const text = String(reason || '').toLowerCase();
-    if (/chặn nhầm|bị chặn|mở trang|mở web|tên miền|website|blocked|unblock|appeal/.test(text)) {
-        return {kind: 'appeal', label: 'Báo chặn nhầm', cls: 'badge-neutral'};
+    if (/ứng dụng|\.exe\b|\bmy app\b/.test(text)) {
+        return {kind: 'appeal', workflowKind: 'legacy_app', label: 'Yêu cầu ứng dụng', cls: 'badge-neutral'};
+    }
+    if (/chặn nhầm|bị chặn|mở trang|mở web|tên miền|trang web|website|blocked|unblock|appeal/.test(text)) {
+        return {kind: 'appeal', workflowKind: 'legacy_website', label: 'Báo chặn nhầm', cls: 'badge-neutral'};
     }
     if (/thêm giờ|thêm thời gian|15 phút|hết giờ|gia hạn|more time|extra/.test(text)) {
-        return {kind: 'time', label: 'Xin thêm giờ', cls: 'badge-pending'};
+        return {kind: 'time', workflowKind: 'time', label: 'Xin thêm giờ', cls: 'badge-pending'};
     }
-    return {kind: 'other', label: 'Yêu cầu của con', cls: 'badge-neutral'};
+    if (/mở khóa|mở máy|ngoài lịch|giờ nghỉ|unlock|curfew/.test(text)) {
+        return {kind: 'unlock', workflowKind: 'unlock', label: 'Xin mở khóa', cls: 'badge-pending'};
+    }
+    return {kind: 'other', workflowKind: 'general', label: 'Yêu cầu của con', cls: 'badge-neutral'};
 }
 
 export function requestEffectPreview(action, {domain = '', processName = ''} = {}) {
@@ -598,7 +617,7 @@ export function renderOverview({
             }
             quotaCardsEl.append(devCard);
 
-            // KPI 3: Blocked Events
+            // KPI 3: Blocked Events (application blocks + confirmed browser navigation blocks)
             const blockedCard = node('article', undefined, {class: 'kpi-card'});
             if (!telemetryAvailable) {
                 blockedCard.append(
@@ -608,7 +627,8 @@ export function renderOverview({
             } else {
                 const blockedTotal = report?.blocked_attempts ?? 0;
                 const todayDaily = report?.daily?.at(-1) || null;
-                const todayBlocked = todayDaily ? (todayDaily.blocked_apps + todayDaily.blocked_domains) : 0;
+                const todayWebBlocks = todayDaily ? (todayDaily.blocked_web_navigations ?? todayDaily.blocked_domains ?? 0) : 0;
+                const todayBlocked = todayDaily ? ((todayDaily.blocked_apps || 0) + todayWebBlocks) : 0;
                 blockedCard.append(
                     node('span', `Lượt chặn (${report?.days || 7} ngày)`, {class: 'kpi-label'}),
                     node('span', `${blockedTotal} lượt`, {class: 'kpi-value'}),
@@ -778,10 +798,11 @@ export function renderActivityReports(container, {
     const avgDenom = recordedDaysCount || daily.length;
     const avgSec = avgDenom ? Math.round(totalSec / avgDenom) : 0;
     const totalBlockedApps = daily.reduce((s, r) => s + (r.blocked_apps || 0), 0);
-    const totalBlockedDomains = daily.reduce((s, r) => s + (r.blocked_domains || 0), 0);
-    const totalBlockedNavs = report.blocked_web_navigations_total ?? daily.reduce((s, r) => s + (r.blocked_web_navigations || 0), 0);
+    const totalBlockedNavs = report.blocked_web_navigations_total ?? daily.reduce((s, r) => s + (r.blocked_web_navigations ?? r.blocked_domains ?? 0), 0);
     const totalBlockedDns = report.blocked_dns_requests_total ?? daily.reduce((s, r) => s + (r.blocked_dns_requests || 0), 0);
     const totalRawDns = report.raw_blocked_dns_requests_total ?? daily.reduce((s, r) => s + (r.raw_blocked_dns_requests || 0), 0);
+    const hasBrowserTelemetry = report.has_browser_telemetry !== false;
+    const totalBlockedPrimary = totalBlockedApps + totalBlockedNavs;
     const pendingReqs = (requests || []).filter(r => r.status === 'pending').length;
 
     const conn = deviceConnectionState(selectedDevice);
@@ -809,10 +830,15 @@ export function renderActivityReports(container, {
         const avgMeta = recordedDaysCount > 0 && recordedDaysCount < daily.length
             ? `Trên ${recordedDaysCount}/${daily.length} ngày có ghi nhận`
             : `Từ ${formatViDate(report.start)}`;
+        const blockedMeta = !telemetryAvailable
+            ? ''
+            : (hasBrowserTelemetry
+                ? `${totalBlockedApps} ứng dụng · ${totalBlockedNavs} trang web`
+                : `${totalBlockedApps} ứng dụng · chưa có dữ liệu trình duyệt`);
         kpis.append(
-            makeKpi(`Tổng thời lượng (${report.days} ngày)`, telemetryAvailable ? formatMinutesCompact(totalSec) : 'Chưa có dữ liệu', deviceLabel),
+            makeKpi(`Tổng thời lượng (${report.days} ngày)`, telemetryAvailable ? formatMinutesCompact(totalSec) : 'Chưa có dữ liệu', ''),
             makeKpi(avgLabel, telemetryAvailable ? formatMinutesCompact(avgSec) : 'Chưa có dữ liệu', avgMeta),
-            makeKpi('Tổng lượt chặn', telemetryAvailable ? `${report.blocked_attempts ?? 0} lượt` : 'Chưa có dữ liệu', telemetryAvailable ? `${totalBlockedApps} ứng dụng · ${totalBlockedDomains} trang web` : ''),
+            makeKpi('Tổng lượt chặn', telemetryAvailable ? `${totalBlockedPrimary} lượt` : 'Chưa có dữ liệu', blockedMeta),
             makeKpi('Yêu cầu của con', `${(requests || []).length} yêu cầu`, pendingReqs > 0 ? `${pendingReqs} đang chờ duyệt` : ''),
         );
         container.append(kpis);
@@ -832,9 +858,6 @@ export function renderActivityReports(container, {
         const dailySec = node('section');
         const dailyHead = node('div', undefined, {class: 'section-head'});
         dailyHead.append(node('h2', 'Thời lượng sử dụng theo ngày'));
-        if (daily.some(r => r.has_telemetry === false)) {
-            dailyHead.append(node('span', 'Gạch ngang mờ: ngày chưa có dữ liệu', {class: 'muted', style: 'font-size:12px;'}));
-        }
         dailySec.append(dailyHead);
         dailySec.append(buildSvgBarChart(chartDays, {
             valueFn: r => Math.round((r.overall_seconds || 0) / 60),
@@ -881,14 +904,15 @@ export function renderActivityReports(container, {
         tableSec.append(responsiveTable(
             ['Ngày', 'Tổng thời gian', 'Ứng dụng', 'Trang web', 'Chặn ứng dụng', 'Chặn trang web'],
             [...daily].reverse().map(row => {
-                const missing = row.has_telemetry === false && !row.overall_seconds && !row.app_seconds && !row.domain_seconds && !row.blocked_apps && !row.blocked_domains;
+                const webBlk = row.blocked_web_navigations ?? row.blocked_domains ?? 0;
+                const missing = row.has_telemetry === false && !row.overall_seconds && !row.app_seconds && !row.domain_seconds && !row.blocked_apps && !webBlk;
                 return [
                     formatViDate(row.day),
                     missing ? 'Chưa có dữ liệu' : formatDurationHuman(row.overall_seconds),
                     missing ? '—' : formatDurationHuman(row.app_seconds),
                     missing ? '—' : formatDurationHuman(row.domain_seconds),
                     missing ? '—' : String(row.blocked_apps),
-                    missing ? '—' : String(row.blocked_domains),
+                    missing ? '—' : (!hasBrowserTelemetry && webBlk === 0 ? '—' : String(webBlk)),
                 ];
             }),
         ));
@@ -901,15 +925,10 @@ export function renderActivityReports(container, {
         const userApps = allApps.filter(r => !isSystemOrInternalApp(r.subject));
         const systemApps = allApps.filter(r => isSystemOrInternalApp(r.subject));
         const disambigMap = buildAppDisambiguationInfo(userApps);
-        const totalUserAppSec = userApps.reduce((s, r) => s + (r.duration_sec || 0), 0);
+        const sysGroupLabel = OGK_TERMS.systemApps?.groupLabel || 'Ứng dụng hệ thống & nền';
 
         const sec = node('section');
-        sec.append(
-            node('h2', 'Thời gian sử dụng ứng dụng'),
-            node('p', userApps.length
-                ? `Tỷ trọng tính trên tổng ${formatDurationHuman(totalUserAppSec)} của các ứng dụng hiển thị · Không lưu tiêu đề cửa sổ.`
-                : 'Tính theo thời gian cửa sổ đang mở · Không lưu tiêu đề cửa sổ hay nội dung.', {class: 'section-sub', style: 'margin-bottom:10px;'}),
-        );
+        sec.append(node('h2', 'Thời gian sử dụng ứng dụng'));
         sec.append(buildUnifiedRankList(userApps, {
             valueFn: r => r.duration_sec,
             formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
@@ -936,8 +955,7 @@ export function renderActivityReports(container, {
             const sysDisambig = buildAppDisambiguationInfo(systemApps);
             const sysDetails = node('details', undefined, {class: 'tech-details'});
             sysDetails.append(
-                node('summary', `Ứng dụng hệ thống & nền (${systemApps.length})`),
-                node('p', 'Các tiến trình bảo vệ hoặc thành phần hệ thống được tách khỏi danh sách chính nhưng vẫn giữ nguyên số liệu gốc.', {class: 'muted', style: 'margin-bottom:8px;'}),
+                node('summary', `${sysGroupLabel} (${systemApps.length})`),
                 buildUnifiedRankList(systemApps, {
                     valueFn: r => r.duration_sec,
                     formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
@@ -957,16 +975,10 @@ export function renderActivityReports(container, {
         const queries = report.domain_queries_top || [];
         const categories = Object.entries(report.category_seconds || {})
             .sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0));
-        const totalDomSec = domains.reduce((s, r) => s + (r.duration_sec || 0), 0);
 
         const grid = node('div', undefined, {class: 'reports-two-col'});
         const domSec = node('section');
-        domSec.append(
-            node('h2', 'Thời gian trên trang web'),
-            node('p', domains.length
-                ? `Tỷ trọng trên ${formatDurationHuman(totalDomSec)} duyệt web · Chỉ lưu tên miền chính.`
-                : 'Chỉ lưu tên miền chính khi trình duyệt đang mở; không lưu URL chi tiết.', {class: 'section-sub', style: 'margin-bottom:10px;'}),
-        );
+        domSec.append(node('h2', 'Thời gian trên trang web'));
         domSec.append(buildUnifiedRankList(domains, {
             valueFn: r => r.duration_sec,
             formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
@@ -1012,8 +1024,7 @@ export function renderActivityReports(container, {
 
     if (subtab === 'blocked') {
         const bApps = report.blocked_apps_top || [];
-        const bDomains = report.blocked_domains_top || [];
-        const bNavs = report.blocked_navigations_top || [];
+        const bNavs = report.blocked_navigations_top || report.blocked_domains_top || [];
         const bDns = report.blocked_dns_top || [];
 
         const kpis = node('div', undefined, {class: 'kpi-grid kpi-grid-3'});
@@ -1024,9 +1035,13 @@ export function renderActivityReports(container, {
             return c;
         };
         kpis.append(
-            makeBlkKpi('Tổng lượt chặn', telemetryAvailable ? `${report.blocked_attempts ?? 0} lượt` : 'Chưa có dữ liệu', deviceLabel),
+            makeBlkKpi('Tổng lượt chặn', telemetryAvailable ? `${totalBlockedPrimary} lượt` : 'Chưa có dữ liệu', ''),
             makeBlkKpi('Chặn ứng dụng', telemetryAvailable ? `${totalBlockedApps} lượt` : 'Chưa có dữ liệu', ''),
-            makeBlkKpi('Chặn trang web', telemetryAvailable ? `${totalBlockedDomains} lượt` : 'Chưa có dữ liệu', totalBlockedDns > 0 ? 'Gộp trình duyệt & DNS' : ''),
+            makeBlkKpi(
+                'Chặn trang web',
+                !telemetryAvailable || !hasBrowserTelemetry ? 'Chưa có dữ liệu' : `${totalBlockedNavs} lượt`,
+                telemetryAvailable && !hasBrowserTelemetry ? 'Cần kết nối tiện ích trình duyệt' : '',
+            ),
         );
         container.append(kpis);
 
@@ -1042,60 +1057,70 @@ export function renderActivityReports(container, {
 
         if (!telemetryAvailable) {
             headCard.append(node('p', 'Chưa có dữ liệu lượt chặn từ thiết bị.', {class: 'empty-state-compact'}));
-        } else if (totalBlockedApps === 0 && totalBlockedDomains === 0) {
-            headCard.append(node('p', 'Không có lượt chặn ứng dụng hay trang web nào trong khoảng thời gian này.', {class: 'empty-state-compact'}));
+        } else if (totalBlockedApps === 0 && totalBlockedNavs === 0) {
+            headCard.append(node(
+                'p',
+                hasBrowserTelemetry
+                    ? 'Không có lượt chặn ứng dụng hay điều hướng trình duyệt nào trong khoảng thời gian này.'
+                    : 'Chưa có lượt chặn ứng dụng nào (dữ liệu chặn trang web cần kết nối tiện ích trình duyệt).',
+                {class: 'empty-state-compact'},
+            ));
         } else {
             headCard.append(buildSvgBarChart(daily.slice(-14), {
-                valueFn: r => (r.blocked_apps || 0) + (r.blocked_domains || 0),
+                valueFn: r => (r.blocked_apps || 0) + (r.blocked_web_navigations ?? r.blocked_domains ?? 0),
                 labelFn: r => formatViShortDate(r.day),
-                tooltipFn: (r, cnt) => `${formatViDate(r.day)}: ${cnt} lượt chặn (${r.blocked_apps || 0} ứng dụng, ${r.blocked_domains || 0} trang web)`,
+                tooltipFn: (r, cnt) => {
+                    const navs = r.blocked_web_navigations ?? r.blocked_domains ?? 0;
+                    return `${formatViDate(r.day)}: ${cnt} lượt chặn (${r.blocked_apps || 0} ứng dụng, ${navs} trang web)`;
+                },
                 tone: 'danger',
                 unit: 'lượt',
                 ariaLabel: 'Biểu đồ số lượt chặn theo ngày',
                 height: 162,
                 viewWidth: 880,
             }));
-            if (totalBlockedDns > 0) {
-                headCard.append(node('p', 'Lượt chặn trang web bao gồm yêu cầu DNS mức mạng (có thể từ kết nối nền hoặc gợi ý trình duyệt) và không đồng nghĩa mọi lượt đều là truy cập chủ động.', {class: 'muted', style: 'margin-top:6px;font-size:12.5px;'}));
-            }
         }
         container.append(headCard);
 
-        if (telemetryAvailable && (bApps.length || bDomains.length || bNavs.length || bDns.length)) {
-            const grid = node('div', undefined, {class: 'charts'});
-            const appBlkSec = node('section');
-            appBlkSec.append(node('h2', 'Ứng dụng bị chặn'));
-            const blkDisambig = buildAppDisambiguationInfo(bApps);
-            appBlkSec.append(buildUnifiedRankList(bApps, {
-                valueFn: r => r.count,
-                formatFn: c => `${c} lần`,
-                labelFn: r => normalizeReportAppLabel(r),
-                subtleNoteFn: r => blkDisambig.get(r)?.subtle || '',
-                techDetailFn: r => {
-                    const aliases = Array.isArray(r.observed_subjects)
-                        ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
-                        : [];
-                    const base = aliases.length ? `${r.subject} · cũng chạy dưới tên: ${aliases.join(', ')}` : r.subject;
-                    const info = blkDisambig.get(r);
-                    return info?.tech ? `${base} · ${info.tech}` : base;
-                },
-                tone: 'danger',
-                emptyText: 'Không có ứng dụng nào bị chặn.',
-            }));
-            const domBlkSec = node('section');
-            domBlkSec.append(node('h2', 'Trang web bị chặn'));
-            domBlkSec.append(buildUnifiedRankList(bDomains, {
-                valueFn: r => r.count,
-                formatFn: c => `${c} lần`,
-                tone: 'danger',
-                emptyText: 'Không có trang web nào bị chặn.',
-            }));
-            grid.append(appBlkSec, domBlkSec);
-            container.append(grid);
+        if (telemetryAvailable && (bApps.length || bNavs.length || bDns.length || totalRawDns > 0 || syncedAt)) {
+            if (bApps.length || bNavs.length || !hasBrowserTelemetry) {
+                const grid = node('div', undefined, {class: 'charts'});
+                const appBlkSec = node('section');
+                appBlkSec.append(node('h2', 'Ứng dụng bị chặn'));
+                const blkDisambig = buildAppDisambiguationInfo(bApps);
+                appBlkSec.append(buildUnifiedRankList(bApps, {
+                    valueFn: r => r.count,
+                    formatFn: c => `${c} lần`,
+                    labelFn: r => normalizeReportAppLabel(r),
+                    subtleNoteFn: r => blkDisambig.get(r)?.subtle || '',
+                    techDetailFn: r => {
+                        const aliases = Array.isArray(r.observed_subjects)
+                            ? r.observed_subjects.filter(name => name.toLowerCase() !== String(r.subject || '').toLowerCase())
+                            : [];
+                        const base = aliases.length ? `${r.subject} · cũng chạy dưới tên: ${aliases.join(', ')}` : r.subject;
+                        const info = blkDisambig.get(r);
+                        return info?.tech ? `${base} · ${info.tech}` : base;
+                    },
+                    tone: 'danger',
+                    emptyText: 'Không có ứng dụng nào bị chặn.',
+                }));
+                const domBlkSec = node('section');
+                domBlkSec.append(node('h2', 'Trang web bị chặn'));
+                domBlkSec.append(buildUnifiedRankList(bNavs, {
+                    valueFn: r => r.count,
+                    formatFn: c => `${c} lần`,
+                    tone: 'danger',
+                    emptyText: hasBrowserTelemetry
+                        ? 'Không có lượt chặn trang web nào.'
+                        : 'Chưa có dữ liệu chặn từ tiện ích trình duyệt.',
+                }));
+                grid.append(appBlkSec, domBlkSec);
+                container.append(grid);
+            }
 
             if (bNavs.length || bDns.length || totalRawDns > 0 || syncedAt) {
                 const techDetails = node('details', undefined, {class: 'tech-details'});
-                techDetails.append(node('summary', 'Chi tiết chặn trang web'));
+                techDetails.append(node('summary', 'Chi tiết kỹ thuật · Chặn DNS & trình duyệt'));
 
                 const summaryStrip = node('div', undefined, {class: 'tech-summary-strip'});
                 const makeTechStat = (label, val, sub) => {
@@ -1105,7 +1130,7 @@ export function renderActivityReports(container, {
                     return box;
                 };
                 summaryStrip.append(
-                    makeTechStat('Điều hướng trình duyệt bị chặn', `${totalBlockedNavs} lượt`, 'Xác nhận từ tiện ích trình duyệt'),
+                    makeTechStat('Điều hướng trình duyệt bị chặn', hasBrowserTelemetry ? `${totalBlockedNavs} lượt` : 'Chưa có dữ liệu', 'Xác nhận từ tiện ích trình duyệt'),
                     makeTechStat(
                         'Yêu cầu DNS bị chặn',
                         `${totalBlockedDns} đợt`,
@@ -1117,7 +1142,7 @@ export function renderActivityReports(container, {
                 }
                 techDetails.append(
                     summaryStrip,
-                    node('p', 'Yêu cầu DNS có thể phát sinh từ kết nối nền hoặc gợi ý trước của trình duyệt (không nhất thiết là truy cập chủ động) và được thống kê tách biệt để tránh cộng trùng với lượt chặn trình duyệt.', {class: 'muted', style: 'margin:8px 0 0;font-size:12px;'}),
+                    node('p', 'Yêu cầu DNS mức mạng có thể phát sinh từ kết nối nền hoặc gợi ý trước của trình duyệt (không nhất thiết là lượt mở trang chủ động) nên không cộng vào thống kê chặn trang web chính.', {class: 'muted', style: 'margin:8px 0 0;font-size:12px;'}),
                 );
 
                 if (bNavs.length || bDns.length) {
@@ -1213,91 +1238,176 @@ export function renderUnifiedRequestsInbox(container, {
             const form = node('form', undefined, {class: 'inbox-card is-pending'});
             const metaRow = node('div', undefined, {class: 'request-meta-row'});
             const badges = node('div', undefined, {class: 'inbox-meta-left'});
-            badges.append(
-                node('span', kind.label, {class: `badge ${kind.cls}`}),
-            );
-            if (row.domain) {
-                badges.append(node('span', `Trang web: ${row.domain}`, {class: 'badge badge-applied'}));
-            }
+            badges.append(node('span', kind.label, {class: `badge ${kind.cls}`}));
             const ctxMeta = [childName, devLabel].filter(Boolean).join(' · ');
             if (ctxMeta) badges.append(node('span', ctxMeta, {class: 'muted'}));
             metaRow.append(badges, node('span', formatTimestamp(row.created_at), {class: 'muted', style: 'font-size:12px;'}));
 
             const description = node('div', row.reason, {class: 'inbox-child-message'});
-            const action = node('select', undefined, {'aria-label': 'Chọn cách xử lý yêu cầu'});
-            for (const [value, label] of [
-                ['add_15m', 'Đồng ý: Thêm 15 phút'],
-                ['unlock', 'Đồng ý: Mở khóa máy'],
-                ['allow_domain', 'Đồng ý: Cho phép trang web'],
-                ['allow_app', 'Đồng ý: Cho phép ứng dụng'],
-                ['reply', 'Chỉ gửi lời nhắn'],
-                ['deny', 'Từ chối yêu cầu'],
-            ]) action.append(node('option', label, {value}));
-            action.value = kind.kind === 'appeal' ? 'allow_domain' : (kind.kind === 'time' ? 'add_15m' : 'reply');
-
-            const extra = node('div', undefined, {class: 'request-extra'});
-            const domain = node('input', undefined, {placeholder: 'Tên miền cho phép, vd: chess.com', 'aria-label': 'Tên miền được duyệt', hidden: ''});
-            if (row.domain) domain.value = row.domain;
-            const appPicker = node('select', undefined, {'aria-label': 'Chọn ứng dụng phát hiện trên thiết bị', hidden: ''});
-            appPicker.append(node('option', '— Chọn ứng dụng phát hiện trên thiết bị —', {value: ''}));
-            for (const appItem of (deviceApps || [])) {
-                if (!appItem?.process_name || !appItem?.sha256) continue;
-                const label = `${appItem.display_name || friendlyAppName(appItem.process_name)}`;
-                appPicker.append(node('option', label, {value: `${appItem.process_name}|${appItem.sha256}`}));
-            }
-            const process = node('input', undefined, {placeholder: 'Tên tệp ứng dụng (.exe)', 'aria-label': 'Tên ứng dụng được duyệt', hidden: ''});
-            const hash = node('input', undefined, {placeholder: 'Mã băm SHA-256 (64 ký tự)', 'aria-label': 'Mã băm SHA-256 ứng dụng', class: 'mono-input', hidden: ''});
-            if (typeof appPicker.addEventListener === 'function') {
-                appPicker.addEventListener('change', () => {
-                    const [pName, pSha] = String(appPicker.value || '').split('|');
-                    if (pName && pSha) {
-                        process.value = pName;
-                        hash.value = pSha;
-                        updatePreview();
-                    }
-                });
-            }
-            extra.append(domain, appPicker, process, hash);
-
-            const preview = node('div', undefined, {class: 'request-effect-preview', role: 'status'});
-            const updatePreview = () => {
-                domain.hidden = action.value !== 'allow_domain';
-                const isAppAction = action.value === 'allow_app';
-                appPicker.hidden = !(isAppAction && (deviceApps || []).length > 0);
-                process.hidden = !isAppAction;
-                hash.hidden = !isAppAction;
-                const info = requestEffectPreview(action.value, {
-                    domain: domain.value.trim(),
-                    processName: process.value.trim(),
-                });
-                preview.setAttribute('data-tone', info.tone);
-                preview.textContent = info.text;
-            };
-            action.addEventListener?.('change', updatePreview);
-            domain.addEventListener?.('input', updatePreview);
-            process.addEventListener?.('input', updatePreview);
-            updatePreview();
-
             const replyBox = node('div', undefined, {class: 'inbox-reply-area'});
-            const ctrlRow = node('div', undefined, {class: 'form-row', style: 'margin:8px 0 0;'});
-            const feedback = node('input', undefined, {required: '', maxlength: '2000', placeholder: 'Nhập lời nhắn gửi con…', 'aria-label': 'Phản hồi gửi con'});
-            const submit = node('button', 'Gửi phản hồi', {type: 'submit'});
-            ctrlRow.append(action, feedback, submit);
-            replyBox.append(extra, preview, ctrlRow);
+
+            const wk = kind.workflowKind || kind.kind;
+            let domainInput = null;
+            let appSelect = null;
+            let processInput = null;
+            let hashInput = null;
+            let resolvedAppProc = row.app_process_name || (wk === 'app' ? row.subject : '') || '';
+            let resolvedAppSha = row.app_sha256 || '';
+
+            if (wk === 'website' && row.domain) {
+                const targetBar = node('div', undefined, {class: 'inbox-target-bar'});
+                targetBar.append(
+                    node('span', 'Trang web:', {class: 'inbox-target-label'}),
+                    node('strong', row.domain, {class: 'inbox-target-val'}),
+                );
+                replyBox.append(targetBar);
+            } else if (wk === 'app') {
+                const candidates = Array.isArray(row.app_candidates) && row.app_candidates.length
+                    ? row.app_candidates
+                    : (deviceApps || []).filter(a => a?.process_name && a?.sha256 && a.process_name.toLowerCase() === resolvedAppProc.toLowerCase());
+                if (!resolvedAppSha && candidates.length === 1) {
+                    resolvedAppSha = candidates[0].sha256;
+                }
+                const dispApp = normalizeFriendlyAppLabel(row.app_display_name || candidates[0]?.display_name, resolvedAppProc);
+                const targetBar = node('div', undefined, {class: 'inbox-target-bar'});
+                targetBar.append(
+                    node('span', 'Ứng dụng:', {class: 'inbox-target-label'}),
+                    node('strong', dispApp, {class: 'inbox-target-val'}),
+                );
+                if (resolvedAppSha) {
+                    targetBar.append(node('span', `Đã xác minh · ID ${resolvedAppSha.slice(0, 8)}`, {class: 'badge badge-applied'}));
+                }
+                replyBox.append(targetBar);
+                if (candidates.length > 1) {
+                    const pickWrap = node('label', 'Chọn đúng phiên bản ứng dụng', {class: 'inbox-confirm-field'});
+                    appSelect = node('select', undefined, {'aria-label': 'Chọn phiên bản ứng dụng cần cho phép'});
+                    appSelect.append(node('option', '— Chọn phiên bản ứng dụng —', {value: ''}));
+                    for (const c of candidates) {
+                        const cName = normalizeFriendlyAppLabel(c.display_name, c.process_name);
+                        appSelect.append(node('option', `${cName} (${c.process_name} · ID ${c.sha256.slice(0, 8)})`, {value: `${c.process_name}|${c.sha256}`}));
+                    }
+                    pickWrap.append(appSelect);
+                    replyBox.append(pickWrap);
+                } else if (!resolvedAppSha) {
+                    const confirmRow = node('div', undefined, {class: 'request-extra'});
+                    processInput = node('input', undefined, {
+                        value: resolvedAppProc,
+                        placeholder: 'Tên tệp thực thi (.exe)',
+                        'aria-label': 'Tên ứng dụng được duyệt',
+                    });
+                    hashInput = node('input', undefined, {
+                        placeholder: 'Mã xác minh SHA-256 (64 ký tự)',
+                        'aria-label': 'Mã băm SHA-256 ứng dụng',
+                        class: 'mono-input',
+                    });
+                    confirmRow.append(processInput, hashInput);
+                    replyBox.append(confirmRow);
+                }
+            } else if (wk === 'legacy_website') {
+                const confirmWrap = node('label', 'Xác nhận tên miền cần cho phép', {class: 'inbox-confirm-field'});
+                domainInput = node('input', undefined, {
+                    placeholder: 'vd: example.com',
+                    'aria-label': 'Tên miền được duyệt',
+                });
+                confirmWrap.append(domainInput);
+                replyBox.append(confirmWrap);
+            } else if (wk === 'legacy_app') {
+                const extra = node('div', undefined, {class: 'request-extra'});
+                if ((deviceApps || []).length > 0) {
+                    appSelect = node('select', undefined, {'aria-label': 'Chọn ứng dụng phát hiện trên thiết bị'});
+                    appSelect.append(node('option', '— Chọn ứng dụng trên thiết bị —', {value: ''}));
+                    for (const appItem of deviceApps) {
+                        if (!appItem?.process_name || !appItem?.sha256) continue;
+                        const label = normalizeFriendlyAppLabel(appItem.display_name, appItem.process_name);
+                        appSelect.append(node('option', `${label} (${appItem.process_name})`, {value: `${appItem.process_name}|${appItem.sha256}`}));
+                    }
+                    extra.append(appSelect);
+                } else {
+                    processInput = node('input', undefined, {placeholder: 'Tên tệp ứng dụng (.exe)', 'aria-label': 'Tên ứng dụng được duyệt'});
+                    hashInput = node('input', undefined, {placeholder: 'Mã băm SHA-256 (64 ký tự)', 'aria-label': 'Mã băm SHA-256 ứng dụng', class: 'mono-input'});
+                    extra.append(processInput, hashInput);
+                }
+                replyBox.append(extra);
+            }
+
+            const feedback = node('input', undefined, {
+                maxlength: '2000',
+                placeholder: wk === 'general' ? 'Nhập lời nhắn gửi con…' : 'Lời nhắn gửi con (không bắt buộc)…',
+                'aria-label': 'Phản hồi gửi con',
+            });
+
+            const submitAction = (chosenAction, clickedBtn) => {
+                let targetDomain = row.domain || '';
+                if (domainInput) targetDomain = domainInput.value.trim();
+                let targetProc = resolvedAppProc;
+                let targetSha = resolvedAppSha;
+                if (appSelect && appSelect.value) {
+                    const [pName, pSha] = String(appSelect.value).split('|');
+                    targetProc = pName || targetProc;
+                    targetSha = pSha || targetSha;
+                }
+                if (processInput) targetProc = processInput.value.trim();
+                if (hashInput) targetSha = hashInput.value.trim();
+                onSubmitReview({
+                    request: row,
+                    action: chosenAction,
+                    feedback: feedback.value,
+                    domain: targetDomain,
+                    processName: targetProc,
+                    sha256: targetSha,
+                    selectedDeviceId,
+                    submitButton: clickedBtn,
+                });
+            };
+
+            const ctrlRow = node('div', undefined, {class: 'inbox-response-row'});
+            const actionsWrap = node('div', undefined, {class: 'inbox-action-buttons'});
+
+            const addActionBtn = (label, chosenAction, cls) => {
+                const btn = node('button', label, {
+                    type: 'button',
+                    class: cls,
+                    'data-review-action': chosenAction,
+                });
+                btn.onclick = () => submitAction(chosenAction, btn);
+                actionsWrap.append(btn);
+                return btn;
+            };
+
+            let primaryBtn = null;
+            if (wk === 'website') {
+                primaryBtn = addActionBtn('Cho phép trang web', 'allow_domain', '');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            } else if (wk === 'app') {
+                primaryBtn = addActionBtn('Cho phép ứng dụng', 'allow_app', '');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            } else if (wk === 'time') {
+                primaryBtn = addActionBtn('Tặng thêm 15 phút', 'add_15m', '');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            } else if (wk === 'unlock') {
+                primaryBtn = addActionBtn('Mở khóa máy', 'unlock', '');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            } else if (wk === 'legacy_website') {
+                primaryBtn = addActionBtn('Cho phép trang web', 'allow_domain', '');
+                addActionBtn('Chỉ gửi lời nhắn', 'reply', 'btn-secondary');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            } else if (wk === 'legacy_app') {
+                primaryBtn = addActionBtn('Cho phép ứng dụng', 'allow_app', '');
+                addActionBtn('Chỉ gửi lời nhắn', 'reply', 'btn-secondary');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            } else {
+                primaryBtn = addActionBtn('Gửi lời nhắn', 'reply', '');
+                addActionBtn('Từ chối', 'deny', 'btn-secondary');
+            }
+
+            ctrlRow.append(feedback, actionsWrap);
+            replyBox.append(ctrlRow);
             form.append(metaRow, description, replyBox);
 
             form.onsubmit = event => {
                 event.preventDefault();
-                onSubmitReview({
-                    request: row,
-                    action: action.value,
-                    feedback: feedback.value,
-                    domain: domain.value.trim(),
-                    processName: process.value.trim(),
-                    sha256: hash.value.trim(),
-                    selectedDeviceId,
-                    submitButton: submit,
-                });
+                const defaultAction = primaryBtn?.getAttribute('data-review-action') || 'reply';
+                submitAction(defaultAction, primaryBtn);
             };
             list.append(form);
         } else {

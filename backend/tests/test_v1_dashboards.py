@@ -63,7 +63,10 @@ def test_report_intervals_daily_weekly_top_ten_separation_dedup_and_shared_overa
     assert current['domain_seconds'] == 30 + sum(range(1,13))
     assert current['app_seconds'] == 60 + sum(range(1,13))
     assert current['overall_seconds'] == 1500
-    assert report['blocked_attempts'] == 2
+    # Primary blocked_attempts counts app blocks + confirmed browser navigations only
+    # (unattributed/DNS-only blocked_domain stays in technical DNS counters).
+    assert report['blocked_attempts'] == 1
+    assert report['blocked_dns_requests_total'] == 1
     assert report['category_seconds']['entertainment'] == 60
     assert len(report['top_apps']) == len(report['top_domains']) == 10
     assert report['top_apps'][0] == {'subject': 'lesson.exe', 'duration_sec': 60}
@@ -491,7 +494,9 @@ def test_reports_device_filter_blocked_breakdowns_and_enriched_devices(server):
     assert rep_a['device_id'] == dev_a['device_id']
     assert [r['subject'] for r in rep_a['top_apps']] == ['study.exe']
     assert rep_a['blocked_apps_top'] == [{'subject': 'game.exe', 'count': 1}]
-    assert rep_a['blocked_domains_top'] == [{'subject': 'bad.example', 'count': 1}]
+    # Unattributed/DNS-only blocked_domain is kept in technical DNS metrics, never primary browser blocks.
+    assert rep_a['blocked_domains_top'] == []
+    assert rep_a['blocked_dns_top'] == [{'subject': 'bad.example', 'count': 1}]
     assert rep_a['domain_queries_top'] == [{'subject': 'dnsonly.example', 'count': 1}]
     # DNS query with 0s duration must never be counted as browsing duration.
     assert rep_a['top_domains'] == []
@@ -740,17 +745,19 @@ def test_mt04_reports_separate_browser_navigations_from_dns_and_deduplicate_burs
     # Confirmed browser navigation blocks recorded exactly 1 (deduplicated second call).
     assert rep['blocked_web_navigations_total'] == 1
     assert rep['blocked_navigations_top'] == [{'subject': 'example.com', 'count': 1}]
-    # Cross-layer dedup: example.com DNS episode within +/-30s of confirmed browser navigation
-    # is NOT double-counted in combined blocked_domains (1 example.com + 1 wikipedia.org = 2).
-    assert rep['blocked_attempts'] == 2
-    assert rep['daily'][-1]['blocked_domains'] == 2
+    # Primary parent-facing website block metrics count confirmed browser navigations ONLY;
+    # DNS-only bursts (wikipedia.org) remain in blocked_dns_requests / blocked_dns_top.
+    assert rep['blocked_attempts'] == 1
+    assert rep['daily'][-1]['blocked_domains'] == 1
     assert rep['daily'][-1]['blocked_web_navigations'] == 1
     assert rep['daily'][-1]['blocked_dns_requests'] == 2
     assert rep['daily'][-1]['raw_blocked_dns_requests'] == 26
-    assert rep['blocked_domains_top'] == [
+    assert rep['blocked_domains_top'] == [{'subject': 'example.com', 'count': 1}]
+    assert rep['blocked_dns_top'] == [
         {'subject': 'example.com', 'count': 1},
         {'subject': 'wikipedia.org', 'count': 1},
     ]
+    assert rep['has_browser_telemetry'] is True
     assert rep['last_synced_at'] is not None
 
 
@@ -1033,6 +1040,245 @@ def test_ux05_structured_blocked_website_appeals_roundtrip_and_erasure(server):
     assert client.delete(f'/api/v1/children/{ids["child"]}', headers=parent).status_code == 200
     with sessions() as db:
         assert db.query(m.RequestContext).count() == 0
+
+
+def test_phase4b1_website_blocks_semantics_dns_browser_legacy_dates_and_multidevice(server):
+    """Primary website block totals count confirmed browser navigations only; DNS stays technical."""
+    client, _, ids = server
+    parent = login(client)
+    dev_a, _ = enroll(client, ids, parent)
+    dev_b, _ = enroll(client, ids, parent)
+    pol_a = publish(client, ids, dev_a, parent)['policy']
+    pol_b = publish(client, ids, dev_b, parent)['policy']
+    now = core.stamp()
+    yesterday = now - timedelta(days=1)
+
+    # 1. DNS-only & legacy unattributed blocked_domain on dev_a (no browser extension connected yet)
+    dns_events = [
+        {
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': (yesterday - timedelta(seconds=idx)).isoformat(),
+                'device_id': dev_a['device_id'],
+                'child_id': ids['child'],
+                'type': 'blocked_domain',
+                'subject': 'wikipedia.org',
+                'duration_sec': 0,
+                'policy_id': pol_a['policy_id'],
+            },
+            'block_source': 'dns_filter',
+        }
+        for idx in range(5)
+    ] + [
+        {
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': (now - timedelta(seconds=40)).isoformat(),
+                'device_id': dev_a['device_id'],
+                'child_id': ids['child'],
+                'type': 'blocked_domain',
+                'subject': 'legacy-only.example',
+                'duration_sec': 0,
+                'policy_id': pol_a['policy_id'],
+            },
+        },
+        {
+            'idempotency_key': str(uuid4()),
+            'event': {
+                'ts': (now - timedelta(seconds=30)).isoformat(),
+                'device_id': dev_a['device_id'],
+                'child_id': ids['child'],
+                'type': 'blocked_app',
+                'subject': 'putty.exe',
+                'duration_sec': 0,
+                'policy_id': pol_a['policy_id'],
+            },
+        },
+    ]
+    assert client.post(
+        '/api/v1/events/batch',
+        headers=bearer(dev_a),
+        json={'batch_id': str(uuid4()), 'device_id': dev_a['device_id'], 'child_id': ids['child'], 'events': dns_events},
+    ).status_code == 200
+
+    rep_dns_only = client.get(f'/api/v1/children/{ids["child"]}/reports?days=7&device_id={dev_a["device_id"]}').json()
+    assert rep_dns_only['has_browser_telemetry'] is False
+    assert rep_dns_only['blocked_web_navigations_total'] == 0
+    assert rep_dns_only['blocked_domains_top'] == []
+    # Only the 1 app block counts in blocked_attempts (DNS/legacy never inferred as browser navs)
+    assert rep_dns_only['blocked_attempts'] == 1
+    assert rep_dns_only['blocked_dns_requests_total'] == 2
+    assert rep_dns_only['raw_blocked_dns_requests_total'] == 6
+
+    # 2. Browser-only confirmed navigation on dev_b + overlapping DNS+browser on dev_a
+    ext_a_headers = {'Authorization': 'Bearer ' + client.post('/api/v1/auth/extension-credential', json={}, headers=child_login(client, dev_a)).json()['extension_token']}
+    ext_b_headers = {'Authorization': 'Bearer ' + client.post('/api/v1/auth/extension-credential', json={}, headers=child_login(client, dev_b)).json()['extension_token']}
+    assert client.post('/api/v1/extension/blocked-navigation', headers=ext_a_headers, json={'domain': 'reddit.com', 'kind': 'blocked'}).status_code == 204
+    assert client.post('/api/v1/extension/blocked-navigation', headers=ext_b_headers, json={'domain': 'facebook.com', 'kind': 'blocked'}).status_code == 204
+    # Overlapping DNS burst on dev_a for reddit.com
+    assert client.post(
+        '/api/v1/events/batch',
+        headers=bearer(dev_a),
+        json={
+            'batch_id': str(uuid4()),
+            'device_id': dev_a['device_id'],
+            'child_id': ids['child'],
+            'events': [{
+                'idempotency_key': str(uuid4()),
+                'event': {
+                    'ts': now.isoformat(),
+                    'device_id': dev_a['device_id'],
+                    'child_id': ids['child'],
+                    'type': 'blocked_domain',
+                    'subject': 'reddit.com',
+                    'duration_sec': 0,
+                    'policy_id': pol_a['policy_id'],
+                },
+                'block_source': 'dns_filter',
+            }],
+        },
+    ).status_code == 200
+
+    login(client)
+    rep_all = client.get(f'/api/v1/children/{ids["child"]}/reports?days=7').json()
+    assert rep_all['has_browser_telemetry'] is True
+    # 1 app block (dev_a) + 1 browser nav reddit.com (dev_a) + 1 browser nav facebook.com (dev_b) = 3
+    assert rep_all['blocked_web_navigations_total'] == 2
+    assert rep_all['blocked_attempts'] == 3
+    assert {r['subject'] for r in rep_all['blocked_domains_top']} == {'reddit.com', 'facebook.com'}
+    # Device filter isolates dev_b (only facebook.com, 0 DNS bursts)
+    rep_b = client.get(f'/api/v1/children/{ids["child"]}/reports?days=7&device_id={dev_b["device_id"]}').json()
+    assert rep_b['blocked_attempts'] == 1
+    assert rep_b['blocked_web_navigations_total'] == 1
+    assert rep_b['blocked_dns_requests_total'] == 0
+    assert rep_b['blocked_domains_top'] == [{'subject': 'facebook.com', 'count': 1}]
+    # 1-day filter excludes yesterday's wikipedia.org DNS burst from raw count
+    rep_1d = client.get(f'/api/v1/children/{ids["child"]}/reports?days=1&device_id={dev_a["device_id"]}').json()
+    assert rep_1d['blocked_attempts'] == 2
+    assert rep_1d['blocked_web_navigations_total'] == 1
+    assert rep_1d['raw_blocked_dns_requests_total'] == 2
+
+
+def test_phase4b1_request_aware_review_workflow_and_backend_validation(server):
+    """Backend strictly validates request type, target binding, optional replies, and device/profile scope."""
+    client, sessions, ids = server
+    parent = login(client)
+    dev_a, _ = enroll(client, ids, parent)
+    dev_b, _ = enroll(client, ids, parent)
+    sibling_dev, _ = enroll(client, ids, parent, child='sibling')
+    publish(client, ids, dev_a, parent)
+    publish(client, ids, dev_b, parent)
+    publish(client, {**ids, 'child': ids['sibling']}, sibling_dev, parent)
+
+    # Seed verified app inventory for putty.exe on dev_a
+    sha_putty = 'a1b2c3d4' + '0' * 56
+    assert client.post(
+        '/api/v1/agent/app-inventory',
+        headers=bearer(dev_a),
+        json={'apps': [{'process_name': 'putty.exe', 'sha256': sha_putty, 'display_name': 'PuTTY', 'source': 'installed'}]},
+    ).status_code == 204
+
+    child_hdr = child_login(client, dev_a)
+    base = f'/api/v1/children/{ids["child"]}'
+
+    # 1. Website request: automatic target binding, optional reply, rejects mismatched domain & unrelated actions & cross-device
+    web_req = client.post(
+        f'{base}/requests',
+        headers=child_hdr,
+        json={'reason': 'Con cần mở Wikipedia để làm bài', 'target_type': 'domain', 'domain': 'wikipedia.org', 'block_kind': 'blocked'},
+    ).json()
+    assert web_req['request_kind'] == 'website'
+    assert web_req['structured_target'] is True
+    parent = login(client)
+    # Invalid unrelated actions rejected (422)
+    for bad_action in ({'action': 'add_15m'}, {'action': 'unlock'}, {'action': 'allow_app', 'process_name': 'putty.exe', 'sha256': sha_putty}):
+        assert client.post(f'{base}/requests/{web_req["request_id"]}/review', headers=parent, json=bad_action).status_code == 422
+    # Manipulated domain substitution rejected (422)
+    assert client.post(
+        f'{base}/requests/{web_req["request_id"]}/review',
+        headers=parent,
+        json={'action': 'allow_domain', 'domain': 'evil.example'},
+    ).status_code == 422
+    # Cross-child device rejected (404), same-child different device rejected (422)
+    assert client.post(
+        f'{base}/requests/{web_req["request_id"]}/review',
+        headers=parent,
+        json={'action': 'allow_domain', 'device_id': sibling_dev['device_id']},
+    ).status_code == 404
+    assert client.post(
+        f'{base}/requests/{web_req["request_id"]}/review',
+        headers=parent,
+        json={'action': 'allow_domain', 'device_id': dev_b['device_id']},
+    ).status_code == 422
+    # Valid approval with automatic domain binding and optional empty reply succeeds (200)
+    ok_web = client.post(
+        f'{base}/requests/{web_req["request_id"]}/review',
+        headers=parent,
+        json={'action': 'allow_domain'},
+    )
+    assert ok_web.status_code == 200, ok_web.text
+    assert ok_web.json()['status'] == 'approved'
+    assert ok_web.json()['feedback'] is None
+    pol_after = client.get(f'/api/v1/devices/{dev_a["device_id"]}/policy').json()['policy']
+    assert len([r for r in pol_after['domain_rules'] if r['domain'] == 'wikipedia.org' and r['action'] == 'allow']) == 1
+
+    # 2. App request: verified SHA-256 identity resolved & enforced
+    app_req_id = str(uuid4())
+    assert client.post(
+        '/api/v1/agent/appeals',
+        headers=bearer(dev_a),
+        json={'request_id': app_req_id, 'session_id': str(uuid4()), 'kind': 'appeal_block', 'target_type': 'app', 'subject': 'putty.exe'},
+    ).status_code == 200
+    listed = {r['request_id']: r for r in client.get(f'{base}/requests').json()}
+    assert listed[app_req_id]['request_kind'] == 'app'
+    assert listed[app_req_id]['app_sha256'] == sha_putty
+    # Wrong SHA-256 or unrelated action rejected
+    assert client.post(f'{base}/requests/{app_req_id}/review', headers=parent, json={'action': 'allow_domain', 'domain': 'putty.org'}).status_code == 422
+    assert client.post(f'{base}/requests/{app_req_id}/review', headers=parent, json={'action': 'allow_app', 'process_name': 'putty.exe', 'sha256': 'f' * 64}).status_code == 422
+    # Valid approval with verified identity succeeds
+    ok_app = client.post(f'{base}/requests/{app_req_id}/review', headers=parent, json={'action': 'allow_app', 'feedback': 'Duyệt cho học'})
+    assert ok_app.status_code == 200, ok_app.text
+    pol_after = client.get(f'/api/v1/devices/{dev_a["device_id"]}/policy').json()['policy']
+    assert any(r['process_name'] == 'putty.exe' and r['sha256'] == sha_putty and r['action'] == 'allow' for r in pol_after['app_rules'])
+
+    # 3. Time request & Unlock request: contextual actions only
+    time_req_id = str(uuid4())
+    assert client.post(
+        '/api/v1/agent/appeals',
+        headers=bearer(dev_a),
+        json={'request_id': time_req_id, 'session_id': str(uuid4()), 'kind': 'request_more_time'},
+    ).status_code == 200
+    assert client.post(f'{base}/requests/{time_req_id}/review', headers=parent, json={'action': 'unlock'}).status_code == 422
+    assert client.post(f'{base}/requests/{time_req_id}/review', headers=parent, json={'action': 'add_15m'}).status_code == 200
+
+    child_hdr = child_login(client, dev_a)
+    unlock_req = client.post(
+        f'{base}/requests',
+        headers=child_hdr,
+        json={'reason': 'Con xin mở khóa máy để nộp bài', 'target_type': 'unlock', 'block_kind': 'curfew'},
+    ).json()
+    parent = login(client)
+    assert client.post(f'{base}/requests/{unlock_req["request_id"]}/review', headers=parent, json={'action': 'add_15m'}).status_code == 422
+    assert client.post(f'{base}/requests/{unlock_req["request_id"]}/review', headers=parent, json={'action': 'unlock'}).status_code == 200
+
+    # 4. Legacy unstructured website request: never silently guesses, supports message-only reply & explicit domain confirm & optional-reply rejection
+    child_hdr = child_login(client, dev_a)
+    legacy_req = client.post(f'{base}/requests', headers=child_hdr, json={'reason': 'Con nghĩ trang này bị chặn nhầm: facebook.com'}).json()
+    legacy_req_2 = client.post(f'{base}/requests', headers=child_hdr, json={'reason': 'Con nghĩ trang này bị chặn nhầm: reddit.com'}).json()
+    parent = login(client)
+    assert legacy_req['request_kind'] == 'legacy_website'
+    assert legacy_req['structured_target'] is False
+    # Omitting domain on legacy request must fail (never silently guess from text)
+    assert client.post(f'{base}/requests/{legacy_req["request_id"]}/review', headers=parent, json={'action': 'allow_domain'}).status_code == 422
+    # Empty reply-only rejected (422); non-empty reply-only marks answered without modifying policy
+    assert client.post(f'{base}/requests/{legacy_req["request_id"]}/review', headers=parent, json={'action': 'reply', 'feedback': ''}).status_code == 422
+    pol_ver_before = client.get(f'/api/v1/devices/{dev_a["device_id"]}/policy').json()['policy']['policy_version']
+    rep_only = client.post(f'{base}/requests/{legacy_req["request_id"]}/review', headers=parent, json={'action': 'reply', 'feedback': 'Để bố mẹ xem lại nhé'})
+    assert rep_only.status_code == 200 and rep_only.json()['status'] == 'answered'
+    assert client.get(f'/api/v1/devices/{dev_a["device_id"]}/policy').json()['policy']['policy_version'] == pol_ver_before
+    # Optional-reply rejection succeeds cleanly
+    rej = client.post(f'{base}/requests/{legacy_req_2["request_id"]}/review', headers=parent, json={'action': 'deny'})
+    assert rej.status_code == 200 and rej.json()['status'] == 'denied' and rej.json()['feedback'] is None
 
 
 

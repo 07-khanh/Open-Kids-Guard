@@ -881,28 +881,35 @@ function renderRequestsInboxView() {
         deviceApps: latestDeviceApps,
         selectedDeviceId: device.value,
         onSubmitReview: ({request, action, feedback, domain, processName, sha256, selectedDeviceId, submitButton}) => run(async () => {
-            submitButton.disabled = true;
+            if (submitButton) submitButton.disabled = true;
             message('Đang lưu phản hồi…', 'info');
             try {
-                const payload = {action, feedback};
+                const cleanedFeedback = String(feedback || '').trim();
+                if (action === 'reply' && !cleanedFeedback) {
+                    throw Error('Hãy nhập lời nhắn gửi con trước khi gửi.');
+                }
+                const payload = {action, feedback: cleanedFeedback};
                 if (['unlock', 'add_15m', 'allow_domain', 'allow_app'].includes(action)) {
                     payload.device_id = request.device_id || selectedDeviceId;
                 }
                 if (action === 'allow_domain') {
-                    if (!domain) throw Error('Hãy nhập tên miền cần cho phép.');
-                    payload.domain = domain.toLowerCase();
+                    const resolvedDomain = String(domain || request.domain || '').trim().toLowerCase().replace(/\.+$/, '');
+                    if (!resolvedDomain) throw Error('Hãy nhập tên miền cần cho phép.');
+                    payload.domain = resolvedDomain;
                 }
                 if (action === 'allow_app') {
-                    if (!processName || !/^[a-fA-F0-9]{64}$/.test(sha256)) {
-                        throw Error('Hãy nhập tên tiến trình (.exe) và mã SHA-256 hợp lệ (64 ký tự).');
+                    const resolvedProc = String(processName || request.app_process_name || '').trim();
+                    const resolvedSha = String(sha256 || request.app_sha256 || '').trim().toLowerCase();
+                    if (!resolvedProc || !/^[a-f0-9]{64}$/.test(resolvedSha)) {
+                        throw Error('Cần chọn đúng ứng dụng đã xác minh (tên tệp .exe và mã SHA-256).');
                     }
-                    payload.process_name = processName;
-                    payload.sha256 = sha256.toLowerCase();
+                    payload.process_name = resolvedProc;
+                    payload.sha256 = resolvedSha;
                 }
                 await api.call(`children/${encodeURIComponent(child.value)}/requests/${request.request_id}/review`, payload);
                 message('Đã lưu quyết định và gửi phản hồi cho con.', 'success');
                 await Promise.all([refresh(), loadPolicy()]);
-            } finally { submitButton.disabled = false; }
+            } finally { if (submitButton) submitButton.disabled = false; }
         }),
     });
 }

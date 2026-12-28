@@ -275,8 +275,8 @@ def dashboard_request(child_id: UUID, payload: s.RequestReason, request: Request
         db,
         record,
         request.state.core_session.device_id,
-        target_type=payload.target_type or ('domain' if payload.domain else None),
-        appeal_subject=payload.domain,
+        target_type=payload.target_type or ('domain' if payload.domain else ('app' if payload.process_name else None)),
+        appeal_subject=payload.domain or payload.process_name,
         block_kind=payload.block_kind,
     )
     return request_view(db, record)
@@ -796,7 +796,8 @@ def agent_appeal(payload: ChildAppeal,
         from ..services.dashboard import track_request
         record = m.ChildRequest(id=str(payload.request_id), child_id=device.child_id, reason=reason)
         db.add(record)
-        track_request(db, record, device.id, target_type=payload.target_type, appeal_subject=payload.subject)
+        target_type = payload.target_type or ('time' if payload.kind == 'request_more_time' else None)
+        track_request(db, record, device.id, target_type=target_type, appeal_subject=payload.subject)
     return {'request_id': payload.request_id, 'status': 'queued'}
 
 

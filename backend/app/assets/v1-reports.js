@@ -721,7 +721,7 @@ export async function loadTransparency(api, childId, container, days = 7) {
         node('h3', 'Chi tiết theo ngày'),
         table(
             ['Ngày', 'Tổng (phút)', 'Ứng dụng (phút)', 'Trang web (phút)', 'Chặn ứng dụng', 'Chặn trang web'],
-            report.daily.map(row => [formatViDate(row.day), minutes(row.overall_seconds), minutes(row.app_seconds), minutes(row.domain_seconds), String(row.blocked_apps), String(row.blocked_domains)])
+            report.daily.map(row => [formatViDate(row.day), minutes(row.overall_seconds), minutes(row.app_seconds), minutes(row.domain_seconds), String(row.blocked_apps), String(row.blocked_web_navigations ?? row.blocked_domains ?? 0)])
         )
     );
 

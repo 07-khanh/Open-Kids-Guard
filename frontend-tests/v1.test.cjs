@@ -1588,15 +1588,16 @@ test('Phase 4A Workstream 3 (UX-05): structured website appeals submit domain co
     const walk = el => [el, ...el.childNodes.flatMap(n => n instanceof Element ? walk(n) : [])];
     const all = walk(holder);
     assert.match(holder.textContent, /Trang web: wikipedia\.org/);
-    const selectEl = all.find(el => el.tag === 'select' && el.attributes?.['aria-label'] === 'Chọn cách xử lý yêu cầu');
-    assert.equal(selectEl.value, 'allow_domain');
-    const domainInput = all.find(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Tên miền được duyệt');
-    assert.equal(domainInput.value, 'wikipedia.org');
-    assert.equal(domainInput.hidden, false);
-    const formEl = all.find(el => el.tag === 'form');
+    // Structured website request uses contextual buttons with read-only target binding (no generic dropdown or manual domain re-entry)
+    assert.equal(all.some(el => el.tag === 'select' && el.attributes?.['aria-label'] === 'Chọn cách xử lý yêu cầu'), false);
+    assert.equal(all.some(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Tên miền được duyệt'), false);
+    const allowBtn = all.find(el => el.tag === 'button' && el.attributes?.['data-review-action'] === 'allow_domain');
+    const denyBtn = all.find(el => el.tag === 'button' && el.attributes?.['data-review-action'] === 'deny');
+    assert.ok(allowBtn && allowBtn.textContent === 'Cho phép trang web');
+    assert.ok(denyBtn && denyBtn.textContent === 'Từ chối');
     const feedbackInput = all.find(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Phản hồi gửi con');
     feedbackInput.value = 'Đồng ý mở cho con học';
-    formEl.onsubmit({preventDefault() {}});
+    allowBtn.onclick();
     assert.equal(submittedReview.action, 'allow_domain');
     assert.equal(submittedReview.domain, 'wikipedia.org');
 });
@@ -1860,11 +1861,111 @@ test('Phase 4B.1 UI/UX final polish: human durations, Windows Terminal, concrete
     assert.ok(catSection, 'Expected content-category breakdown card');
     assert.equal(walk(catSection).some(el => (el.attributes?.class || '').includes('rank-num')), false, 'Content categories must not display decorative rank numbers');
 
-    // 5. Parent HTML copy cleanup: no redundant Unlock subtitle, consolidated PIN modal with Hủy button
+    // 5. Parent HTML copy cleanup: no redundant Unlock subtitle, consolidated PIN modal with Hủy button,
+    //    removed domain precedence subtitle & content-category scope accordion
     const parentHtml = await fs.readFile(path.join(root, 'parent-app/index.html'), 'utf8');
     assert.equal(parentHtml.includes('Gỡ khóa thủ công</span>'), false, 'Unlock button must not show redundant subtitle');
     assert.ok(parentHtml.includes('id="pin-modal-device-meta"'), 'PIN modal must consolidate device metadata');
     assert.ok(parentHtml.includes('id="pin-modal-cancel" class="btn-secondary">Hủy</button>'), 'PIN modal cancel button must use Hủy');
+    assert.equal(parentHtml.includes('Áp dụng cho tên miền chính và tên miền con; quy tắc cụ thể hơn được ưu tiên.'), false);
+    assert.equal(parentHtml.includes('Phạm vi phân loại của từng nhóm nội dung'), false);
+
+    // 6. Phase 4B.1 final corrections: removed report descriptions, inline app chevron, standardized toggle, contextual request UI
+    assert.equal(appsHolder.textContent.includes('Tỷ trọng tính trên tổng'), false);
+    assert.equal(webHolder.textContent.includes('Tỷ trọng trên'), false);
+
+    // Blocked report: browser-only primary count, no "Gộp trình duyệt & DNS" or long DNS paragraph, DNS details collapsed
+    const blkHolder = new Element('div');
+    renderActivityReports(blkHolder, {
+        subtab: 'blocked',
+        deviceLabel: 'Máy tính của b',
+        report: {
+            days: 7, start: '2026-12-23', has_telemetry: true, has_browser_telemetry: true,
+            blocked_attempts: 3, blocked_web_navigations_total: 1, blocked_dns_requests_total: 12, raw_blocked_dns_requests_total: 90,
+            daily: [{day: '2026-12-28', overall_seconds: 600, app_seconds: 300, domain_seconds: 300, blocked_apps: 2, blocked_domains: 1, blocked_web_navigations: 1, blocked_dns_requests: 12, raw_blocked_dns_requests: 90, has_telemetry: true}],
+            weekly: [{week_start: '2026-12-28', overall_seconds: 600, has_telemetry: true}],
+            top_apps: [], top_domains: [], category_seconds: {},
+            blocked_apps_top: [{subject: 'putty.exe', count: 2}],
+            blocked_domains_top: [{subject: 'example.com', count: 1}],
+            blocked_navigations_top: [{subject: 'example.com', count: 1}],
+            blocked_dns_top: [{subject: 'wikipedia.org', count: 12}],
+        },
+        requests: [],
+    });
+    assert.equal(blkHolder.textContent.includes('Gộp trình duyệt & DNS'), false);
+    assert.equal(blkHolder.textContent.includes('Lượt chặn trang web bao gồm'), false);
+    assert.equal(blkHolder.textContent.includes('Máy tính của b'), false);
+    assert.match(blkHolder.textContent, /3 lượt/);
+    assert.match(blkHolder.textContent, /90 truy vấn thô/);
+
+    // PolicyEditor: inline chevron inside .rules-identity-head (not .rules-cell-actions) & standardized system-app toggle
+    const elements2 = dom();
+    const {PolicyEditor} = await moduleAt('parent-app/policy-editor.js');
+    const form2 = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(name => [name, {value: ''}]))};
+    const editor2 = new PolicyEditor(form2);
+    const cats2 = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    editor2.load({
+        published: true,
+        policy: {
+            policy_id: 'p2', parent_id: 'p', child_id: 'c', device_id: 'd1', policy_version: 1,
+            key_id: 'k1', timezone: 'Asia/Ho_Chi_Minh',
+            daily_quotas: {weekday_seconds: 5400, weekend_seconds: 7200},
+            weekly_schedule: '1'.repeat(336),
+            app_rules: [{process_name: 'putty.exe', sha256: 'a'.repeat(64), action: 'block', group: 'other'}],
+            app_group_rules: [], domain_rules: [],
+            category_rules: cats2.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+            nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+            safesearch: [],
+        },
+    });
+    const appRulesEl = elements2.get('#app-rules');
+    const appRuleNodes = walk(appRulesEl);
+    const idHead = appRuleNodes.find(el => (el.attributes?.class || '').includes('rules-identity-head'));
+    const opsCol = appRuleNodes.find(el => (el.attributes?.class || '').includes('rules-cell-actions'));
+    assert.ok(idHead && walk(idHead).some(el => (el.attributes?.class || '').includes('btn-chevron-inline')), 'Disclosure chevron must sit adjacent to app name');
+    assert.equal(walk(opsCol).some(el => (el.attributes?.class || '').includes('btn-chevron-inline')), false, 'Actions column must stay dedicated to actions like Delete');
+
+    editor2.setDeviceAppInventory({
+        loaded: true, loading: false, online: true, updated_at: Math.floor(Date.now() / 1000),
+        apps: [
+            {process_name: 'chrome.exe', sha256: 'c'.repeat(64), display_name: 'Google Chrome', source: 'installed', available: true},
+            {process_name: 'TabTip.exe', sha256: 'd'.repeat(64), display_name: 'Touch Keyboard', source: 'installed', available: true},
+        ],
+    });
+    const invStrip = elements2.get('#detected-apps-strip');
+    assert.match(invStrip.textContent, /Hiện ứng dụng hệ thống & nền \(1\)/);
+    const toggleBtn = walk(invStrip).find(el => el.tag === 'button' && /Hiện ứng dụng hệ thống & nền/.test(el.textContent));
+    toggleBtn.onclick();
+    assert.match(invStrip.textContent, /Ẩn ứng dụng hệ thống & nền/);
+
+    // Contextual request UI: no generic dropdown, no "Khi xác nhận", distinct actions per request kind
+    const ctxHolder = new Element('div');
+    const calls = [];
+    renderUnifiedRequestsInbox(ctxHolder, {
+        filter: 'pending',
+        childName: 'b',
+        requests: [
+            {request_id: 'r-time', status: 'pending', request_kind: 'time', reason: 'Xin thêm giờ', created_at: 1700000030},
+            {request_id: 'r-unlock', status: 'pending', request_kind: 'unlock', reason: 'Xin mở khóa', created_at: 1700000020},
+            {request_id: 'r-app', status: 'pending', request_kind: 'app', target_type: 'app', subject: 'putty.exe', app_process_name: 'putty.exe', app_sha256: 'a'.repeat(64), app_display_name: 'PuTTY', reason: 'Xin mở PuTTY', created_at: 1700000010},
+            {request_id: 'r-leg', status: 'pending', request_kind: 'legacy_website', reason: 'Con nghĩ trang này bị chặn nhầm: facebook.com', created_at: 1700000000},
+        ],
+        onSubmitReview: p => calls.push(p),
+    });
+    const ctxNodes = walk(ctxHolder);
+    assert.equal(ctxHolder.textContent.includes('Khi xác nhận'), false);
+    assert.equal(ctxNodes.some(el => el.tag === 'select' && el.attributes?.['aria-label'] === 'Chọn cách xử lý yêu cầu'), false);
+    assert.ok(ctxNodes.some(el => el.tag === 'button' && el.textContent === 'Tặng thêm 15 phút'));
+    assert.ok(ctxNodes.some(el => el.tag === 'button' && el.textContent === 'Mở khóa máy'));
+    const appAllowBtn = ctxNodes.find(el => el.tag === 'button' && el.textContent === 'Cho phép ứng dụng');
+    assert.ok(appAllowBtn);
+    appAllowBtn.onclick();
+    assert.equal(calls[0].action, 'allow_app');
+    assert.equal(calls[0].processName, 'putty.exe');
+    assert.equal(calls[0].sha256, 'a'.repeat(64));
+    // Legacy website request requires explicit confirmation (never silently pre-fills facebook.com)
+    const legacyDomainInput = ctxNodes.find(el => el.tag === 'input' && el.attributes?.['aria-label'] === 'Tên miền được duyệt');
+    assert.ok(legacyDomainInput && legacyDomainInput.value === '', 'Legacy request must not silently guess domain into input');
 });
 
 

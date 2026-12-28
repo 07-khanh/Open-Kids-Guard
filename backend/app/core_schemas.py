@@ -26,14 +26,19 @@ class Refresh(Contract):
 
 class RequestReason(Contract):
     reason: Annotated[str, Field(min_length=1, max_length=2000)]
-    target_type: Literal['domain', 'app'] | None = None
+    target_type: Literal['domain', 'app', 'time', 'unlock'] | None = None
     domain: Domain | None = None
+    process_name: ProcessName | None = None
     block_kind: Literal['blocked', 'adult', 'ask', 'expired', 'daily', 'curfew'] | None = None
 
     @model_validator(mode='after')
     def consistent_context(self):
+        if self.domain is not None and self.process_name is not None:
+            raise ValueError('request cannot specify both domain and process_name')
         if self.domain is not None and self.target_type not in (None, 'domain'):
             raise ValueError('domain context requires target_type="domain"')
+        if self.process_name is not None and self.target_type not in (None, 'app'):
+            raise ValueError('app context requires target_type="app"')
         return self
 
 
@@ -57,7 +62,8 @@ class RequestFeedback(Contract):
     feedback: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
-class RequestReview(RequestFeedback):
+class RequestReview(Contract):
+    feedback: Annotated[str, Field(max_length=2000)] = ''
     action: Literal['reply', 'deny', 'unlock', 'add_15m', 'allow_domain', 'allow_app']
     device_id: UUID | None = None
     domain: Domain | None = None
@@ -66,12 +72,11 @@ class RequestReview(RequestFeedback):
 
     @model_validator(mode='after')
     def explicit_domain(self):
-        if (self.action == 'allow_domain') != (self.domain is not None):
-            raise ValueError('domain is required only for explicit domain approval')
-        if self.action == 'allow_app':
-            if self.process_name is None or self.sha256 is None:
-                raise ValueError('app approval requires an explicitly enrolled name and SHA-256')
-        elif self.process_name is not None or self.sha256 is not None:
+        if self.action == 'reply' and not (self.feedback or '').strip():
+            raise ValueError('feedback is required for reply action')
+        if self.action != 'allow_domain' and self.domain is not None:
+            raise ValueError('domain is only for explicit domain approval')
+        if self.action != 'allow_app' and (self.process_name is not None or self.sha256 is not None):
             raise ValueError('executable identity is only for app approval')
         return self
 

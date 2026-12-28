@@ -107,6 +107,11 @@ export const OGK_TERMS = Object.freeze({
     "social": "Mạng xã hội",
     "other": "Khác"
   },
+  "systemApps": {
+    "groupLabel": "Ứng dụng hệ thống & nền",
+    "showAction": "Hiện ứng dụng hệ thống & nền",
+    "hideAction": "Ẩn ứng dụng hệ thống & nền"
+  },
   "ruleActions": {
     "allow": "Cho phép",
     "ask": "Cần xin phép",

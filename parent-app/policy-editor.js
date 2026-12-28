@@ -382,7 +382,11 @@ export class PolicyEditor {
             }
             searchRow.append(searchInput);
             if (noiseCount > 0) {
-                const noiseToggle = node('button', this._showNoiseApps ? 'Ẩn mục hệ thống' : `Hiện mục nền (${noiseCount})`, {
+                const sysTerms = OGK_TERMS.systemApps || {
+                    showAction: 'Hiện ứng dụng hệ thống & nền',
+                    hideAction: 'Ẩn ứng dụng hệ thống & nền',
+                };
+                const noiseToggle = node('button', this._showNoiseApps ? sysTerms.hideAction : `${sysTerms.showAction} (${noiseCount})`, {
                     type: 'button',
                     class: 'btn-tertiary btn-sm',
                 });
@@ -1113,7 +1117,21 @@ export class PolicyEditor {
 
                     const idCell = node('div', undefined, {class: 'rules-cell-identity'});
                     const titleBox = node('div', undefined, {class: 'rules-identity-copy'});
-                    titleBox.append(node('div', displayName, {class: 'rules-item-title', title: displayName}));
+                    const titleLine = node('div', undefined, {class: 'rules-identity-head'});
+                    titleLine.append(node('div', displayName, {class: 'rules-item-title', title: displayName}));
+                    const detailBtn = node('button', row._expanded ? '▴' : '▾', {
+                        type: 'button',
+                        class: 'btn-chevron-inline',
+                        title: row._expanded ? 'Thu gọn chi tiết kỹ thuật' : 'Xem hoặc sửa tên tệp & SHA-256',
+                        'aria-label': row._expanded ? `Thu gọn chi tiết kỹ thuật cho ${displayName}` : `Chi tiết kỹ thuật cho ${displayName}`,
+                        'aria-expanded': row._expanded ? 'true' : 'false',
+                    });
+                    detailBtn.onclick = () => {
+                        row._expanded = !row._expanded;
+                        redraw();
+                    };
+                    titleLine.append(detailBtn);
+                    titleBox.append(titleLine);
                     if (isIncomplete) {
                         titleBox.append(node('div', 'Cần nhập tên tệp & SHA-256', {class: 'rules-item-warn'}));
                     } else if (needsDisambig) {
@@ -1132,18 +1150,7 @@ export class PolicyEditor {
                     limCell.append(row.daily_limit_seconds);
 
                     const opsCell = node('div', undefined, {class: 'rules-cell-actions'});
-                    const detailBtn = node('button', row._expanded ? '▴' : '▾', {
-                        type: 'button',
-                        class: 'btn-tertiary btn-icon-compact',
-                        title: row._expanded ? 'Thu gọn chi tiết kỹ thuật' : 'Xem hoặc sửa tên tệp & SHA-256',
-                        'aria-label': row._expanded ? `Thu gọn chi tiết kỹ thuật cho ${displayName}` : `Chi tiết kỹ thuật cho ${displayName}`,
-                        'aria-expanded': row._expanded ? 'true' : 'false',
-                    });
-                    detailBtn.onclick = () => {
-                        row._expanded = !row._expanded;
-                        redraw();
-                    };
-                    opsCell.append(detailBtn, row.remove);
+                    opsCell.append(row.remove);
 
                     tr.append(idCell, actCell, grpCell, limCell, opsCell);
                     rowGroup.append(tr);
