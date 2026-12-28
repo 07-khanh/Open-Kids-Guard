@@ -240,7 +240,8 @@ def test_tray_companion_formatters_hide_raw_json_and_explain_blocks_in_vietnames
         'author': 'Phụ huynh',
         'explanation': {'type': 'blocked_app', 'subject': 'game.exe', 'policy_id': 'pol-1'},
     })
-    assert 'game.exe' in headline
+    # UX-01/UX-03: child-friendly app name replaces raw .exe filename in notice headlines.
+    assert 'Game' in headline and '.exe' not in headline
     assert 'Phụ huynh' in detail
     assert 'yêu cầu' in detail.lower() or 'xem xét' in detail.lower()
 

@@ -161,20 +161,23 @@ def classify_notice(body: dict) -> dict:
             'accent': 'amber',
         }
 
+    author = str(body.get('author') or '').strip()
+    author_line = f'\nNgười đặt quy tắc: {author}' if author else ''
+
     if target_type == 'app' or subject.lower().endswith('.exe'):
         friendly = _friendly_app_label(subject)
         if 'nhóm ứng dụng' in reason_low and 'hết thời gian' in reason_low:
             headline = f'{friendly} tạm dừng — hết giờ nhóm ứng dụng'
-            detail = f'{reason}\n\nNếu con cần dùng tiếp cho việc học, con có thể gửi yêu cầu tới bố mẹ.'
+            detail = f'{reason}{author_line}\n\nNếu con cần dùng tiếp cho việc học, con có thể gửi yêu cầu tới bố mẹ.'
             action_kind, action_label = 'request_more_time', 'Xin thêm giờ'
         elif 'hết thời gian' in reason_low:
             headline = f'Hết thời gian dùng {friendly} hôm nay'
-            detail = f'{reason}\n\nNếu con cần dùng thêm cho việc học, con có thể xin thêm giờ từ bố mẹ.'
+            detail = f'{reason}{author_line}\n\nNếu con cần dùng thêm cho việc học, con có thể xin thêm giờ từ bố mẹ.'
             action_kind, action_label = 'request_more_time', 'Xin thêm giờ'
         else:
             headline = f'{friendly} hiện đang tạm khóa'
             detail = (
-                f'{reason or "Ứng dụng này đang nằm trong danh sách hạn chế."}\n\n'
+                f'{reason or "Ứng dụng này đang nằm trong danh sách hạn chế."}{author_line}\n\n'
                 'Nếu con cần mở để học tập, hãy nhấn nút bên dưới để gửi yêu cầu tới bố mẹ.'
             )
             action_kind, action_label = 'open_tray', 'Mở Góc của con'
