@@ -4,7 +4,7 @@
 
 Open Kids Guard (OGK) is a transparent, household/lab LAN parental support system for **Windows 10/11 x64** child devices with a cross-platform FastAPI/SQLite backend. It enforces visible screen-time limits, weekly schedules, executable-hash app rules, and local DNS filtering (`127.0.0.1:53` + SafeSearch) with **zero covert operation, zero content inspection, and zero third-party telemetry**.
 
-See [SPEC.md](./SPEC.md) (instructor specification), [PRIVACY.md](./PRIVACY.md) (data schema & privacy inventory), [PROGRESS.md](./PROGRESS.md) (current implementation & test status), [AUDIT.md](./AUDIT.md) (security audit & remediation tracker), and the operational documentation:
+See [SPEC.md](./SPEC.md) (instructor specification), [PRIVACY.md](./PRIVACY.md) (data schema & privacy inventory), [docs/progress.md](./docs/progress.md) (current implementation & test status), [docs/audit.md](./docs/audit.md) (security audit & remediation tracker), [docs/design.md](./docs/design.md) (design system), and the operational documentation:
 - [Reproducible development setup (Python 3.13 / Windows 10/11 x64)](./docs/windows-development.md)
 - [Backend server core & v1 API contract](./backend/SERVER_CORE.md)
 - [Authentication, child PINs, TLS provisioning and key rotation](./docs/auth-and-trust.md)
@@ -125,7 +125,7 @@ Load the bundled `C:\Program Files\OGK-Agent\_internal\extension` folder (or unp
 
 - For non-Windows cross-platform diagnostics, run `python -m agent.service_cli --diagnostic` (Windows 10/11 x64 is the target enforcement platform via `OGK-Agent.exe` SCM service).
 - **Verification status:**
-  - Automated macOS & Windows 11 ARM64 test suites (Python, Node, real Chrome/Edge) and two-VM Windows 11 ARM64 integration/smoke builds have been executed and recorded in [HANDOFF.md](./HANDOFF.md).
+  - Automated macOS & Windows 11 ARM64 test suites (Python, Node, real Chrome/Edge) and two-VM Windows 11 ARM64 integration/smoke builds have been executed and recorded in [docs/handoff.md](./docs/handoff.md).
   - **Native Windows 10/11 `AMD64` (`F-P0-05`) remains OPEN.** ARM64 compatibility/smoke artifacts are explicitly labeled `arm64` and do not substitute for native `x64` acceptance. See [docs/windows-amd64-handoff.md](./docs/windows-amd64-handoff.md) (Phase 5B M1–M6 checklist) and [docs/windows-acceptance.md](./docs/windows-acceptance.md).
 - **Known limitations:**
   - Native Windows session lock (`LockWorkStation`) preserves OS emergency functions, but prevents ordinary same-device browser access to NT6 web resources while locked; keep an alternate emergency device available.

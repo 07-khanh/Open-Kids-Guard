@@ -175,4 +175,4 @@ Historical Milestones 8, 12 and 13 baseline (2026-11-30, macOS arm64, CPython 3.
 `.venv/bin/python -m pytest -v` **314 passed**; Node.js 24.15.0:
 `node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs`
 **13 passed** (`3` frontend, `10` extension); `pip check` clean. For current
-automated test baselines across tested revisions, see [PROGRESS.md](../PROGRESS.md).
+automated test baselines across tested revisions, see [docs/progress.md](./progress.md).

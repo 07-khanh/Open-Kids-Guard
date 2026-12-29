@@ -13,14 +13,14 @@ Zero external CDNs, external font hosts, or extra UI frameworks are used; all as
 
 ## 1. Single Source of Truth
 
-Only files inside [`design-system/`](./design-system/) are manually maintained:
+Only files inside [`design-system/`](../design-system/) are manually maintained:
 
 | Source file | Responsibility |
 | --- | --- |
-| [`design-system/tokens.json`](./design-system/tokens.json) | Canonical platform-independent tokens: brand, surface, border, text, WCAG AA semantic colors, data-viz colors, web & desktop typography, 4px spacing scale, border radii, shadows, motion, and responsive layout widths. |
-| [`design-system/terminology.json`](./design-system/terminology.json) | Canonical Vietnamese user-facing vocabulary (connectivity, policy sync, enforcement, screen time, requests, blocking reasons, enrollment, categories, app groups, commands, audit, data states, extension badges). Allows context-specific parent vs child phrasing without academic/engineering jargon. |
-| [`design-system/brand/*.svg`](./design-system/brand/) | Canonical vector templates (`logo-shield.svg`, `icon-clock.svg`, `icon-shield-alert.svg`, `icon-device.svg`) using `{{color.*}}` token placeholders. |
-| [`design-system/generate.py`](./design-system/generate.py) | Pure-Python stdlib deterministic generator and staleness verifier (no Pillow or Node build step required). |
+| [`design-system/tokens.json`](../design-system/tokens.json) | Canonical platform-independent tokens: brand, surface, border, text, WCAG AA semantic colors, data-viz colors, web & desktop typography, 4px spacing scale, border radii, shadows, motion, and responsive layout widths. |
+| [`design-system/terminology.json`](../design-system/terminology.json) | Canonical Vietnamese user-facing vocabulary (connectivity, policy sync, enforcement, screen time, requests, blocking reasons, enrollment, categories, app groups, commands, audit, data states, extension badges). Allows context-specific parent vs child phrasing without academic/engineering jargon. |
+| [`design-system/brand/*.svg`](../design-system/brand/) | Canonical vector templates (`logo-shield.svg`, `icon-clock.svg`, `icon-shield-alert.svg`, `icon-device.svg`) using `{{color.*}}` token placeholders. |
+| [`design-system/generate.py`](../design-system/generate.py) | Pure-Python stdlib deterministic generator and staleness verifier (no Pillow or Node build step required). |
 
 ---
 

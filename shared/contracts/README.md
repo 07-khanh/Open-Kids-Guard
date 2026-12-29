@@ -7,7 +7,7 @@
 > [agent/DNS.md](../../agent/DNS.md)). Historical "future" phrasing in the
 > original contract-freeze text below is preserved for specification traceability;
 > for current test baselines and pending native `AMD64` acceptance (`F-P0-05`),
-> see [PROGRESS.md](../../PROGRESS.md) and
+> see [docs/progress.md](../../docs/progress.md) and
 > [docs/windows-acceptance.md](../../docs/windows-acceptance.md).
 
 **Milestones 5–6 authentication update:** the v1 child login now takes a device

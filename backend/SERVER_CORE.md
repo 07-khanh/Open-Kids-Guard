@@ -1,6 +1,6 @@
 # Server database, security, RBAC and core APIs
 
-Authoritative reference for the OGK-Server v1 backend (`/api/v1`, **49 HTTP endpoints + 1 WebSocket `/commands` = 50 routes**, backed by **23 `v1_*` SQLite tables / 110 columns** inventoried in [PRIVACY.md](../PRIVACY.md)). For current test baselines and release status, see [PROGRESS.md](../PROGRESS.md) and [AUDIT.md](../AUDIT.md).
+Authoritative reference for the OGK-Server v1 backend (`/api/v1`, **49 HTTP endpoints + 1 WebSocket `/commands` = 50 routes**, backed by **23 `v1_*` SQLite tables / 110 columns** inventoried in [PRIVACY.md](../PRIVACY.md)). For current test baselines and release status, see [docs/progress.md](../docs/progress.md) and [docs/audit.md](../docs/audit.md).
 
 ## Provisioning
 

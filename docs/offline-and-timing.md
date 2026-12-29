@@ -181,10 +181,10 @@ recovery, domain replacement and schedule expiry. Physical Windows VM measuremen
 remain: outage/restart/reconnect, sleep/reboot, three-minute quota, five-second
 schedule boundary and ±30 seconds/hour timing. Other milestones' Windows service,
 DPAPI/ACL, visibility, browser certificate and packaging release gates remain
-recorded in [the project instructions](../AGENTS.md).
+recorded in [docs/progress.md](./progress.md) and [docs/audit.md](./audit.md).
 
 Historical Milestones 9–10 baseline (2026-11-30, macOS arm64, CPython 3.13.7):
 `.venv/bin/python -m pytest -v` **297 passed in 31.27 seconds**;
 `node --test browser-extension/tests/*.test.cjs` **9 passed**. For current
 automated test baselines and pending native `AMD64` measurements (`F-P0-05`),
-see [PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](./windows-acceptance.md).
+see [docs/progress.md](./progress.md) and [docs/windows-acceptance.md](./windows-acceptance.md).

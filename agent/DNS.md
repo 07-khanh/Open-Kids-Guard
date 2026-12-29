@@ -6,7 +6,7 @@ For dataset curation details (`421` entries), see [dns_data/README.md](./dns_dat
 for complementary cached-page browser blocking, see
 [docs/extension-navigation-blocking.md](../docs/extension-navigation-blocking.md);
 for current test baselines and pending native `AMD64` acceptance (`F-P0-05`), see
-[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
+[docs/progress.md](../docs/progress.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
 ## Components and composition
 
@@ -204,7 +204,7 @@ Historical Milestone 12 baseline (macOS/CPython 3.13.7): `.venv/bin/python -m py
 completed with **208 passed** (including 38 DNS cases; synthetic corpus **50/50**
 blocked, **0/20** educational false positives). For current automated test
 baselines and preliminary Windows 11 ARM64 DNS corpus runs, see
-[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
+[docs/progress.md](../docs/progress.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
 Native Windows 10/11 x64 (`AMD64`) acceptance (`F-P0-05`) remains required with
 standard-user Chrome and Edge, actual UDP/TCP port 53, IPv4/IPv6 adapter behavior,

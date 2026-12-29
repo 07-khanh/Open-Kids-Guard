@@ -2,7 +2,7 @@
 
 > **Original Audit Date:** 2026-12-24 · **Original Audited Commit:** `d927092` (`main`)  
 > **Current Status Sync:** 2026-12-26 (post-Wave 3 & Wave 4 Stage 1; see Section 1A below)  
-> **Baseline Documents:** [SPEC.md](./SPEC.md), [AGENTS.md](./AGENTS.md), [PROGRESS.md](./PROGRESS.md), [DESIGN.md](./DESIGN.md), [PRIVACY.md](./PRIVACY.md), [shared/contracts/README.md](./shared/contracts/README.md)  
+> **Baseline Documents:** [SPEC.md](../SPEC.md), [docs/progress.md](./progress.md), [docs/design.md](./design.md), [PRIVACY.md](../PRIVACY.md), [shared/contracts/README.md](../shared/contracts/README.md)  
 > **Audit Policy:** Evidence-based inspection of actual production source code, packaging scripts, design assets, and live automated test execution. Original `d927092` findings are preserved verbatim below; remediation status is tracked inline and in Section 1A / Section 8.
 
 ---
@@ -16,7 +16,7 @@
 - **Intentionally Deferred / Open Non-Blocking Items (Feature Freeze):**
   - `F-P2-12` (partial): unused `chart.umd.js` and `agent/config.json` removed; legacy backend routers/tables and legacy extension test paths remain conservatively retained to preserve `test_api_compatibility.py`.
   - `F-P3-01` (unbounded local state maps/hash cache), `F-P3-02` (minor agent/backend edge cases), `F-P3-04` (minor frontend/extension polish), and `F-P3-06` (optional bonus features: F1 task rewards and F5 TOTP 2FA) remain open/deferred.
-- **Open Release Blocker:** **`F-P0-05`** — Native Windows 10/11 x64 (`AMD64`) build, guided install/upgrade/uninstall, Chrome + Edge extension/SafeSearch, 1-hour physical stopwatch, 7-day/100-MiB harnesses, and Two-Device Demo ([docs/windows-amd64-handoff.md](./docs/windows-amd64-handoff.md)). Preliminary Wave 4 Stage 1 runs on Windows 11 **ARM64** in UTM (`546fad2`..`a4b2efd`) are recorded separately in [docs/windows-acceptance.md](./docs/windows-acceptance.md) and do not close `F-P0-05`.
+- **Open Release Blocker:** **`F-P0-05`** — Native Windows 10/11 x64 (`AMD64`) build, guided install/upgrade/uninstall, Chrome + Edge extension/SafeSearch, 1-hour physical stopwatch, 7-day/100-MiB harnesses, and Two-Device Demo ([docs/windows-amd64-handoff.md](./windows-amd64-handoff.md)). Preliminary Wave 4 Stage 1 runs on Windows 11 **ARM64** in UTM (`546fad2`..`a4b2efd`) are recorded separately in [docs/windows-acceptance.md](./windows-acceptance.md) and do not close `F-P0-05`.
 
 ---
 

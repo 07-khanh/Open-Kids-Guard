@@ -166,7 +166,7 @@ Host: macOS arm64, CPython **3.13.7** (Milestone 2 clean-environment check).
 Installed all three compiled sets into the existing environment and independently
 into an empty `.venv/foundation-check` environment created with `python -m venv`
 (no system site packages). For current automated test baselines across later
-revisions, see [PROGRESS.md](../PROGRESS.md).
+revisions, see [docs/progress.md](./progress.md).
 
 | Verification | Result |
 | --- | --- |

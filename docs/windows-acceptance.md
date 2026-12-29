@@ -571,7 +571,7 @@ second x64 Windows PC/VM for the Two-Device Demo) using synthetic test data only
 6. **Execute Manual Observations & Measurements:**
    - Chrome + Edge unpacked extension (`blocked.html` disk/memory/BFCache, SafeSearch, no duplicate companion popups, pinned origin rejection).
    - Physical 1-hour timing stopwatch (`≤ ±30 s/hr` incl. >5 min idle & lock exclusion), 3-min quota + `+15m` warning re-arm, schedule boundary lock (`≤5 s`), offline reboot recovery, and Two-Device Demo (shared quota, offline overspend reconciliation, online+offline deletion wipe, clean uninstall DNS restoration).
-7. **Record Evidence:** Paste all measured timings, OS/browser versions, `OGK-Agent-Windows.zip` SHA-256, and harness `summary.md` results into this file and close `F-P0-05` in `AUDIT.md`.
+7. **Record Evidence:** Paste all measured timings, OS/browser versions, `OGK-Agent-Windows.zip` SHA-256, and harness `summary.md` results into this file and close `F-P0-05` in [docs/audit.md](./audit.md).
 
 ## Manual two-device demo and sign-off
 

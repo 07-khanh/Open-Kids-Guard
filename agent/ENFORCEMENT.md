@@ -5,7 +5,7 @@ Authoritative reference for `TimeEnforcer`, `AppEnforcer`, `AppTiming`, and
 SHA-256 identity, and shared desktop application-group budgets). For Windows SCM
 service composition and IPC, see [SERVICE.md](./SERVICE.md); for current test
 baselines and pending native `AMD64` acceptance (`F-P0-05`), see
-[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
+[docs/progress.md](../docs/progress.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
 ## Components and host integration
 

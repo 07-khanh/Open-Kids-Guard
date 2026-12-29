@@ -160,7 +160,7 @@ worker cleanup at the 90-day boundary, request/audit/security expiry, ownership
 and CSRF, atomic rollback, multiple-device deletion, ordinary credential denial,
 payload-free quarantine, pending/applied/conflicting receipts and agent cache
 wipe. Run the full pytest and Node suites from the repository root. Test output
-and exact counts are recorded in [AGENTS.md](../AGENTS.md).
+and exact counts are recorded in [docs/progress.md](./progress.md).
 
 Windows-built directory bundle and physical/VM Windows acceptance execution are
 pending release gates. This software/runbook does not constitute a deployed,

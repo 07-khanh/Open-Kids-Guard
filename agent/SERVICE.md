@@ -5,7 +5,7 @@ Companion, authenticated `127.0.0.1:8765` IPC, and agent synchronization lifecyc
 For guided installation (`OGK-Agent.exe setup` / `CaiDat_MayCon.bat`), see
 [README.md](../README.md) and [docs/windows-development.md](../docs/windows-development.md).
 For current test baselines and pending native `AMD64` acceptance (`F-P0-05`), see
-[PROGRESS.md](../PROGRESS.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
+[docs/progress.md](../docs/progress.md) and [docs/windows-acceptance.md](../docs/windows-acceptance.md).
 
 ## Components and trust boundaries
 

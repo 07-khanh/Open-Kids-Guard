@@ -2,7 +2,7 @@
 
 > **Release Gate Status:** **`F-P0-05` is OPEN.** Do **not** tag a release, merge into `main`, or declare the application release-ready until every mandatory native `AMD64` check below (clean x64 build + automated harnesses + **M1–M6**) is executed with recorded evidence and signed off in [docs/windows-acceptance.md](./windows-acceptance.md).
 >
-> **Current Phase 5A Baseline (`feature/setup-onboarding`):** Phase 5A Steps 1–4 remediated Agent thread safety & online/offline sync (`P5-P0-02`, `P5-P1-01`, `P5-P2-01`, `P5-P2-04`), DNS/Extension parity, request handling & reporting accuracy (`P5-P1-03`, `P5-P1-04`, `P5-P1-07`, `P5-P2-07`), Web/Extension validation, state & `Cache-Control: no-store` (`P5-P1-08`, `P5-P2-02`, `P5-P2-06`, `P5-P2-08`), locale-independent Vietnamese date/24h time pickers (`vi-datetime.js`), and DNS uninstall restoration, clean-venv Server/Agent packaging, `active-release.txt` lifecycle & Child Tray request ordering (`P5-P1-02`, `P5-P1-05`, `P5-P2-05`, `P5-P1-06`). Windows 11 **ARM64** two-VM smoke builds & integration tests are recorded in [HANDOFF.md](../HANDOFF.md); **they do not close `F-P0-05`**.
+> **Current Phase 5A Baseline (`feature/setup-onboarding`):** Phase 5A Steps 1–4 remediated Agent thread safety & online/offline sync (`P5-P0-02`, `P5-P1-01`, `P5-P2-01`, `P5-P2-04`), DNS/Extension parity, request handling & reporting accuracy (`P5-P1-03`, `P5-P1-04`, `P5-P1-07`, `P5-P2-07`), Web/Extension validation, state & `Cache-Control: no-store` (`P5-P1-08`, `P5-P2-02`, `P5-P2-06`, `P5-P2-08`), locale-independent Vietnamese date/24h time pickers (`vi-datetime.js`), and DNS uninstall restoration, clean-venv Server/Agent packaging, `active-release.txt` lifecycle & Child Tray request ordering (`P5-P1-02`, `P5-P1-05`, `P5-P2-05`, `P5-P1-06`). Windows 11 **ARM64** two-VM smoke builds & integration tests are recorded in [docs/handoff.md](./handoff.md); **they do not close `F-P0-05`**.
 
 ---
 
@@ -222,7 +222,7 @@ Collect the following into a single evidence archive (`ogk-amd64-acceptance-<dat
 2. Entire `C:\OGK\evidence\amd64-block1\` directory (`summary.md`, `self-check.json`, `scm-status.txt`, `acl-program-files.txt`, `dns-corpus-report.json`, `pytest.log`, `node.log`).
 3. Entire `C:\OGK\evidence\amd64-block2\` directory (`summary.md` + stage logs).
 4. Screenshots/notes for **M1–M6** (OS build numbers, Chrome & Edge versions, stopwatch readings, tray icon, `blocked.html`, two-device reconciliation & deletion wipe).
-5. Only after **all** mandatory `AMD64` rows pass, update `F-P0-05` in [AUDIT.md](../AUDIT.md) and [PROGRESS.md](../PROGRESS.md).
+5. Only after **all** mandatory `AMD64` rows pass, update `F-P0-05` in [docs/audit.md](./audit.md) and [docs/progress.md](./progress.md).
 
 ---
 

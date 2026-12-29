@@ -179,7 +179,7 @@ restart affected services; do not maintain overlap with a compromised key.
 Historical Milestones 5–6 baseline (2026-11-30, macOS arm64, CPython 3.13.7):
 `.venv/bin/python -m pytest -v` completed with **275 passed** (26.99 seconds);
 the two Node extension suites completed with **8 passed**. For current automated
-test baselines across tested revisions, see [PROGRESS.md](../PROGRESS.md).
+test baselines across tested revisions, see [docs/progress.md](./progress.md).
 
 The Python acceptance suite covers persistent PIN/IP lockout, CSRF, ownership,
 token scoping/revocation, dashboard-independent counter advancement and native
