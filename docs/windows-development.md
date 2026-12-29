@@ -1,16 +1,16 @@
-# Reproducible development setup
+# Thiết lập môi trường phát triển có thể tái lập
 
-Use **CPython 3.13, 64-bit**, on Windows 10/11 x64. This is the tested Python
-minor; Python 3.11+ in the specification is a minimum, not the dependency-lock
-target. Install the official Python 3.13 Windows x64 distribution with the `py`
-launcher and Tcl/Tk support. Install Git and **Node.js 20+** (`node` on `PATH`),
-which is required for the full test suite (both the browser-extension/frontend
-Node tests and `pytest`'s Python↔JavaScript policy-parity test in
-`backend/tests/test_pin_extension.py`). Run the commands below in **PowerShell**,
-from the repository root. Development and pure logic/API tests do not require
-administrator privileges.
+Sử dụng **CPython 3.13, 64-bit**, trên Windows 10/11 x64. Đây là phiên bản Python phụ
+đã được kiểm thử; yêu cầu Python 3.11+ trong đặc tả chỉ là mức tối thiểu, không phải mục tiêu khóa phụ thuộc.
+Cài đặt bản phân phối chính thức Python 3.13 Windows x64 kèm trình khởi chạy `py`
+và hỗ trợ Tcl/Tk. Cài đặt Git và **Node.js 20+** (`node` có trong `PATH`),
+bắt buộc để chạy đầy đủ bộ kiểm thử (bao gồm cả bộ kiểm thử Node cho browser-extension/frontend
+và bài kiểm thử tương đương chính sách Python↔JavaScript của `pytest` trong
+`backend/tests/test_pin_extension.py`). Chạy các lệnh bên dưới trong **PowerShell**,
+từ thư mục gốc của kho mã nguồn. Quá trình phát triển và các bài kiểm thử logic/API thuần không yêu cầu
+quyền quản trị viên.
 
-## Create an empty environment
+## Tạo môi trường trống
 
 ```powershell
 git clone https://github.com/07-khanh/Open-Kids-Guard.git MMT-Project
@@ -24,33 +24,33 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m tkinter
 ```
 
-Close the Tk test window. Using the full interpreter path avoids PowerShell
-activation/execution-policy changes. For a fresh baseline, use an unused folder
-such as `.venv\foundation-check` with `py -3.13 -m venv`, and substitute that
-interpreter path in installation and test commands. Do not reuse a global Python
-environment to establish a clean-install result.
+Đóng cửa sổ kiểm thử Tk. Sử dụng đường dẫn đầy đủ đến trình thông dịch giúp tránh phải thay đổi
+chính sách thực thi/kích hoạt của PowerShell. Để kiểm tra mốc cơ sở sạch, hãy dùng một thư mục chưa sử dụng
+như `.venv\foundation-check` với `py -3.13 -m venv`, và thay đường dẫn trình thông dịch đó
+trong các lệnh cài đặt và kiểm thử. Không tái sử dụng môi trường Python toàn cục
+để xác lập kết quả cài đặt sạch.
 
-| Set | Purpose |
+| Bộ phụ thuộc | Mục đích |
 | --- | --- |
-| [backend.in](../requirements/backend.in) → [backend.txt](../requirements/backend.txt) | FastAPI, SQLAlchemy, Uvicorn, Passlib Argon2id/backend, cryptography, timezone data and dependencies needed by legacy shared imports |
-| [windows-agent.in](../requirements/windows-agent.in) → [windows-agent.txt](../requirements/windows-agent.txt) | Process observation, DNS, bundled PSL, pinned HTTPX/httpcore transport, WebSockets, cryptography, authenticated loopback API and Windows-only pywin32 |
-| [dev.in](../requirements/dev.in) → [dev.txt](../requirements/dev.txt) | pytest, pytest-asyncio, pip-tools and build/installer tooling |
+| [backend.in](../requirements/backend.in) → [backend.txt](../requirements/backend.txt) | FastAPI, SQLAlchemy, Uvicorn, Passlib Argon2id/backend, cryptography, dữ liệu múi giờ và các gói phụ thuộc cần cho phần import dùng chung cũ |
+| [windows-agent.in](../requirements/windows-agent.in) → [windows-agent.txt](../requirements/windows-agent.txt) | Quan sát tiến trình, DNS, PSL tích hợp sẵn, kênh truyền HTTPX/httpcore có ghim pin, WebSockets, cryptography, loopback API có xác thực và pywin32 chỉ dành cho Windows |
+| [dev.in](../requirements/dev.in) → [dev.txt](../requirements/dev.txt) | pytest, pytest-asyncio, pip-tools và công cụ biên dịch/đóng gói cài đặt |
 
-Install only the relevant runtime set on a backend-only or agent-only machine.
-The dev set adds tooling; install it alongside both runtime sets for the full
-test suite. The agent input constrains shared versions to the backend lock;
-constraints do not install backend-only dependencies. The root
-[requirements.txt](../requirements.txt) includes both runtime locks, and the old
-[backend/requirements.txt](../backend/requirements.txt) includes only backend runtime.
-Neither compatibility entry point installs test tools anymore.
+Chỉ cài đặt bộ runtime tương ứng trên máy chỉ chạy backend hoặc chỉ chạy agent.
+Bộ dev bổ sung công cụ kiểm thử/đóng gói; cài đặt nó cùng cả hai bộ runtime khi chạy toàn bộ
+bộ kiểm thử. Đầu vào của agent ràng buộc các phiên bản dùng chung theo khóa của backend;
+ràng buộc không tự cài đặt các gói chỉ thuộc backend. Tệp gốc
+[requirements.txt](../requirements.txt) bao gồm cả hai tệp khóa runtime, còn tệp cũ
+[backend/requirements.txt](../backend/requirements.txt) chỉ bao gồm runtime của backend.
+Cả hai điểm vào tương thích này đều không còn cài đặt công cụ kiểm thử.
 
-## Provision a separate development database
+## Cấp phát cơ sở dữ liệu phát triển tách biệt
 
-Do this **before importing/starting the application**, using an unused SQLite
-path. The existing [database administration module](../backend/scripts/database.py)
-creates the clean schema explicitly and seeds stable household, parent, child,
-and two unpaired device IDs. It refuses an existing database unless an explicit
-reset is requested. It does not migrate legacy data.
+Thực hiện bước này **trước khi import hoặc khởi chạy ứng dụng**, sử dụng một đường dẫn SQLite
+chưa tồn tại. Mô-đun [quản trị cơ sở dữ liệu](../backend/scripts/database.py) hiện có
+tạo lược đồ sạch một cách tường minh và khởi tạo dữ liệu mẫu ổn định gồm hộ gia đình, phụ huynh, con,
+và hai ID thiết bị chưa ghép nối. Lệnh sẽ từ chối nếu cơ sở dữ liệu đã tồn tại trừ khi có yêu cầu
+đặt lại tường minh. Lệnh không di chuyển dữ liệu cũ.
 
 ```powershell
 New-Item -ItemType Directory -Force .venv\local-data | Out-Null
@@ -60,35 +60,34 @@ $env:MMT_SIGNING_KEY = .\.venv\Scripts\python.exe -c "import base64,secrets; pri
 .\.venv\Scripts\python.exe -m backend.scripts.database seed
 ```
 
-Enter a unique password of at least ten characters at the hidden prompt. The
-seeded parent's username is `parent`. No device tokens or production credentials
-are seeded. Save the two distinct keys securely outside the checkout and restore
-the same values in later shells before opening this database; regenerating the
-data key makes existing encrypted fields unreadable. `MMT_DATA_KEY_ID` defaults
-to `data-v1`. Do not commit keys, passwords, or database files. Production key
-provisioning is separate from this development example.
+Nhập mật khẩu duy nhất dài tối thiểu mười ký tự tại lời nhắc ẩn.
+Tên đăng nhập của tài khoản phụ huynh mẫu là `parent`. Không có token thiết bị hay thông tin xác thực sản xuất nào
+được tạo sẵn. Lưu hai khóa riêng biệt một cách an toàn bên ngoài thư mục mã nguồn và khôi phục
+đúng các giá trị đó trong các phiên shell sau trước khi mở lại cơ sở dữ liệu này; tạo lại
+khóa dữ liệu sẽ khiến các trường đã mã hóa hiện có không đọc được nữa. `MMT_DATA_KEY_ID` mặc định
+là `data-v1`. Không commit khóa, mật khẩu hoặc tệp cơ sở dữ liệu. Quy trình cấp phát khóa sản xuất
+tách biệt với ví dụ phát triển này.
 
-If the path already exists, select a new unused database path. For an intentional
-disposable demo reset only, stop the backend, verify `MMT_DB_PATH`, then run
-`python -m backend.scripts.database seed --reset --confirm-reset` using the venv
-interpreter. This deletes that database's records; it is never a startup step.
-Local password recovery uses `python -m backend.scripts.database reset-password parent`
-with the same database and keys and revokes existing sessions.
+Nếu đường dẫn đã tồn tại, hãy chọn một đường dẫn cơ sở dữ liệu mới chưa sử dụng. Chỉ khi cố ý
+đặt lại bản demo dùng một lần, hãy dừng backend, kiểm tra kỹ `MMT_DB_PATH`, sau đó chạy
+`python -m backend.scripts.database seed --reset --confirm-reset` bằng trình thông dịch venv.
+Thao tác này xóa toàn bộ bản ghi của cơ sở dữ liệu đó; không bao giờ dùng nó như bước khởi động.
+Khôi phục mật khẩu cục bộ sử dụng `python -m backend.scripts.database reset-password parent`
+với cùng cơ sở dữ liệu và các khóa, đồng thời thu hồi toàn bộ phiên hiện có.
 
-## Run the baseline
+## Chạy mốc kiểm thử cơ sở
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 node --test browser-extension/tests/*.test.cjs frontend-tests/*.test.cjs
 ```
 
-Run from the root so [pytest.ini](../pytest.ini) configures import paths. Tests
-create isolated temporary databases and do not require seeding a live database,
-installing the Windows service, or changing DNS/firewall settings. The seed
-administration tests exercise clean creation, deterministic records, explicit
-reset refusal/confirmation, and password recovery on disposable databases.
+Chạy từ thư mục gốc để [pytest.ini](../pytest.ini) cấu hình các đường dẫn import. Các bài kiểm thử
+tạo cơ sở dữ liệu tạm thời cô lập và không yêu cầu khởi tạo cơ sở dữ liệu thật,
+cài đặt dịch vụ Windows hay thay đổi cấu hình DNS/tường lửa. Các bài kiểm thử quản trị khởi tạo mẫu
+kiểm tra việc tạo sạch, bản ghi xác định, từ chối/xác nhận đặt lại tường minh và khôi phục mật khẩu trên cơ sở dữ liệu dùng một lần.
 
-For macOS/Linux baseline checks with Python 3.13:
+Đối với kiểm tra mốc cơ sở trên macOS/Linux với Python 3.13:
 
 ```sh
 python3.13 -m venv .venv
@@ -98,86 +97,85 @@ python3.13 -m venv .venv
 .venv/bin/python -m pytest -v
 ```
 
-`pywin32` is skipped outside Windows. These tests do not establish native Windows
-service, DPAPI/ACL, tray visibility, enforcement timing, or browser acceptance.
-See [service setup and acceptance gates](../agent/SERVICE.md). TLS provisioning
-remains a separate release gate; the legacy plain-HTTP launcher is not a secure
-deployment recipe. Milestone 2 retains source launchers; the Windows-built
-PyInstaller **directory bundle** and install/uninstall validation remain in
-Milestone 14.
+`pywin32` được bỏ qua ngoài Windows. Các bài kiểm thử này không xác lập nghiệm thu cho dịch vụ Windows gốc,
+`DPAPI`/ACL, hiển thị khay hệ thống, thời gian thực thi hay trình duyệt.
+Xem [thiết lập dịch vụ và các cổng nghiệm thu](../agent/SERVICE.md). Cấp phát TLS
+vẫn là một cổng phát hành riêng; trình khởi chạy HTTP thường kiểu cũ không phải là công thức triển khai an toàn.
+Cột mốc 2 giữ lại các trình khởi chạy từ mã nguồn; **gói thư mục** PyInstaller biên dịch trên Windows
+và xác thực cài đặt/gỡ cài đặt nằm ở Cột mốc 14.
 
-## Guided Windows child-device installation and household onboarding
+## Cài đặt máy con Windows có hướng dẫn và thiết lập hộ gia đình
 
-For parents setting up a child's Windows 10/11 x64 computer after building or
-extracting `dist\OGK-Agent\OGK-Agent.exe`, double-click
-[CaiDat_MayCon.bat](../packaging/CaiDat_MayCon.bat) (pure ASCII):
+Đối với phụ huynh thiết lập máy tính Windows 10/11 x64 của con sau khi biên dịch hoặc
+giải nén `dist\OGK-Agent\OGK-Agent.exe`, nhấp đúp vào
+[CaiDat_MayCon.bat](../packaging/CaiDat_MayCon.bat) (thuần ASCII):
 
-1. Prompts once for standard Windows Administrator (UAC) elevation via
-   `Start-Process -Verb RunAs` — no credentials, private keys, or default
-   passwords are embedded in the launcher.
-2. Checks prerequisites and presents an interactive menu for:
-   - First-time install (`packaging\install-windows.ps1 -Mode Install`) +
-     guided `OGK-Agent.exe setup` (server HTTPS URL, out-of-band TLS SHA-256
-     fingerprint verification, and 10-minute pairing code).
-   - Safe in-place update (`packaging\install-windows.ps1 -Mode Update`,
-     preserving `C:\ProgramData\OGK-Agent`).
-   - Service status and startup diagnostics inspection.
-   - Clean uninstall (`OGK-Agent.exe stop`, `remove`, DNS/DoH restore).
-3. On the parent dashboard (`/parent/`), after setting the device PIN under
-   **Device PIN settings**, click **Sao chép liên kết đăng nhập cho con** to copy
-   `/child/?device_id=<UUID>`. Opening that link on the child's browser prefills
-   the Device ID and clears the query string from the address bar so the child
-   only needs to enter their 6–12 digit PIN (preserving device-bound PIN
-   authentication and zero `localStorage` usage).
+1. Yêu cầu nâng quyền Quản trị viên Windows (UAC) chuẩn một lần duy nhất qua
+   `Start-Process -Verb RunAs` — không có thông tin xác thực, khóa riêng hay mật khẩu mặc định nào
+   được nhúng trong trình khởi chạy.
+2. Kiểm tra điều kiện tiên quyết và hiển thị menu tương tác gồm:
+   - Cài đặt lần đầu (`packaging\install-windows.ps1 -Mode Install`) +
+     `OGK-Agent.exe setup` có hướng dẫn (URL HTTPS máy chủ, xác minh dấu vân tay TLS SHA-256
+     ngoài băng, và mã ghép nối có hiệu lực 10 phút).
+   - Cập nhật tại chỗ an toàn (`packaging\install-windows.ps1 -Mode Update`,
+     giữ nguyên `C:\ProgramData\OGK-Agent`).
+   - Kiểm tra trạng thái dịch vụ và chẩn đoán khởi động.
+   - Gỡ cài đặt sạch (`OGK-Agent.exe stop`, `remove`, khôi phục DNS/DoH).
+3. Trên bảng điều khiển phụ huynh (`/parent/`), sau khi đặt mã PIN thiết bị trong mục
+   **Device PIN settings**, nhấn **Sao chép liên kết đăng nhập cho con** để sao chép
+   `/child/?device_id=<UUID>`. Khi mở liên kết đó trên trình duyệt máy con, hệ thống tự điền sẵn
+   Device ID và xóa chuỗi truy vấn khỏi thanh địa chỉ để con chỉ cần
+   nhập mã PIN 6–12 chữ số (giữ nguyên xác thực PIN gắn thiết bị
+   và không dùng `localStorage`).
 
-## Refresh locks deliberately
+## Làm mới tệp khóa phụ thuộc có chủ đích
 
-After editing direct requirements, use the installed dev tools and Python 3.13:
+Sau khi chỉnh sửa các yêu cầu trực tiếp, dùng bộ công cụ dev đã cài và Python 3.13:
 
 ```powershell
 .\.venv\Scripts\python.exe requirements/compile.py
 ```
 
-[compile.py](../requirements/compile.py) calls pip-tools in backend → agent → dev
-order. It retains existing pins where possible. To intentionally upgrade, run
+[compile.py](../requirements/compile.py) gọi pip-tools theo thứ tự backend → agent → dev.
+Công cụ giữ lại các phiên bản đã ghim hiện có bất cứ khi nào có thể. Để chủ động nâng cấp, chạy
 `python -m piptools compile --upgrade --allow-unsafe --strip-extras --no-emit-index-url --no-emit-trusted-host --output-file requirements/backend.txt requirements/backend.in`
-and repeat for agent then dev, followed by the helper. Review all changed pins
-and run clean installation, `pip check`, and the full baseline before committing.
-Do not use `pip freeze` as the dependency source.
+rồi lặp lại cho agent và dev, sau đó chạy lại công cụ hỗ trợ. Xem xét toàn bộ các phiên bản đã thay đổi,
+chạy cài đặt sạch, `pip check` và toàn bộ bộ kiểm thử cơ sở trước khi commit.
+Không dùng `pip freeze` làm nguồn phụ thuộc.
 
-The locks were compiled on CPython 3.13/macOS. The helper preserves fully pinned
-inactive direct marker requirements (currently dependency-free pywin32), since
-pip-tools normally drops them on macOS/Linux. Windows-specific transitive
-dependencies greenlet/colorama are explicit inputs. Regenerate on Windows when
-changing platform-dependent dependency graphs and verify the resulting diff.
-The Windows wheel availability check used for this baseline is:
+Các tệp khóa được biên dịch trên CPython 3.13/macOS. Công cụ hỗ trợ bảo toàn các yêu cầu trực tiếp có marker không hoạt động
+đã ghim đầy đủ (hiện tại là pywin32 không có phụ thuộc kèm theo), vì
+pip-tools thường bỏ qua chúng trên macOS/Linux. Các phụ thuộc bắc cầu đặc thù Windows
+là greenlet/colorama được khai báo tường minh làm đầu vào. Hãy biên dịch lại trên Windows khi
+thay đổi đồ thị phụ thuộc theo nền tảng và kiểm tra kỹ bản diff tạo ra.
+Lệnh kiểm tra tính sẵn có của wheel Windows được dùng cho mốc cơ sở này là:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip download --only-binary=:all: --platform win_amd64 --python-version 3.13 --implementation cp --abi cp313 --dest .venv\windows-wheels -r requirements/backend.txt -r requirements/windows-agent.txt -r requirements/dev.txt pywin32==311
 ```
 
-The explicit pywin32 pin also checks its wheel when this command runs on a
-non-Windows host, whose marker evaluation would otherwise skip it. A wheel check
-does not replace a native Windows install/test run.
+Việc ghim tường minh pywin32 cũng giúp kiểm tra wheel của gói này khi chạy lệnh trên
+máy không phải Windows, nơi đánh giá marker thông thường sẽ bỏ qua nó. Kiểm tra wheel
+không thay thế cho một lần cài đặt và chạy kiểm thử gốc trên Windows.
 
-## Recorded historical foundation baseline (2026-11-30)
+## Mốc cơ sở nền tảng lịch sử đã ghi nhận (2026-11-30)
 
-Host: macOS arm64, CPython **3.13.7** (Milestone 2 clean-environment check).
-Installed all three compiled sets into the existing environment and independently
-into an empty `.venv/foundation-check` environment created with `python -m venv`
-(no system site packages). For current automated test baselines across later
-revisions, see [docs/progress.md](./progress.md).
+Máy chủ kiểm thử: macOS arm64, CPython **3.13.7** (kiểm tra môi trường sạch của Cột mốc 2).
+Đã cài đặt cả ba bộ phụ thuộc đã biên dịch vào môi trường hiện có và cài độc lập
+vào một môi trường trống `.venv/foundation-check` tạo bằng `python -m venv`
+(không dùng system site packages). Để xem các mốc kiểm thử tự động hiện tại qua các phiên bản sau,
+xem [docs/progress.md](./progress.md).
 
-| Verification | Result |
+| Hạng mục xác minh | Kết quả |
 | --- | --- |
-| `.venv/bin/python -m pytest -v` | 228 passed in 18.61 seconds |
-| `.venv/foundation-check/bin/python -m pytest -v` | 228 passed in 23.23 seconds |
-| `python -m pip check` in both environments | No broken requirements |
+| `.venv/bin/python -m pytest -v` | 228 passed trong 18.61 giây |
+| `.venv/foundation-check/bin/python -m pytest -v` | 228 passed trong 23.23 giây |
+| `python -m pip check` trong cả hai môi trường | Không có yêu cầu nào bị lỗi |
 | `node --test browser-extension/tests/worker.test.cjs` | 6 passed |
-| Windows x64 CPython 3.13 binary-wheel download above | All locked packages plus pywin32 311 available |
+| Lệnh tải binary wheel Windows x64 CPython 3.13 ở trên | Tất cả các gói đã khóa cùng pywin32 311 đều sẵn có |
 
-Both Python runs reported 40 dependency/legacy deprecation warnings, plus the
-pytest-asyncio unset fixture-loop-scope warning; no failures or skips. Existing
-database administration tests ran against disposable paths; no existing database
-was reset. Native Windows execution and release acceptance remain unverified by
-this macOS run.
+Cả hai lần chạy Python đều ghi nhận 40 cảnh báo lỗi thời của phụ thuộc/mã cũ, cùng cảnh báo
+chưa thiết lập fixture-loop-scope của pytest-asyncio; không có bài kiểm thử nào thất bại hoặc bị bỏ qua.
+Các bài kiểm thử quản trị cơ sở dữ liệu hiện có chạy trên đường dẫn dùng một lần; không có cơ sở dữ liệu hiện hữu nào
+bị đặt lại. Việc thực thi gốc trên Windows và nghiệm thu phát hành chưa được xác minh bởi
+lần chạy trên macOS này.

@@ -1,136 +1,134 @@
-# Milestones 5–6: authentication and lab trust
+# Cột mốc 5–6: Xác thực và thiết lập độ tin cậy trong môi trường lab
 
-Use Python 3.13 and the locked dependencies in [Windows development](windows-development.md).
-Provision the server data-encryption and Ed25519 signing keys separately through
-the environment. No certificate command enrolls a device, resets a database or
-sets production credentials. Existing installations gain new separate PIN and
-extension tables through schema creation; no legacy records are converted.
+Sử dụng Python 3.13 và các gói phụ thuộc đã được khóa phiên bản trong [Phát triển trên Windows](windows-development.md).
+Cấp phát riêng khóa mã hóa dữ liệu của máy chủ và khóa ký Ed25519 thông qua
+biến môi trường. Không có lệnh chứng chỉ nào thực hiện đăng ký thiết bị, đặt lại cơ sở dữ liệu hay
+thiết lập thông tin đăng nhập sản xuất. Các bản cài đặt hiện có sẽ nhận thêm các bảng PIN và
+extension tách biệt thông qua bước tạo lược đồ (schema creation); không chuyển đổi bản ghi cũ.
 
-## Child PIN and extension access
+## Mã PIN của con và quyền truy cập extension
 
-1. Enroll a device using the parent-controlled installation procedure in
-   [service provisioning](../agent/SERVICE.md). Do not paste its access or refresh
-   token into a browser, URL, page or extension.
-2. Open `/parent/v1-auth.html` over HTTPS, sign in with a v1 parent account and
-   set a 6–12 digit PIN on the enrolled device UUID. The API is
+1. Đăng ký thiết bị theo quy trình cài đặt do phụ huynh kiểm soát trong
+   [cấp phát dịch vụ](../agent/SERVICE.md). Không dán access token hoặc refresh
+   token của thiết bị vào trình duyệt, URL, trang web hay extension.
+2. Mở `/parent/v1-auth.html` qua HTTPS, đăng nhập bằng tài khoản phụ huynh v1 và
+   đặt mã PIN 6–12 chữ số cho UUID thiết bị đã đăng ký. API là
    `PUT /api/v1/devices/{device_id}/child-pin`, JSON `{"pin":"<digits>"}`,
-   requiring the parent session cookie and `X-CSRF-Token`. Foreign devices return
-   404. This provisions the child's read-only principal if needed. PIN resets
-   are audited without recording the PIN or its hash in the audit.
-3. Open `/child/v1.html`. Enter the device UUID and its PIN. The UUID is a public
-   device selector, not a credential; this is a per-device PIN, not a hardware
-   attestation. A PIN for another device has no authority. No username, account
-   password, agent bearer or browser fingerprint is accepted by
-   `POST /api/v1/auth/child-login` (JSON `device_id`, `pin`). The PIN is Argon2id
-   hashed. Five failures lock that device's PIN for fifteen minutes; the shared
-   IP limit is twenty login attempts per fifteen minutes. Both limits survive
-   restarts. Parent PIN reset is the local recovery path; no universal PIN exists.
-4. The child session is device-bound, expires absolutely after twelve hours,
-   and uses Secure/HttpOnly/SameSite=Lax cookies and synchronizer CSRF. Login
-   rejects foreign origins. Reports/audit use the child's owned canonical rows.
-5. With the extension installed, click **Connect timing extension**. The page
-   calls `POST /api/v1/auth/extension-credential` with the child cookie/CSRF,
-   then hands only the resulting opaque extension token to the extension. A
-   new issuance replaces that device's previous extension token. It expires
-   twelve hours after issuance, has no refresh capability, and is hashed in
-   SQLite. It is stored only in extension session storage; no agent secret
-   crosses the page or IPC boundary. The v1 bridge accepts only the HTTPS
-   `/child/v1.html` page at the token's server origin.
+   yêu cầu cookie phiên phụ huynh và `X-CSRF-Token`. Thiết bị thuộc hộ gia đình khác trả về
+   404. Thao tác này tự động cấp phát định danh chỉ đọc (read-only principal) cho con nếu cần.
+   Việc đặt lại mã PIN được ghi nhật ký kiểm toán mà không lưu mã PIN hay giá trị băm của nó vào nhật ký.
+3. Mở `/child/v1.html`. Nhập UUID thiết bị và mã PIN tương ứng. UUID chỉ là mã chọn
+   thiết bị công khai, không phải thông tin xác thực; đây là mã PIN theo từng thiết bị, không phải
+   chứng thực phần cứng (hardware attestation). Mã PIN của thiết bị khác không có hiệu lực.
+   `POST /api/v1/auth/child-login` (JSON `device_id`, `pin`) không chấp nhận tên đăng nhập,
+   mật khẩu tài khoản, agent bearer token hay dấu vân tay trình duyệt. Mã PIN được băm bằng Argon2id.
+   Nhập sai năm lần sẽ khóa mã PIN của thiết bị đó trong mười lăm phút; giới hạn theo IP dùng chung
+   là hai mươi lần thử đăng nhập trong mười lăm phút. Cả hai giới hạn đều được duy trì sau khi
+   khởi động lại. Việc phụ huynh đặt lại mã PIN là đường khôi phục cục bộ; không tồn tại mã PIN vạn năng.
+4. Phiên của con gắn chặt với thiết bị, hết hạn tuyệt đối sau mười hai giờ,
+   sử dụng cookie Secure/HttpOnly/SameSite=Lax và cơ chế CSRF đồng bộ (synchronizer CSRF).
+   Đăng nhập từ chối các origin khác nguồn. Báo cáo và nhật ký kiểm toán chỉ sử dụng các bản ghi chuẩn thuộc quyền sở hữu của con.
+5. Khi đã cài đặt extension, nhấn **Connect timing extension**. Trang web sẽ
+   gọi `POST /api/v1/auth/extension-credential` kèm cookie phiên của con và CSRF token,
+   sau đó chỉ truyền mã thông báo extension dạng mờ (opaque extension token) nhận được cho extension.
+   Mỗi lần cấp mới sẽ thay thế extension token trước đó của thiết bị. Token hết hạn
+   sau mười hai giờ kể từ lúc cấp, không có khả năng làm mới (refresh), và được lưu dạng băm trong
+   SQLite. Token chỉ được lưu trong session storage của extension; không có bí mật nào của agent
+   đi qua ranh giới trang web hoặc IPC. Cầu nối v1 chỉ chấp nhận trang HTTPS
+   `/child/v1.html` tại đúng server origin của token.
 
-The extension bearer authorizes exactly these operations:
+Extension bearer token chỉ cấp quyền cho đúng các thao tác sau:
 
-| Endpoint | Permission and stored data |
+| Endpoint | Quyền hạn và dữ liệu được lưu trữ |
 | --- | --- |
-| `POST /api/v1/extension/pulse` | Scoped active `domain`/`browser` observation (or empty liveness signal); stores one receipt timestamp and relays the hostname transiently. Rejects URLs, text, durations and identity claims. Service observation alone measures usage. |
-| `GET /api/v1/extension/status` | Bound device ID and latest policy version only. |
-| `GET /api/v1/extension/policy` | Device-scoped navigation policy snapshot (`DomainFilter` parity, zero agent credentials) for complementary MV3 cached-page blocking ([extension-navigation-blocking.md](./extension-navigation-blocking.md)). |
-| `GET /api/v1/extension/notices` | Latest twenty blocked app/domain F3 notices for this device only. |
+| `POST /api/v1/extension/pulse` | Quan sát `domain`/`browser` đang hoạt động theo phạm vi (hoặc tín hiệu duy trì rỗng); chỉ lưu một dấu thời gian tiếp nhận và chuyển tiếp tạm thời tên miền. Từ chối URL, văn bản, thời lượng và các khai báo danh tính. Chỉ việc quan sát của dịch vụ hệ thống mới đo thời gian sử dụng. |
+| `GET /api/v1/extension/status` | Chỉ trả về ID thiết bị được gắn kết và phiên bản chính sách mới nhất. |
+| `GET /api/v1/extension/policy` | Ảnh chụp chính sách điều hướng theo thiết bị (tương đương `DomainFilter`, không chứa thông tin xác thực của agent) phục vụ chặn trang đã lưu bộ nhớ đệm bằng MV3 bổ trợ ([extension-navigation-blocking.md](./extension-navigation-blocking.md)). |
+| `GET /api/v1/extension/notices` | Tối đa hai mươi thông báo F3 gần nhất về ứng dụng/tên miền bị chặn của riêng thiết bị này. |
 
-It cannot read reports, other devices, signed agent policy envelopes or agent status, submit
-activity/usage/appeals, acknowledge or issue commands, rotate credentials, enroll
-or access WebSockets. Its popup displays status and notices. In v1 mode the
-extension pins the household HTTPS origin (`trustedOrigin` / optional `chrome.storage.managed.serverOrigin`)
-and retires its legacy redirect rules and static adult rules: the visible
-SYSTEM agent owns authoritative DNS filtering and its immutable safety exemptions,
-while MV3 rules complement it for cached-page navigation. This mode persists across
-browser restarts; reconnect after extension token expiry or browser restart.
+Token này không thể đọc báo cáo, xem thiết bị khác, đọc gói chính sách đã ký của agent hoặc trạng thái agent, gửi
+hoạt động/thời lượng/khiếu nại, xác nhận hoặc phát lệnh, xoay vòng thông tin xác thực, đăng ký thiết bị
+hay truy cập WebSockets. Cửa sổ popup của extension hiển thị trạng thái và các thông báo. Ở chế độ v1,
+extension ghim HTTPS origin của hộ gia đình (`trustedOrigin` / tùy chọn `chrome.storage.managed.serverOrigin`)
+và ngừng sử dụng các quy tắc chuyển hướng cũ cùng danh sách chặn nội dung người lớn tĩnh:
+SYSTEM agent hiển thị công khai nắm quyền lọc DNS có thẩm quyền và các miễn trừ an toàn bất biến,
+trong khi các quy tắc MV3 đóng vai trò bổ trợ cho điều hướng trang đã lưu bộ nhớ đệm. Chế độ này được duy trì
+sau khi khởi động lại trình duyệt; cần kết nối lại khi extension token hết hạn hoặc sau khi khởi động lại trình duyệt.
 
-Dashboard logout/expiry does not revoke the independent extension credential or
-device access/refresh tokens, stop the SYSTEM agent, or reset counters. Extension
-pulses do not charge overall usage; Windows session observation owns that
-counter even with no dashboard or extension. PIN reset, device removal and
-re-pairing revoke child sessions and extension credentials. Re-pairing removes
-the old PIN, requiring parent provisioning again. PIN reset alone leaves agent
-credentials and timing intact.
+Đăng xuất hoặc hết hạn phiên bảng điều khiển không thu hồi thông tin xác thực độc lập của extension hay
+access/refresh token của thiết bị, không dừng SYSTEM agent và không đặt lại bộ đếm. Các tín hiệu pulse của extension
+không tính vào tổng thời gian sử dụng; bộ quan sát phiên Windows đảm nhiệm bộ đếm này ngay cả khi không mở
+bảng điều khiển hay extension. Đặt lại mã PIN, gỡ bỏ thiết bị và ghép nối lại sẽ thu hồi phiên của con
+và thông tin xác thực của extension. Ghép nối lại sẽ xóa mã PIN cũ, yêu cầu phụ huynh cấp phát lại.
+Riêng việc đặt lại mã PIN vẫn giữ nguyên thông tin xác thực và bộ đếm thời gian của agent.
 
-These small authentication pages do not implement the later reporting charts,
-policy editor or command dashboards described under Milestones 8 and 13.
+Các trang xác thực tối giản này chưa triển khai biểu đồ báo cáo, trình chỉnh sửa chính sách
+hay bảng điều khiển lệnh mở rộng thuộc Cột mốc 8 và 13.
 
-## TLS launch and initial trust
+## Khởi chạy TLS và thiết lập độ tin cậy ban đầu
 
-From the repository root, with `MMT_DATA_KEY` and `MMT_SIGNING_KEY` already
-provisioned as distinct base64 32-byte keys:
+Từ thư mục gốc của kho mã nguồn, khi đã cấp phát `MMT_DATA_KEY` và `MMT_SIGNING_KEY`
+dưới dạng hai khóa 32-byte mã hóa base64 riêng biệt:
 
 ```sh
 python -m backend.scripts.lab_tls --out lab-tls --host localhost --host 127.0.0.1 --host 192.168.1.10 --include-signing-keys
 python -m backend.serve --cert lab-tls/cert.pem --key lab-tls/key.pem --port 8008
 ```
 
-Replace the example IP with the server's actual LAN address. SANs must cover
-every name/IP clients use. The helper creates a new directory, never overwrites
-one, and writes an EC private key, self-signed lab certificate and public
-`trust.json`. The JSON contains a SHA256 certificate fingerprint, SHA256 SPKI
-pins and, with the option shown, raw Ed25519 public keys keyed by ID. It prints
-only public material. TLS and Ed25519 keys are different keys for different
-purposes. Keep the TLS private key on the server, restricted to its service
-account/administrator; on Windows provision restrictive directory ACLs before
-generation (POSIX file modes alone do not establish Windows ACLs).
+Thay địa chỉ IP ví dụ bằng địa chỉ LAN thực tế của máy chủ. Trường SANs phải bao phủ
+mọi tên miền/địa chỉ IP mà máy khách sử dụng. Công cụ hỗ trợ sẽ tạo một thư mục mới, không bao giờ ghi đè
+thư mục đã tồn tại, và ghi ra khóa riêng EC, chứng chỉ tự ký dùng cho lab và tệp công khai
+`trust.json`. Tệp JSON này chứa dấu vân tay chứng chỉ SHA256, các `SPKI pin` SHA256
+và, khi dùng tùy chọn trên, các khóa công khai Ed25519 thô theo từng ID. Công cụ chỉ in ra
+dữ liệu công khai. Khóa TLS và khóa Ed25519 là hai loại khóa khác nhau cho các mục đích khác nhau.
+Giữ khóa riêng TLS trên máy chủ, giới hạn quyền truy cập chỉ cho tài khoản dịch vụ/quản trị viên;
+trên Windows cần thiết lập ACL thư mục hạn chế trước khi tạo khóa (chế độ quyền POSIX đơn thuần
+không thiết lập ACL trên Windows).
 
-`backend.serve` requires certificate/key arguments or `MMT_TLS_CERT` and
-`MMT_TLS_KEY`, including when started through the Windows batch launcher. Missing
-or invalid TLS fails before listening. Uvicorn's server SSL context explicitly
-requires TLS 1.2 or newer. The original `backend.app.main:app` target remains.
-When a v1 database is already provisioned (e.g. via `setup_server.py` or
-`backend.scripts.database seed`), `backend.serve` skips the legacy
-`MMT_PARENT_PASSWORD` prompt automatically; unprovisioned legacy launches still
-require it. Provision v1 accounts using `setup_server.py` or the explicit
-database administration commands.
+`backend.serve` yêu cầu tham số chứng chỉ/khóa hoặc biến môi trường `MMT_TLS_CERT` và
+`MMT_TLS_KEY`, kể cả khi khởi chạy qua trình chạy batch trên Windows. Thiếu hoặc sai cấu hình TLS
+sẽ làm quá trình khởi chạy thất bại trước khi lắng nghe kết nối. Ngữ cảnh SSL của máy chủ Uvicorn
+yêu cầu tường minh `TLS 1.2+` (TLS 1.2 trở lên). Đích khởi chạy gốc `backend.app.main:app` vẫn được giữ nguyên.
+Khi cơ sở dữ liệu v1 đã được cấp phát sẵn (ví dụ qua `setup_server.py` hoặc
+`backend.scripts.database seed`), `backend.serve` tự động bỏ qua lời nhắc
+`MMT_PARENT_PASSWORD` cũ; các bản khởi chạy kiểu cũ chưa cấp phát vẫn yêu cầu mật khẩu này.
+Cấp phát tài khoản v1 bằng `setup_server.py` hoặc các lệnh quản trị cơ sở dữ liệu tường minh.
 
-An administrator must verify certificate fingerprints and signing public keys
-through a trusted local/out-of-band channel before copying public material to
-the agent or sending enrollment credentials. Copy the verified certificate and
-public `trust.json` to the agent device, then stage `%ProgramData%\OGK-Agent\service.json`
-and the bootstrap file with `OGK-Agent.exe enroll --server https://<lan-ip>:8008/api/v1 --ca-file <cert.pem> --trust-bundle <trust.json> --dns-upstream <resolver-ip> --interface-index <idx>`
-(or `python -m agent.enroll ... --python-executable <venv-python>` for source
-launches; see [service provisioning](../agent/SERVICE.md)). Agents require both
-CA/hostname validation and a pin match before HTTP or WSS authentication bytes.
-A pin match alone does not bypass CA validation. Browsers also need the verified
-local certificate trusted through their OS/browser certificate store. Discovery
-supplies addresses only and never installs trust.
+Quản trị viên phải xác minh dấu vân tay chứng chỉ và khóa công khai dùng để ký
+qua một kênh cục bộ/ngoài băng (out-of-band) đáng tin cậy trước khi sao chép dữ liệu công khai sang
+agent hoặc gửi thông tin đăng ký. Sao chép chứng chỉ đã xác minh và tệp công khai
+`trust.json` sang thiết bị chạy agent, sau đó chuẩn bị `%ProgramData%\OGK-Agent\service.json`
+và tệp khởi tạo bằng lệnh `OGK-Agent.exe enroll --server https://<lan-ip>:8008/api/v1 --ca-file <cert.pem> --trust-bundle <trust.json> --dns-upstream <resolver-ip> --interface-index <idx>`
+(hoặc `python -m agent.enroll ... --python-executable <venv-python>` khi chạy từ mã nguồn;
+xem [cấp phát dịch vụ](../agent/SERVICE.md)). Agent yêu cầu đồng thời cả
+xác thực CA/tên máy chủ lẫn khớp `SPKI pin` trước khi gửi bất kỳ byte xác thực HTTP hoặc WSS nào.
+Chỉ khớp pin thôi không được phép bỏ qua xác thực CA. Trình duyệt cũng cần tin cậy chứng chỉ cục bộ
+đã xác minh thông qua kho chứng chỉ của hệ điều hành/trình duyệt. Cơ chế khám phá (discovery)
+chỉ cung cấp địa chỉ và không bao giờ tự cài đặt độ tin cậy.
 
-## Operational overlap and retirement
+## Chồng lấn vận hành và loại bỏ khóa cũ
 
-Trust updates run locally as the administrator in the protected config directory,
-not through child IPC or discovery. The directory and all CA/trust files must be
-writable only by SYSTEM/Administrators. Stop/restart the agent around each
-configuration change so pooled HTTP connections and WSS sessions cannot retain
-a retired pin. This controlled restart uses the normal visible-service lifecycle.
+Việc cập nhật độ tin cậy chạy cục bộ với quyền quản trị viên trong thư mục cấu hình được bảo vệ,
+không thông qua IPC của con hay cơ chế khám phá. Thư mục và toàn bộ tệp CA/trust chỉ được phép ghi bởi
+SYSTEM/Administrators. Dừng và khởi động lại agent quanh mỗi lần thay đổi cấu hình để các kết nối HTTP
+trong pool và phiên WSS không thể giữ lại pin đã loại bỏ. Quá trình khởi động lại có kiểm soát này
+tuân theo vòng đời dịch vụ hiển thị thông thường.
 
-1. Create a fresh signing seed outside source control. Set `MMT_SIGNING_KEYS` to
-   a JSON object mapping `sign-v1` and `sign-v2` to the old and next base64 seeds.
-   Keep `MMT_SIGNING_KEY_ID=sign-v1` while staging. The map replaces the single
-   `MMT_SIGNING_KEY` setting entirely; the active ID must exist in it. Each
-   requested policy `key_id` must be in this map, and its seed must differ from
-   the data-encryption key. Publish may explicitly use either configured ID.
-2. Generate a fresh next TLS directory using the helper above, with
-   `--include-signing-keys`, producing a public bundle containing both signing
-   keys and the next TLS pin. Verify the bundle locally/out of band. Never copy
-   signing seeds or TLS private keys to agents.
-3. For self-signed certificate rotation, concatenate the verified old and next
-   public PEM certificates into a new protected CA bundle (for example, Python
+1. Tạo một hạt giống khóa ký (signing seed) mới ngoài hệ thống quản lý mã nguồn. Thiết lập `MMT_SIGNING_KEYS` thành
+   đối tượng JSON ánh xạ `sign-v1` và `sign-v2` tới hạt giống base64 cũ và mới.
+   Giữ `MMT_SIGNING_KEY_ID=sign-v1` trong giai đoạn chuẩn bị. Bản đồ khóa này thay thế hoàn toàn
+   biến đơn `MMT_SIGNING_KEY`; ID đang hoạt động bắt buộc phải tồn tại trong bản đồ. Mỗi
+   `key_id` của chính sách được yêu cầu phải nằm trong bản đồ này và hạt giống của nó phải khác
+   khóa mã hóa dữ liệu. Thao tác phát hành có thể chỉ định tường minh bất kỳ ID nào đã cấu hình.
+2. Tạo một thư mục TLS kế tiếp mới bằng công cụ hỗ trợ ở trên kèm tùy chọn
+   `--include-signing-keys`, tạo ra gói công khai chứa cả hai khóa ký
+   và TLS pin kế tiếp. Xác minh gói này cục bộ/ngoài băng. Không bao giờ sao chép
+   hạt giống khóa ký hoặc khóa riêng TLS sang agent.
+3. Đối với xoay vòng chứng chỉ tự ký, ghép nối hai chứng chỉ PEM công khai cũ và mới đã xác minh
+   thành một tệp gói CA mới được bảo vệ (ví dụ trong Python:
    `Path('overlap-ca.pem').write_bytes(Path('old/cert.pem').read_bytes() + Path('next/cert.pem').read_bytes())`).
-   If a stable private CA signs both certificates, its existing CA bundle suffices.
-   Stage trust on each agent:
+   Nếu một CA riêng ổn định ký cả hai chứng chỉ thì chỉ cần dùng gói CA hiện có của nó.
+   Cập nhật độ tin cậy giai đoạn chồng lấn trên từng agent:
 
    ```powershell
    # Frozen Windows bundle:
@@ -139,19 +137,19 @@ a retired pin. This controlled restart uses the normal visible-service lifecycle
    python -m agent.trust --config service.json --bundle next/trust.json --ca-file overlap-ca.pem
    ```
 
-   This validates and atomically merges pins and key IDs while preserving
-   identity, counters, credentials and unrelated configuration. A key ID cannot
-   be rebound to different bytes. Malformed/empty trust leaves the file intact.
-   Restart the agent, check visible startup and successful heartbeat before
-   switching the server. Keep old and next material throughout the rollout.
-4. Restart the server with its next certificate/key and
-   `MMT_SIGNING_KEY_ID=sign-v2`. Publish a **higher-version** policy with
-   `key_id=sign-v2` for every device, fetch it on every agent, and confirm
-   heartbeats. During overlap agents accept either provisioned TLS pin and
-   either signing ID; version, identity and lifetime checks still apply.
-5. After every device has cached a next-key policy, prepare a verified final
-   bundle containing only the next pin and `sign-v2` public key. Stop each agent,
-   retire old trust, and restart:
+   Lệnh này xác thực và hợp nhất nguyên tử (atomically) các pin cùng key ID trong khi vẫn giữ nguyên
+   danh tính, bộ đếm, thông tin xác thực và các cấu hình không liên quan. Một key ID không thể
+   được gán lại cho dãy byte khác. Tệp trust sai định dạng hoặc rỗng sẽ giữ nguyên tệp cũ.
+   Khởi động lại agent, kiểm tra trạng thái khởi động hiển thị và tín hiệu heartbeat thành công trước khi
+   chuyển đổi máy chủ. Duy trì cả bộ khóa cũ và mới trong suốt quá trình triển khai.
+4. Khởi động lại máy chủ với chứng chỉ/khóa kế tiếp và
+   `MMT_SIGNING_KEY_ID=sign-v2`. Phát hành một chính sách **phiên bản cao hơn** với
+   `key_id=sign-v2` cho mọi thiết bị, để mọi agent tải về và xác nhận
+   heartbeat. Trong thời gian chồng lấn, agent chấp nhận cả hai TLS pin đã cấp phát và
+   cả hai signing ID; các bước kiểm tra phiên bản, danh tính và thời hạn vẫn được áp dụng.
+5. Sau khi mọi thiết bị đã lưu bộ nhớ đệm chính sách ký bằng khóa mới, chuẩn bị gói cuối cùng đã xác minh
+   chỉ chứa pin mới và khóa công khai `sign-v2`. Dừng từng agent,
+   loại bỏ độ tin cậy cũ và khởi động lại:
 
    ```powershell
    # Frozen Windows bundle:
@@ -160,38 +158,38 @@ a retired pin. This controlled restart uses the normal visible-service lifecycle
    python -m agent.trust --config service.json --bundle final-trust.json --ca-file next/cert.pem --replace
    ```
 
-   Remove `sign-v1` from the server's environment map as well. Removed and
-   unknown signing IDs are rejected, including cached policies. Removed TLS
-   pins reject connections before bearer disclosure even if the CA still
-   trusts the old certificate. Do not retire a signing key while an offline
-   agent still needs a policy signed by it: bring that device online during
-   overlap first. Do not reset its cache to work around a rejection.
+   Đồng thời xóa `sign-v1` khỏi bản đồ khóa trong biến môi trường của máy chủ. Các signing ID đã bị gỡ bỏ
+   hoặc không xác định sẽ bị từ chối, bao gồm cả các chính sách đang lưu trong bộ nhớ đệm. Các TLS pin đã bị gỡ bỏ
+   sẽ từ chối kết nối trước khi tiết lộ bearer token ngay cả khi CA vẫn
+   tin cậy chứng chỉ cũ. Không loại bỏ một khóa ký khi vẫn còn agent ngoại tuyến
+   cần chính sách được ký bởi khóa đó: hãy đưa thiết bị đó trực tuyến trong giai đoạn chồng lấn trước.
+   Không đặt lại bộ nhớ đệm của thiết bị để né tránh việc bị từ chối.
 
-There is no automatic network trust replacement or silent rollback. Before
-retirement, a failed rollout can restore the old server certificate while
-agents retain both pins. Publish only higher policy versions; key changes do
-not reset the policy-version floor. After a compromise, deliberately remove
-the compromised trust entry from the administrator-managed configuration and
-restart affected services; do not maintain overlap with a compromised key.
+Hệ thống không hỗ trợ thay thế độ tin cậy tự động qua mạng hay tự động quay lui âm thầm. Trước khi
+loại bỏ khóa cũ, một đợt triển khai lỗi có thể khôi phục chứng chỉ máy chủ cũ trong khi
+agent vẫn giữ cả hai pin. Chỉ phát hành phiên bản chính sách cao hơn; việc thay đổi khóa
+không đặt lại ngưỡng phiên bản chính sách. Sau một sự cố lộ khóa, hãy chủ động xóa
+mục tin cậy bị xâm phạm khỏi cấu hình do quản trị viên quản lý và
+khởi động lại các dịch vụ liên quan; không duy trì trạng thái chồng lấn với khóa đã bị xâm phạm.
 
-## Acceptance evidence and remaining Windows checks
+## Bằng chứng nghiệm thu và các bước kiểm tra còn lại trên Windows
 
-Historical Milestones 5–6 baseline (2026-11-30, macOS arm64, CPython 3.13.7):
-`.venv/bin/python -m pytest -v` completed with **275 passed** (26.99 seconds);
-the two Node extension suites completed with **8 passed**. For current automated
-test baselines across tested revisions, see [docs/progress.md](./progress.md).
+Mốc kiểm thử lịch sử của Cột mốc 5–6 (2026-11-30, macOS arm64, CPython 3.13.7):
+`.venv/bin/python -m pytest -v` hoàn tất với **275 passed** (26.99 giây);
+hai bộ kiểm thử Node của extension hoàn tất với **8 passed**. Để xem mốc kiểm thử tự động hiện tại
+qua các phiên bản đã kiểm tra, xem [docs/progress.md](./progress.md).
 
-The Python acceptance suite covers persistent PIN/IP lockout, CSRF, ownership,
-token scoping/revocation, dashboard-independent counter advancement and native
-lock invocation (injected Windows adapter), key staging/retirement, signed
-policy rollback, and real HTTPS/WSS pin checks before bearer disclosure. TLS
-1.1 handshakes are rejected by the production launcher context. Node tests cover
-the v1 HTTPS handoff, initially empty pulses, session expiry, and legacy-rule retirement.
-Milestone 10 adds minimal domain/browser pulses and foreground attribution; current
-verification and local parent recovery are recorded in
-[offline and timing operations](./offline-and-timing.md).
+Bộ kiểm thử nghiệm thu Python bao phủ khóa mã PIN/IP bền vững, CSRF, quyền sở hữu,
+phạm vi và thu hồi token, tăng bộ đếm độc lập với bảng điều khiển và gọi khóa màn hình gốc
+(qua Windows adapter được chèn vào), giai đoạn chồng lấn/loại bỏ khóa, chống hạ phiên bản
+chính sách đã ký, và kiểm tra HTTPS/WSS pin thực trước khi gửi bearer token. Các bắt tay TLS 1.1
+bị từ chối bởi ngữ cảnh khởi chạy sản xuất. Bộ kiểm thử Node bao phủ
+bước chuyển giao HTTPS v1, tín hiệu pulse rỗng ban đầu, hết hạn phiên và loại bỏ quy tắc cũ.
+Cột mốc 10 bổ sung các pulse domain/browser tối giản và ghi nhận ứng dụng tiền cảnh; kết quả xác minh
+hiện tại và quy trình khôi phục cục bộ của phụ huynh được ghi nhận tại
+[vận hành ngoại tuyến và quản lý thời gian](./offline-and-timing.md).
 
-Live Windows VM acceptance remains for SYSTEM DPAPI/ACL protection (including
-trust-config replacement ACL inheritance), and Chrome/Edge certificate trust,
-PIN page/extension handoff, popup notices, logout/expiry and agent continuity.
-No Windows release acceptance is implied by the cross-platform tests.
+Các hạng mục nghiệm thu trực tiếp trên máy ảo Windows vẫn còn chờ thực hiện gồm: bảo vệ `DPAPI`/ACL của `LocalSystem` (bao gồm
+kế thừa ACL khi thay thế tệp cấu hình trust), tin cậy chứng chỉ trên Chrome/Edge,
+luồng chuyển giao giữa trang PIN và extension, thông báo popup, đăng xuất/hết hạn phiên và tính liên tục của agent.
+Các bài kiểm thử đa nền tảng không đồng nghĩa với việc đã nghiệm thu phát hành trên Windows.

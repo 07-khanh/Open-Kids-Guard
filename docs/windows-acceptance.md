@@ -1,60 +1,60 @@
-# Windows 10/11 x64 release acceptance and two-device demonstration
+# Nghiệm thu phát hành Windows 10/11 x64 và trình diễn hai thiết bị
 
-Status: **not executed on native Windows 10/11 `AMD64` (`F-P0-05` OPEN)**. Run on both Windows 10 x64 and Windows 11 x64, using
-Python 3.13 and declared current Chrome/Edge versions. Record actual OS builds,
-browser versions, bundle SHA-256, test date, tester, observed/expected result,
-elapsed measurement and local evidence path for every checkbox. A checklist
-entry without evidence is pending, not a pass. Do not use real children's data.
+Trạng thái: **chưa thực thi đầy đủ trên Windows 10/11 `AMD64` gốc (`F-P0-05` OPEN)**. Chạy trên cả
+Windows 10 x64 và Windows 11 x64, sử dụng Python 3.13 và các phiên bản Chrome/Edge hiện hành đã
+khai báo. Ghi lại số build hệ điều hành thực tế, phiên bản trình duyệt, mã SHA-256 của gói phân
+phối, ngày kiểm thử, người kiểm thử, kết quả quan sát/kỳ vọng, số đo thời gian trôi qua và đường
+dẫn bằng chứng cục bộ cho từng ô kiểm tra. Một mục không có bằng chứng được coi là đang chờ xử lý,
+không phải đạt. Không sử dụng dữ liệu trẻ em thật.
 
-Prerequisites: [trust provisioning](./auth-and-trust.md),
-[service operation](../agent/SERVICE.md), [offline timing](./offline-and-timing.md),
-[dashboard/report operation](./v1-dashboards-and-reports.md),
-[DNS implementation](../agent/DNS.md), [lifecycle/legal use](./lifecycle-and-release.md).
-Use one trusted-LAN HTTPS server, two separately enrolled Windows devices for
-one synthetic child, a separate sibling profile, and a non-administrator child
-account on each device. Keep a consenting administrator and emergency phone or
-separate unrestricted emergency device available. No public relay or telemetry.
+Điều kiện tiên quyết: [cấp phát tin cậy](./auth-and-trust.md),
+[vận hành dịch vụ](../agent/SERVICE.md), [đo thời gian ngoại tuyến](./offline-and-timing.md),
+[vận hành bảng điều khiển/báo cáo](./v1-dashboards-and-reports.md),
+[triển khai DNS](../agent/DNS.md), [vòng đời/sử dụng hợp pháp](./lifecycle-and-release.md).
+Sử dụng một máy chủ HTTPS trên mạng LAN tin cậy, hai thiết bị Windows đăng ký riêng biệt cho một
+hồ sơ trẻ em tổng hợp, một hồ sơ anh/chị/em riêng biệt và một tài khoản trẻ em không phải quản trị
+viên trên mỗi thiết bị. Luôn có sẵn quản trị viên đồng thuận cùng điện thoại khẩn cấp hoặc thiết bị
+khẩn cấp riêng không bị giới hạn. Không dùng trạm chuyển tiếp công cộng hay telemetry.
 
-> **Automated Windows evidence collector:** After building/installing on Windows
-> 10/11 x64, run the non-destructive harness
+> **Trình thu thập bằng chứng Windows tự động:** Sau khi biên dịch/cài đặt trên Windows 10/11 x64,
+> chạy bộ kiểm thử không phá hủy
 > [packaging/run-windows-acceptance.ps1](../packaging/run-windows-acceptance.ps1)
 > (`powershell -ExecutionPolicy Bypass -File packaging/run-windows-acceptance.ps1 -Stage All`,
-> or per-stage `Preflight`, `Service`, `DNS`, `Retention`, `Tests`) to capture
-> OS/browser/SHA-256 inventory, PowerShell AST checks, `self-check`
+> hoặc từng giai đoạn `Preflight`, `Service`, `DNS`, `Retention`, `Tests`) để thu thập
+> kiểm kê OS/trình duyệt/SHA-256, kiểm tra PowerShell AST, `self-check`
 > (`dns_udp_connreset_disabled`, `dns_in_place_reload`, `command_skew_guard`),
-> SCM/ACL/`LocalSystem` DPAPI isolation, live 3-corpus DNS + SafeSearch + NT6
-> checks with diagnostics diff, isolated disposable-DB 90-day retention, and
-> native Windows pytest/Node logs into `%TEMP%\ogk-acceptance-evidence-<timestamp>\summary.md`.
-> This harness never resets or alters any live database.
+> cô lập SCM/ACL/`LocalSystem` DPAPI, kiểm tra trực tiếp 3 tập mẫu DNS + SafeSearch + NT6
+> kèm đối chiếu nhật ký chẩn đoán, lưu giữ 90 ngày trên CSDL dùng một lần cô lập và nhật ký
+> pytest/Node trên Windows gốc vào `%TEMP%\ogk-acceptance-evidence-<timestamp>\summary.md`.
+> Bộ kiểm thử này không bao giờ đặt lại hay làm thay đổi bất kỳ cơ sở dữ liệu thực nào.
 
-## Build and installation (decision 5; milestones 6/7/14)
+## Biên dịch và cài đặt (quyết định 5; mốc 6/7/14)
 
-1. On a clean Windows x64 host install CPython 3.13 (including Tk), create
-   `.venv` with `py -3.13 -m venv .venv`, then run
+1. Trên máy Windows x64 sạch cài CPython 3.13 (bao gồm Tk), tạo `.venv` bằng
+   `py -3.13 -m venv .venv`, rồi chạy
    `powershell -ExecutionPolicy Bypass -File packaging/build-windows.ps1`.
-   Review the script before choosing the execution-policy exception. It installs
-   locked runtime/build sets, runs pip check and builds an onedir bundle.
-   Build requirements are separate from production runtime requirements;
-   `requirements/compile.py` recompiles all four input/lock sets with pip-tools.
-2. Check `dist/OGK-Agent/OGK-Agent.exe` and its entire `_internal` directory,
-   the DNS corpus/PSL, tzdata, Tk runtime, cryptography and pywin32 DLLs are
-   present. Inspect PyInstaller's warnings and exercise hidden imports before
-   accepting the build. Record hashes from `dist/windows-bundle-sha256.csv`.
-   Optionally sign using the lab's separately managed Authenticode certificate;
-   record signing verification. No credentials, private keys, bootstrap,
-   database, content inspector or AI model belongs in the distributable.
-3. Copy the **whole directory** to `C:\Program Files\OGK-Agent`, using an
-   administrator. Apply inherited read/execute for Users and full control only
-   for SYSTEM/Administrators; children must not write the executable, DLLs or
-   parent directory. Check `icacls` output. Retain console diagnostics; do not
-   introduce hidden operation. A service executable is not an interactive UI.
-4. Copy the parent-verified server certificate (`cert.pem`) and public trust
-   bundle (`trust.json`, generated with `--include-signing-keys`) to the child
-   device after out-of-band fingerprint verification. In the parent dashboard
-   generate a one-time pairing code, then in an elevated terminal run the
-   frozen enrollment helper to stage `%ProgramData%\OGK-Agent\service.json` and
-   the protected bootstrap file (omit `--code` to enter it via prompt without
-   shell history):
+   Kiểm tra kỹ tập lệnh trước khi chấp nhận ngoại lệ execution-policy. Tập lệnh cài đặt các bộ gói
+   thực thi/biên dịch đã khóa phiên bản, chạy pip check và tạo gói đóng gói dạng thư mục (onedir).
+   Gói phụ thuộc lúc biên dịch tách biệt với gói thực thi sản xuất; `requirements/compile.py` biên
+   dịch lại toàn bộ bốn bộ tệp đầu vào/khóa bằng pip-tools.
+2. Kiểm tra `dist/OGK-Agent/OGK-Agent.exe` và toàn bộ thư mục `_internal`, tập dữ liệu DNS/PSL,
+   tzdata, runtime Tk, cryptography và các DLL của pywin32 đều có mặt. Kiểm tra các cảnh báo của
+   PyInstaller và kích hoạt thử các hidden import trước khi chấp nhận bản dựng. Ghi lại các mã băm
+   từ `dist/windows-bundle-sha256.csv`. Có thể tùy chọn ký số bằng chứng chỉ Authenticode quản lý
+   riêng của phòng lab; ghi lại kết quả xác minh chữ ký. Không có thông tin xác thực, khóa bí mật,
+   tệp bootstrap, cơ sở dữ liệu, trình kiểm tra nội dung hay mô hình AI nào được nằm trong gói phân
+   phối.
+3. Sao chép **toàn bộ thư mục** vào `C:\Program Files\OGK-Agent` bằng tài khoản quản trị viên. Áp
+   dụng quyền đọc/thực thi kế thừa cho Users và toàn quyền chỉ cho SYSTEM/Administrators; trẻ em
+   không được có quyền ghi vào tệp thực thi, DLL hay thư mục cha. Kiểm tra đầu ra `icacls`. Giữ
+   chẩn đoán console; không đưa vào cơ chế chạy ẩn lén lút. Tệp thực thi dịch vụ không phải là giao
+   diện tương tác.
+4. Sao chép chứng chỉ máy chủ đã được phụ huynh xác minh (`cert.pem`) và gói tin cậy công khai
+   (`trust.json`, tạo với `--include-signing-keys`) sang thiết bị trẻ em sau khi xác minh dấu vân
+   tay ngoài băng (out-of-band). Trong bảng điều khiển phụ huynh tạo một mã ghép nối dùng một lần,
+   sau đó trong cửa sổ terminal nâng cao chạy công cụ đăng ký đóng gói sẵn để chuẩn bị
+   `%ProgramData%\OGK-Agent\service.json` và tệp bootstrap được bảo vệ (bỏ qua `--code` để nhập
+   qua dấu nhắc mà không lưu vào lịch sử shell):
 
    ```powershell
    & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' enroll `
@@ -65,17 +65,15 @@ separate unrestricted emergency device available. No public relay or telemetry.
      --interface-index 12
    ```
 
-   For a brand-new device, the helper enrolls over pinned TLS, prints only the
-   new `device_id`/`child_id` (never tokens or private keys), and waits while
-   the parent publishes policy version 1 in `/parent/`. It verifies the signed
-   policy and authenticated server time before writing `service.json` and
-   `bootstrap.json` under `SYSTEM`/Administrators-only ACLs, refuses implicit
-   replacement of existing state, and does not create `agent.sqlite3` or wrap a
-   DPAPI key. `python_executable` is omitted for the frozen build (which
-   launches its own executable with `--companion`) and required only for source
-   launches (`python -m agent.enroll ... --python-executable C:\OGK\.venv\Scripts\python.exe`).
-   Paths and CA files must be readable by SYSTEM; secrets must be SYSTEM/Admin only.
-5. In an elevated terminal run:
+   Đối với thiết bị mới hoàn toàn, công cụ sẽ đăng ký qua TLS đã ghim, chỉ in ra `device_id`/
+   `child_id` mới (không bao giờ in token hay khóa bí mật) và chờ phụ huynh phát hành chính sách
+   phiên bản 1 trong `/parent/`. Công cụ xác minh chính sách đã ký và thời gian máy chủ có xác thực
+   trước khi ghi `service.json` và `bootstrap.json` dưới ACL chỉ dành cho `SYSTEM`/Administrators,
+   từ chối ghi đè ngầm trạng thái hiện có, và không tạo `agent.sqlite3` hay bọc khóa DPAPI.
+   `python_executable` được bỏ qua với bản đóng gói (tự khởi chạy chính tệp thực thi với
+   `--companion`) và chỉ bắt buộc cho bản chạy từ mã nguồn (`python -m agent.enroll ... --python-executable C:\OGK\.venv\Scripts\python.exe`).
+   Đường dẫn và tệp CA phải đọc được bởi SYSTEM; các bí mật chỉ được phép cho SYSTEM/Admin.
+5. Trong cửa sổ terminal nâng cao chạy:
 
    ```powershell
    & 'C:\Program Files\OGK-Agent\OGK-Agent.exe' --startup auto install
@@ -83,34 +81,31 @@ separate unrestricted emergency device available. No public relay or telemetry.
    sc.exe qc OGKAgentService
    ```
 
-   Confirm LocalSystem, signed/protected configuration, correct binary path and
-   no uncontrolled restart loop. Provisioning/DPAPI wrapping must occur as
-   SYSTEM, not as the installing administrator. After successful provisioning,
-   securely remove the bootstrap plaintext. Source `python -m
-   agent.windows_service` remains the development alternative, not bundle proof.
-6. **Repeatable developer bundle update procedure (preserves `%ProgramData%\OGK-Agent`):**
-   Use the small lock-safe developer updater [packaging/update-windows.ps1](../packaging/update-windows.ps1)
-   (this is a developer helper, separate from the pending guided end-user
-   installer below). It requires an elevated PowerShell window, verifies the
-   newly built `dist\OGK-Agent` bundle with `OGK-Agent.exe self-check` before
-   touching the running installation, stops `OGKAgentService`, waits for
-   `Stopped` plus zero `OGK-Agent` processes, probes **every existing file**
-   under `C:\Program Files\OGK-Agent` with an exclusive write handle before
-   copying (`tasklist /m servicemanager.pyd` is printed only as supplemental
-   diagnostic context and never treated as proof that all files are unlocked),
-   mirrors with bounded no-retry `robocopy /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA`
-   to preserve destination NTFS ACLs and leave `%ProgramData%\OGK-Agent`
-   untouched, verifies installed SHA-256 + `self-check` before restarting, and
-   never starts a partially updated bundle or kills Event Log / unrelated
-   processes.
+   Xác nhận chạy dưới `LocalSystem`, cấu hình đã ký/được bảo vệ, đường dẫn tệp nhị phân chính xác
+   và không có vòng lặp khởi động lại mất kiểm soát. Quá trình cấp phát/bọc khóa DPAPI phải diễn ra
+   dưới `SYSTEM`, không phải dưới tài khoản quản trị viên cài đặt. Sau khi cấp phát thành công, xóa
+   an toàn tệp bootstrap dạng văn bản rõ. Chạy từ mã nguồn `python -m agent.windows_service` chỉ là
+   phương án phát triển, không thay thế cho bằng chứng gói đóng gói.
+6. **Quy trình cập nhật gói đóng gói lặp lại cho nhà phát triển (bảo toàn `%ProgramData%\OGK-Agent`):**
+   Sử dụng trình cập nhật an toàn khóa tệp gọn nhẹ dành cho nhà phát triển
+   [packaging/update-windows.ps1](../packaging/update-windows.ps1) (đây là công cụ hỗ trợ phát
+   triển, tách biệt với trình cài đặt có hướng dẫn cho người dùng cuối bên dưới). Công cụ yêu cầu
+   cửa sổ PowerShell nâng cao, xác minh gói `dist\OGK-Agent` mới biên dịch bằng
+   `OGK-Agent.exe self-check` trước khi chạm tới bản cài đang chạy, dừng `OGKAgentService`, chờ
+   trạng thái `Stopped` kèm không còn tiến trình `OGK-Agent` nào, thăm dò **mọi tệp hiện có** dưới
+   `C:\Program Files\OGK-Agent` bằng handle ghi độc quyền trước khi sao chép
+   (`tasklist /m servicemanager.pyd` chỉ được in làm ngữ cảnh chẩn đoán bổ sung và không bao giờ
+   được coi là bằng chứng rằng mọi tệp đã mở khóa), đồng bộ gương bằng lệnh không thử lại có giới
+   hạn `robocopy /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA` để giữ nguyên NTFS ACL đích và không đụng vào
+   `%ProgramData%\OGK-Agent`, xác minh SHA-256 đã cài + `self-check` trước khi khởi động lại, và
+   không bao giờ khởi chạy gói cập nhật dở dang hay tắt Event Log / các tiến trình không liên quan.
 
-   Why locks happen: pywin32 registers `EventMessageFile = ...\servicemanager.pyd`
-   under `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\OGKAgentService`,
-   so running `Get-WinEvent` in the same PowerShell session, keeping Event
-   Viewer open, or Windows Event Log (`svchost.exe`) can keep `servicemanager.pyd`
-   mapped after the service stops. Always run updates from a **fresh elevated
-   PowerShell window** that has not called `Get-WinEvent`, with Event Viewer
-   closed:
+   Nguyên nhân xảy ra khóa tệp: pywin32 đăng ký `EventMessageFile = ...\servicemanager.pyd` tại
+   `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\OGKAgentService`, do đó chạy
+   `Get-WinEvent` trong cùng phiên PowerShell, mở sẵn Event Viewer, hoặc dịch vụ Windows Event Log
+   (`svchost.exe`) có thể giữ `servicemanager.pyd` ánh xạ trong bộ nhớ sau khi dịch vụ đã dừng.
+   Luôn chạy cập nhật từ một **cửa sổ PowerShell nâng cao mới** chưa từng gọi `Get-WinEvent` và đã
+   đóng Event Viewer:
 
    ```powershell
    # Standard developer update (preserves startup type and %ProgramData%\OGK-Agent)
@@ -128,518 +123,483 @@ separate unrestricted emergency device available. No public relay or telemetry.
    powershell -ExecutionPolicy Bypass -File packaging\update-windows.ps1 -StartupType Automatic
    ```
 
-   **Windows verification status for `packaging/update-windows.ps1`: pending.**
-   Only static invariant checks ran on macOS (`pwsh` is not installed on the
-   macOS build host). PowerShell AST parsing, live elevation/source checks,
-   service stop/process-exit waiting, exclusive lock detection on locked files,
-   bounded `robocopy` failure handling, `Automatic` → `Manual` → `Automatic`
-   reboot recovery, ACL preservation, and `%ProgramData%\OGK-Agent`
-   preservation must be verified on Windows.
+   **Trạng thái xác minh trên Windows cho `packaging/update-windows.ps1`: đang chờ.**
+   Chỉ mới chạy các kiểm tra bất biến tĩnh trên macOS (máy dựng macOS không cài `pwsh`). Cần xác
+   minh trên Windows các bước: phân tích cú pháp PowerShell AST, kiểm tra nâng quyền/nguồn trực
+   tiếp, chờ dừng dịch vụ/thoát tiến trình, phát hiện khóa độc quyền trên tệp bị khóa, xử lý lỗi
+   `robocopy` có giới hạn, phục hồi khởi động lại `Automatic` → `Manual` → `Automatic`, bảo toàn
+   ACL và bảo toàn `%ProgramData%\OGK-Agent`.
 
-   **Existing-installation transition for the `tongdai111.vn` hotline correction
-   (no re-pairing, cache deletion, key replacement, or DB reset):**
-   1. Upgrade and restart the backend first (reads/verifies existing `LegacyPolicy`
-      envelopes over their original `"111.vn"` bytes while enforcing effective
-      `tongdai111.vn` exemptions and rejecting `"111.vn"` on new publications).
-   2. Rebuild and update the Windows agent bundle with `packaging\update-windows.ps1`
-      and reload the unpacked `browser-extension\` (the upgraded agent starts cleanly
-      from its cached legacy policy while preserving credentials, DPAPI key, quota,
-      outbox, and history, and immediately enforces `tongdai111.vn` without exempting
-      `111.vn` or `vietsi.net`).
-   3. Open `/parent/` and publish the next policy version `vN+1` (`PolicyEditor`
-      loads the legacy policy and submits `"hotline_domain": "tongdai111.vn"`).
-      The agent downloads and persists `vN+1` on the next sync.
-   - *Rollback limitation:* Rolling back backend or agent to a pre-correction
-     build is only possible **before** publishing `vN+1`. Once `vN+1`
-     (`"tongdai111.vn"`) is published and persisted, pre-correction builds cannot
-     validate it and anti-rollback rejects reverting to `vN`.
+   **Chuyển đổi bản cài đặt hiện có cho bản đính chính đường dây nóng `tongdai111.vn`
+   (không ghép nối lại, không xóa bộ đệm, không thay khóa hay đặt lại CSDL):**
+   1. Nâng cấp và khởi động lại backend trước (đọc/xác minh các phong bì `LegacyPolicy` hiện có
+      trên nguyên bản byte `"111.vn"` trong khi thực thi miễn trừ hiệu lực `tongdai111.vn` và từ
+      chối `"111.vn"` ở các lần phát hành mới).
+   2. Biên dịch lại và cập nhật gói Windows agent bằng `packaging\update-windows.ps1` rồi tải lại
+      `browser-extension\` dạng unpacked (agent nâng cấp khởi động sạch từ chính sách cũ đã lưu đệm
+      trong khi giữ nguyên thông tin xác thực, khóa DPAPI, hạn mức, outbox và lịch sử, đồng thời
+      thực thi ngay `tongdai111.vn` mà không miễn trừ `111.vn` hay `vietsi.net`).
+   3. Mở `/parent/` và phát hành phiên bản chính sách tiếp theo `vN+1` (`PolicyEditor` nạp chính
+      sách cũ và gửi `"hotline_domain": "tongdai111.vn"`). Agent sẽ tải về và lưu bền vững `vN+1` ở
+      lần đồng bộ kế tiếp.
+   - *Giới hạn hoàn tác:* Chỉ có thể quay lui backend hoặc agent về bản dựng trước đính chính
+     **trước khi** phát hành `vN+1`. Một khi `vN+1` (`"tongdai111.vn"`) đã được phát hành và lưu
+     bền vững, các bản dựng trước đính chính không thể xác thực nó và cơ chế chống quay lui sẽ từ
+     chối hạ xuống `vN`.
 
-## Trust and credential acceptance (milestone 6)
+## Nghiệm thu tin cậy và thông tin xác thực (mốc 6)
 
-- [ ] Real HTTPS/WSS accepts only installed CA + expected pin, refuses TLS 1.1,
-  untrusted CA, unknown/retired pin **before sending credentials**, redirects and
-  environment proxies. Record packet/endpoint observations without tokens.
-- [ ] Old/new pin and signing-key overlap works; retirement rejects old material.
-  Tampered/wrong-device/expired/rollback policies fail visibly.
-- [ ] SYSTEM can reopen cache after reboot. A standard user and the installing
-  administrator under another DPAPI identity cannot decrypt the SYSTEM key.
-  Inspect ACLs after atomic configuration replacement and key/cache creation.
-- [ ] Access expiry rotates refresh once; replay revokes the family. Removal,
-  PIN reset and re-pairing revoke relevant sessions/extension access. Browser
-  certificate trust and Chrome/Edge PIN handoff work without agent tokens.
+- [ ] HTTPS/WSS thực tế chỉ chấp nhận CA đã cài + pin kỳ vọng, từ chối TLS 1.1, CA không tin cậy,
+  pin lạ/đã nghỉ hưu **trước khi gửi thông tin xác thực**, từ chối chuyển hướng và proxy môi trường.
+  Ghi nhận quan sát gói tin/endpoint không chứa token.
+- [ ] Giai đoạn chồng lấp pin cũ/mới và khóa ký cũ/mới hoạt động; khi cho nghỉ hưu thì vật liệu cũ
+  bị từ chối. Chính sách bị giả mạo/sai thiết bị/hết hạn/quay lui thất bại rõ ràng.
+- [ ] `SYSTEM` mở lại được bộ đệm sau khi khởi động lại. Người dùng tiêu chuẩn và quản trị viên cài
+  đặt dưới danh tính DPAPI khác không thể giải mã khóa của `SYSTEM`. Kiểm tra ACL sau khi thay thế
+  cấu hình nguyên tử và tạo khóa/bộ đệm.
+- [ ] Khi access token hết hạn sẽ xoay vòng refresh token một lần; phát lại sẽ thu hồi cả chuỗi.
+  Xóa thiết bị, đặt lại PIN và ghép nối lại thu hồi các phiên/quyền tiện ích mở rộng liên quan. Tin
+  cậy chứng chỉ trình duyệt và bàn giao PIN Chrome/Edge hoạt động không cần token của agent.
 
-## Service, visibility and session acceptance (milestone 7)
+## Nghiệm thu dịch vụ, tính minh bạch hiển thị và phiên (mốc 7)
 
-- [ ] Boot before login collects/enforces nothing. On standard-user logon,
-  observe startup notice and genuine notification-area icon, including overflow.
-  Verify the child can open remaining time, reports, audit and appeals.
-- [ ] Stop/kill/freeze companion, remove its icon, restart Explorer and test
-  hidden-icon settings. Observe bounded recovery then visible stop within the
-  agreed visibility deadline (15 seconds); no ongoing silent enforcement or
-  collection, and SCM recovery does not defeat the stop.
-- [ ] Other sessions cannot read handoff files or reuse loopback tokens. Token
-  rotates on service/session restart and handoff disappears on pickup. Reject
-  remote peers, forged Origin/Host and mismatched session IDs.
-- [ ] Logoff, fast user switching and RDP/concurrent sessions: support is one
-  active console session per device; mismatches must stop the current service
-  run safely, not observe a different user. Record actual behavior and restart
-  through administrator action if required. Do not claim concurrent-session
-  coverage beyond this declared scope.
-- [ ] Orderly stop, crash/reboot and lost Explorer restore DNS and leave no
-  orphan companion or privileged IPC capability.
+- [ ] Khởi động trước khi đăng nhập không thu thập/thực thi gì. Khi người dùng tiêu chuẩn đăng nhập,
+  quan sát thông báo khởi động và biểu tượng vùng thông báo thật, kể cả trong khay tràn (overflow).
+  Xác minh trẻ có thể mở xem thời gian còn lại, báo cáo, nhật ký kiểm toán và khiếu nại.
+- [ ] Dừng/tắt/đóng băng ứng dụng đồng hành, gỡ biểu tượng của nó, khởi động lại Explorer và kiểm
+  thử thiết lập ẩn biểu tượng. Quan sát khôi phục có giới hạn rồi dừng hiển thị rõ ràng trong hạn
+  chót minh bạch đã thống nhất (15 giây); không có thực thi hay thu thập âm thầm kéo dài, và cơ chế
+  phục hồi SCM không vô hiệu hóa lệnh dừng này.
+- [ ] Các phiên khác không thể đọc tệp bàn giao hay tái sử dụng token loopback. Token xoay vòng khi
+  khởi động lại dịch vụ/phiên và tệp bàn giao biến mất sau khi nhận. Từ chối kết nối từ xa, Origin/
+  Host giả mạo và ID phiên không khớp.
+- [ ] Đăng xuất, chuyển đổi người dùng nhanh và RDP/phiên đồng thời: phạm vi hỗ trợ là một phiên
+  console hoạt động trên mỗi thiết bị; sai lệch phải dừng an toàn lượt chạy dịch vụ hiện tại, không
+  quan sát người dùng khác. Ghi lại hành vi thực tế và khởi động lại qua thao tác quản trị viên nếu
+  cần. Không tuyên bố hỗ trợ phiên đồng thời vượt quá phạm vi khai báo này.
+- [ ] Dừng có trật tự, sập/khởi động lại và mất Explorer đều khôi phục DNS, không để lại ứng dụng
+  đồng hành mồ côi hay quyền năng IPC đặc quyền.
 
-## Synchronization, offline and time (milestones 8/9/10)
+## Đồng bộ hóa, ngoại tuyến và thời gian (mốc 8/9/10)
 
-- [ ] Use a stopwatch/monotonic trace to measure publish-to-application ≤60s and
-  connected lock/unlock/grant ≤5s over real WSS, then repeat during outbox drain,
-  disconnect/reconnect and token rotation. Show pending/applied/expired/failed
-  states, stale lock ordering and no double grant after duplicate delivery.
-- [ ] Set three-minute quota: saving grace is the final minute, lock at 180s,
-  no extra minute. Separate long-quota run shows 10/5/1-minute warnings.
-  Schedule warns 60s before boundary and locks within 5s after it. Immediate
-  remote lock adds no grace. Preserve emergency OS functions.
-- [ ] Measure one hour of known unlocked input activity with independent timer;
-  absolute error ≤30 seconds/hour. Stop timing after five minutes without input,
-  including audible video; locked time/sleep adds zero. Timing continues after
-  browser/dashboard logout/expiry and with extension disabled. Domain timing
-  replaces browser attribution; it never adds to overall device-seconds.
-- [ ] Repeat across suspend/resume, process/service restart, reboot, midnight,
-  wall clock +/-3h, household timezone changes and a DST repeated/skipped slot.
-  No second daily reset; ambiguous reboot/reset requires reconciliation or
-  local parent recovery. Daily grants expire at household midnight.
-- [ ] Disconnect LAN on both devices, use them concurrently, restart/reboot,
-  reconnect in both orders. Online quota is shared device-seconds; offline
-  counters are independent and may overspend. Upload/reconciliation applies
-  each interval exactly once and reconnect exhaustion locks promptly.
-- [ ] Exercise seven trusted days offline using a controlled lab elapsed-time
-  harness (record method separately from wall clock edits): visibly fail open,
-  retain emergency access, do not renew cached policy. Local recovery preserves
-  consumed quota/replay state. Physical elapsed/sleep/reboot measurements are
-  still required even if the long-duration harness passes.
-- [ ] Fill protected queue to 100 MiB and age samples beyond 30 trusted days.
-  Preserve quota, critical occurrence evidence and receipts; show degraded
-  collection and documented retention loss, drain stable IDs exactly once.
+- [ ] Dùng đồng hồ bấm giờ/dấu vết đơn điệu để đo thời gian từ phát hành đến áp dụng ≤60s và lệnh
+  khóa/mở khóa/cấp thêm khi đang kết nối ≤5s qua WSS thực, sau đó lặp lại trong lúc xả outbox, ngắt
+  kết nối/kết nối lại và xoay vòng token. Thể hiện các trạng thái pending/applied/expired/failed,
+  thứ tự lệnh khóa cũ và không cấp đúp thời gian sau khi chuyển phát trùng lặp.
+- [ ] Đặt hạn mức 3 phút: thời gian ân hạn lưu công việc nằm trong phút cuối cùng, khóa đúng tại
+  180s, không cộng thêm phút. Lượt chạy hạn mức dài riêng biệt hiển thị cảnh báo 10/5/1 phút. Lịch
+  biểu cảnh báo 60s trước ranh giới và khóa trong vòng 5s sau mốc. Khóa khẩn cấp từ xa không thêm
+  thời gian ân hạn. Bảo toàn các chức năng khẩn cấp của hệ điều hành.
+- [ ] Đo 1 giờ hoạt động nhập liệu khi mở khóa bằng đồng hồ độc lập; sai số tuyệt đối ≤30 giây/giờ.
+  Ngừng tính giờ sau 5 phút không có nhập liệu, kể cả khi đang phát video có âm thanh; thời gian khóa
+  màn hình/ngủ cộng 0 giây. Việc tính giờ vẫn tiếp tục sau khi đăng xuất/hết hạn trình duyệt/bảng
+  điều khiển và khi tắt tiện ích mở rộng. Thời gian tên miền thay thế quy gán trình duyệt; không bao
+  giờ cộng thêm vào tổng device-seconds.
+- [ ] Lặp lại qua ngủ/thức, khởi động lại tiến trình/dịch vụ, khởi động lại máy, mốc nửa đêm, chỉnh
+  đồng hồ hệ thống +/-3h, đổi múi giờ hộ gia đình và khung giờ DST lặp/bỏ qua. Không đặt lại hằng
+  ngày lần thứ hai; khởi động lại/đặt lại mơ hồ yêu cầu đối soát hoặc khôi phục cục bộ của phụ
+  huynh. Phần cấp thêm hằng ngày hết hạn lúc nửa đêm giờ hộ gia đình.
+- [ ] Ngắt mạng LAN trên cả hai thiết bị, sử dụng đồng thời, khởi động lại/reboot, kết nối lại theo
+  cả hai thứ tự. Hạn mức trực tuyến là device-seconds dùng chung; bộ đếm ngoại tuyến độc lập và có
+  thể dùng vượt mức. Tải lên/đối soát áp dụng mỗi khoảng đúng một lần và khi kết nối lại nếu đã hết
+  hạn mức thì khóa kịp thời.
+- [ ] Kiểm thử 7 ngày tin cậy ngoại tuyến bằng bộ giả lập thời gian trôi qua có kiểm soát trong
+  phòng lab (ghi nhận phương pháp tách biệt với chỉnh đồng hồ hệ thống): mở khóa an toàn (fail-open)
+  hiển thị rõ, giữ quyền truy cập khẩn cấp, không gia hạn chính sách lưu đệm. Khôi phục cục bộ bảo
+  toàn hạn mức đã dùng/trạng thái chống phát lại. Các phép đo vật lý về thời gian trôi/ngủ/khởi động
+  lại vẫn bắt buộc ngay cả khi bộ kiểm thử dài hạn đạt.
+- [ ] Lấp đầy hàng đợi được bảo vệ tới 100 MiB và làm cũ mẫu quá 30 ngày tin cậy. Bảo toàn hạn mức,
+  bằng chứng sự kiện trọng yếu và biên nhận; hiển thị trạng thái thu thập suy giảm và ghi nhận tổn
+  thất lưu giữ, xả các ID ổn định đúng một lần.
 
-## Apps and DNS (milestones 11/12)
+## Ứng dụng và DNS (mốc 11/12)
 
-- [ ] On child-owned benign test processes, block by name OR enrolled SHA-256,
-  rename the binary and verify hash recognition, replace/update it and verify
-  cache invalidation. Enroll/update hashes through parent policy editor with
-  `Get-FileHash -Algorithm SHA256`; no familiar filename is proof of safety.
-- [ ] Acknowledge the child-visible reason/author before termination. Simulate
-  access denied/unreadable executable and companion loss during hashing: visible
-  fault and safe stop. Never terminate emergency/system/foreign-session processes.
-- [ ] Bind UDP/TCP 127.0.0.1:53; test A/AAAA, CNAME chains, TTL expiry, timeouts
-  and port conflicts. Verify both IPv4/IPv6 adapters and configured LAN upstream.
-- [ ] Chrome/Edge Secure DNS controls refresh correctly and previous settings
-  are recorded/restored. Test bypass scope honestly: no comprehensive arbitrary
-  DoH/VPN prevention claim. No cloud classification, interception or arbitrary
-  HTTPS redirection. Refusal has a companion explanation without extension.
-- [ ] Verify Google/Bing SafeSearch DNS mappings with nslookup **and browsers**,
-  including mapping failure, proxy failure/crash, reboot and uninstall restoration.
-- [ ] Execute the safe 50-domain blocking corpus: ≥48/50 (≥95%); separately run
-  twenty education domains: 0/20 false positives; and separately run and report
-  the 60-entry Appendix corpus (20 education, 10 child entertainment, 8 social,
-  7 games, 5 DoH, 10 neutral simulated blocked). Record exact dataset/version,
-  expected/actual results and configured policies for each set separately. The
-  current synthetic unit-test results do not prove browser filtering. Never
-  visit or submit real adult domains. Keep six categories and ≥200 curated
-  entries. Appeals must not instantly bypass a block.
-- [ ] **Cached-page navigation blocking (implemented in `browser-extension/`;
-  live Windows Edge/Chrome acceptance pending — see
+- [ ] Trên các tiến trình kiểm thử vô hại thuộc sở hữu của trẻ, chặn theo tên HOẶC SHA-256 đã đăng
+  ký, đổi tên tệp nhị phân và xác minh nhận diện mã băm, thay thế/cập nhật tệp và xác minh vô hiệu
+  hóa bộ đệm. Đăng ký/cập nhật mã băm qua trình chỉnh sửa chính sách phụ huynh với
+  `Get-FileHash -Algorithm SHA256`; tên tệp quen thuộc không phải là bằng chứng an toàn.
+- [ ] Xác nhận lý do/tác giả hiển thị cho trẻ trước khi chấm dứt tiến trình. Mô phỏng lỗi từ chối
+  truy cập/tệp thực thi không đọc được và mất ứng dụng đồng hành trong lúc băm: lỗi hiển thị rõ và
+  dừng an toàn. Không bao giờ chấm dứt tiến trình khẩn cấp/hệ thống/phiên khác.
+- [ ] Gắn kết UDP/TCP `127.0.0.1:53`; kiểm thử A/AAAA, chuỗi CNAME, hết hạn TTL, hết thời gian chờ
+  và xung đột cổng. Xác minh cả hai card mạng IPv4/IPv6 và thượng nguồn LAN đã cấu hình.
+- [ ] Điều khiển Secure DNS của Chrome/Edge làm mới chính xác và thiết lập trước đó được ghi nhận/
+  khôi phục. Kiểm thử phạm vi vượt rào một cách trung thực: không tuyên bố ngăn chặn toàn diện mọi
+  DoH/VPN tùy ý. Không phân loại đám mây, không chặn giải mã hay chuyển hướng HTTPS tùy ý. Từ chối
+  truy vấn có giải thích của ứng dụng đồng hành ngay cả khi không có tiện ích mở rộng.
+- [ ] Xác minh ánh xạ DNS SafeSearch của Google/Bing bằng `nslookup` **và trình duyệt**, bao gồm
+  lỗi ánh xạ, lỗi/sập proxy, khởi động lại máy và khôi phục khi gỡ cài đặt.
+- [ ] Thực thi tập mẫu chặn an toàn 50 tên miền: ≥48/50 (≥95%); chạy riêng 20 tên miền giáo dục:
+  0/20 dương tính giả; và chạy riêng, báo cáo tập mẫu Phụ lục 60 mục (20 giáo dục, 10 giải trí thiếu
+  nhi, 8 mạng xã hội, 7 trò chơi, 5 DoH, 10 mô phỏng bị chặn trung tính). Ghi lại chính xác tập dữ
+  liệu/phiên bản, kết quả kỳ vọng/thực tế và chính sách cấu hình cho từng tập riêng biệt. Kết quả
+  unit-test tổng hợp hiện tại không chứng minh khả năng lọc trên trình duyệt. Không bao giờ truy cập
+  hay gửi tên miền người lớn thật. Duy trì 6 danh mục và ≥200 mục tuyển chọn. Khiếu nại không được
+  lập tức bỏ qua quy tắc chặn.
+- [ ] **Chặn điều hướng trang đã lưu đệm (đã triển khai trong `browser-extension/`; đang chờ nghiệm
+  thu trực tiếp trên Windows Edge/Chrome — xem
   [extension-navigation-blocking.md](./extension-navigation-blocking.md)):**
-  Verify blocking of previously cached pages in Chrome/Edge across disk cache,
-  memory cache, Back/Forward (BFCache) navigation, already-open active and
-  background tabs, and live policy updates (block and unblock), while preserving
-  immutable NT6 emergency/school exemptions and parity with the agent's
-  `DomainFilter` decisions. Verify explicit `connected`/`offline_cached`/
-  `expired`/`disconnected` status (including reconnect guidance after full
-  browser restart), no duplicate companion + extension notices when active, and
-  independent agent DNS enforcement when the extension is disabled or removed.
+  Xác minh chặn trang đã lưu đệm trước đó trên Chrome/Edge qua disk cache, memory cache, điều hướng
+  Back/Forward (BFCache), các tab đang mở (cả hiện hành và chạy nền) và cập nhật chính sách trực
+  tiếp (chặn và bỏ chặn), đồng thời bảo toàn các miễn trừ khẩn cấp/trường học bất biến NT6 và tương
+  đồng với quyết định của `DomainFilter` phía agent. Xác minh trạng thái minh bạch `connected`/
+  `offline_cached`/`expired`/`disconnected` (bao gồm hướng dẫn kết nối lại sau khi khởi động lại
+  hoàn toàn trình duyệt), không trùng lặp thông báo ứng dụng đồng hành + tiện ích khi đang hoạt
+  động, và cơ chế thực thi DNS độc lập của agent khi tắt hoặc gỡ tiện ích mở rộng.
 
-## Lifecycle, uninstall and recovery (milestone 14)
+## Vòng đời, gỡ cài đặt và khôi phục (mốc 14)
 
-- [ ] Insert dated synthetic activity at 90 days minus/plus one second in a
-  disposable lab database. Observe startup/hourly automatic cleanup and CLI
-  trigger; recent activity survives, old attribution goes, audit/requests 90d
-  and security 30d expire. Never change a production clock or reset its database.
-- [ ] On the parent portal delete the child with one device online and one
-  offline. Server activity, policy, requests, sessions, PIN and extension/device
-  credentials disappear immediately; both devices show pending wipe until
-  applied. Sibling data survives. Late offline uploads and refresh cannot
-  resurrect the profile. Bring the second device back after access expiry.
-- [ ] Interrupt network after local wipe but before receipt; restart the service
-  and confirm only narrow receipt retry, then applied status. Replay the receipt
-  and attempt use for upload: duplicate receipt succeeds; upload is rejected.
-  Check protected local outbox/history/counters/tokens are gone and DNS restored.
-- [ ] Complete backup inventory expiry and deletion/restore rejection tests from
-  the lifecycle guide. No deleted profile returns through an old snapshot.
-- [ ] Stop with `OGK-Agent.exe stop`; verify resolver/browser settings restored
-  (including after simulated crash/reboot), then `OGK-Agent.exe remove`. If DNS
-  restoration fails, retain the protected journal and use the recovery steps in
-  DNS/service docs before removing files. Never delete the rollback journal first.
-- [ ] With SCM stopped/removed, administrator removes the installation directory,
-  protected ProgramData cache/bootstrap/handoff and any lab-specific firewall or
-  trust material installed solely for this application. Do not remove shared
-  certificates or unrelated firewall/DNS settings. Confirm normal networking,
-  no process/service/listener/scheduled recovery remains and no user data survives.
-- [ ] Reinstall into fresh protected paths requires explicit new enrollment,
-  fresh bootstrap and consent; no old tombstone reset or production-key fallback.
-  Test failed install/start/upgrade and recover through source launcher/local
-  administrator tools without weakening TLS, ACLs or visible operation.
+- [ ] Chèn dữ liệu hoạt động tổng hợp có mốc thời gian 90 ngày trừ/cộng 1 giây vào cơ sở dữ liệu
+  phòng lab dùng một lần. Quan sát dọn dẹp tự động lúc khởi động/mỗi giờ và kích hoạt CLI; hoạt động
+  gần đây còn nguyên, quy gán cũ bị xóa, kiểm toán/yêu cầu 90 ngày và bảo mật 30 ngày hết hạn. Không
+  bao giờ chỉnh đồng hồ máy sản xuất hay đặt lại CSDL sản xuất.
+- [ ] Trên cổng phụ huynh xóa hồ sơ trẻ khi một thiết bị trực tuyến và một thiết bị ngoại tuyến.
+  Hoạt động, chính sách, yêu cầu, phiên, mã PIN và thông tin xác thực tiện ích/thiết bị phía máy chủ
+  biến mất ngay lập tức; cả hai thiết bị hiển thị `pending wipe` cho đến khi áp dụng. Dữ liệu anh/
+  chị/em còn nguyên. Các lần tải lên muộn ngoại tuyến và làm mới token không thể hồi sinh hồ sơ. Đưa
+  thiết bị thứ hai trực tuyến trở lại sau khi access token hết hạn.
+- [ ] Ngắt mạng sau khi xóa cục bộ nhưng trước khi gửi biên nhận; khởi động lại dịch vụ và xác nhận
+  chỉ thử lại biên nhận hẹp rồi chuyển sang trạng thái `applied`. Phát lại biên nhận và thử dùng để
+  tải lên: biên nhận trùng lặp thành công; tải lên bị từ chối. Kiểm tra outbox/lịch sử/bộ đếm/token
+  được bảo vệ cục bộ đã mất sạch và DNS đã khôi phục.
+- [ ] Hoàn tất kiểm thử hết hạn danh mục sao lưu và từ chối khôi phục/xóa từ tài liệu vòng đời.
+  Không có hồ sơ đã xóa nào quay trở lại từ bản sao lưu cũ.
+- [ ] Dừng bằng `OGK-Agent.exe stop`; xác minh thiết lập trình phân giải/trình duyệt đã khôi phục
+  (kể cả sau mô phỏng sập/khởi động lại), sau đó chạy `OGK-Agent.exe remove`. Nếu khôi phục DNS thất
+  bại, giữ lại tệp journal được bảo vệ và dùng các bước phục hồi trong tài liệu DNS/dịch vụ trước
+  khi xóa tệp. Không bao giờ xóa tệp rollback journal trước.
+- [ ] Khi SCM đã dừng/gỡ bỏ, quản trị viên xóa thư mục cài đặt, bộ đệm/bootstrap/handoff ProgramData
+  được bảo vệ và mọi quy tắc tường lửa hay vật liệu tin cậy riêng của phòng lab chỉ cài cho ứng dụng
+  này. Không xóa chứng chỉ dùng chung hay thiết lập tường lửa/DNS không liên quan. Xác nhận mạng
+  bình thường, không còn tiến trình/dịch vụ/cổng lắng nghe/tác vụ phục hồi theo lịch nào và không
+  còn dữ liệu người dùng sót lại.
+- [ ] Cài đặt lại vào đường dẫn được bảo vệ mới yêu cầu đăng ký mới tường minh, bootstrap mới và sự
+  đồng thuận; không đặt lại tombstone cũ hay dự phòng khóa sản xuất. Kiểm thử lỗi cài đặt/khởi động/
+  nâng cấp và khôi phục qua trình khởi chạy mã nguồn/công cụ quản trị viên cục bộ mà không làm yếu
+  TLS, ACL hay vận hành hiển thị rõ ràng.
 
-## User-friendly installation, onboarding and dashboard usability (code & automated tests complete; live Windows 10/11 x64 verification **pending**)
+## Cài đặt thân thiện, hướng dẫn làm quen và tính khả dụng bảng điều khiển (mã nguồn & kiểm thử tự động đã xong; xác minh trực tiếp trên Windows 10/11 x64 **đang chờ**)
 
-Status: **code & automated tests complete (2026-12-16); live Windows 10/11 x64
-verification pending** (required before final Windows 10/11 x64 release sign-off).
-Implemented tooling: `backend/scripts/setup_server.py` (auto-invoked by
+Trạng thái: **mã nguồn & kiểm thử tự động đã hoàn tất (2026-12-16); xác minh trực tiếp trên
+Windows 10/11 x64 đang chờ** (bắt buộc trước khi ký nghiệm thu phát hành Windows 10/11 x64 cuối
+cùng). Công cụ đã triển khai: `backend/scripts/setup_server.py` (tự động gọi bởi
 `KhoiDong_ChaMe.bat`/`.sh`), `packaging/install-windows.ps1`, `OGK-Agent.exe setup`
-(`agent/setup_wizard.py`), `parent-app/onboarding-guide.js`, and responsive
-dashboard updates (`v1-reports.js`, `v1.css`, `policy-editor.js`).
+(`agent/setup_wizard.py`), `parent-app/onboarding-guide.js` và các cập nhật bảng điều khiển đáp ứng
+(`v1-reports.js`, `v1.css`, `policy-editor.js`).
 
-- [ ] Guided Windows installation (`packaging/install-windows.ps1`) and enrollment
-  wizard (`OGK-Agent.exe setup`) plus guided server launcher (`KhoiDong_ChaMe.bat`)
-  remove routine need for manual Terminal/PowerShell commands, manual JSON editing,
-  manual file copying, or manual `icacls`/permission commands during normal
-  household setup.
-- [ ] Guided flow preserves explicit administrator consent/elevation,
-  parent-verified server trust (out-of-band SHA-256 fingerprint/SPKI pin
-  confirmation before credentials; no silent TOFU or discovery-installed trust),
-  `LocalSystem` DPAPI binding (`cache.key` created by `SYSTEM` before
-  `bootstrap.json` cleanup) and protected ACLs, and mandatory visible child
-  operation.
-- [ ] Guided installer/updater (`packaging/install-windows.ps1`) stops
-  `OGKAgentService`, waits for `SERVICE_STOPPED` and zero remaining `OGK-Agent`
-  processes before modifying binaries, detects external locks on
-  `servicemanager.pyd` / `_internal\*` (such as Event Log `EventMessageFile`
-  readers), avoids partial overwrites (`-UseVersionedRelease` immutable release
-  swap or `-PrepareRebootOnLock` reboot-scheduled swap), explicitly requests an
-  administrator restart when an OS process holds a lock without killing Event Log,
-  and sets safe SCM recovery (`failureflag 0`).
-- [ ] Parent and child dashboard usability checks pass on desktop and mobile
-  browsers (live device contact and command-state/`error_code` refresh without
-  discarding unsaved policy edits, live 4-step guided onboarding checklist,
-  unsaved-edit indicator, schedule presets, child summary cards, and clear
-  status/error messages).
+- [ ] Quy trình cài đặt Windows có hướng dẫn (`packaging/install-windows.ps1`) và trình hướng dẫn
+  đăng ký (`OGK-Agent.exe setup`) cùng trình khởi chạy máy chủ có hướng dẫn (`KhoiDong_ChaMe.bat`)
+  loại bỏ nhu cầu thường ngày phải chạy lệnh Terminal/PowerShell thủ công, sửa JSON thủ công, sao
+  chép tệp thủ công hay chạy lệnh `icacls`/phân quyền thủ công trong thiết lập hộ gia đình thông
+  thường.
+- [ ] Luồng có hướng dẫn bảo toàn sự đồng thuận/nâng quyền tường minh của quản trị viên, tin cậy máy
+  chủ do phụ huynh xác minh (xác nhận dấu vân tay SHA-256/SPKI pin ngoài băng trước khi gửi thông
+  tin xác thực; không TOFU âm thầm hay tự cài tin cậy qua khám phá), ràng buộc DPAPI `LocalSystem`
+  (`cache.key` do `SYSTEM` tạo trước khi dọn `bootstrap.json`) và ACL được bảo vệ, cùng vận hành
+  hiển thị bắt buộc cho trẻ.
+- [ ] Trình cài đặt/cập nhật có hướng dẫn (`packaging/install-windows.ps1`) dừng `OGKAgentService`,
+  chờ `SERVICE_STOPPED` và không còn tiến trình `OGK-Agent` nào trước khi sửa tệp nhị phân, phát
+  hiện khóa ngoài trên `servicemanager.pyd` / `_internal\*` (như tiến trình đọc `EventMessageFile`
+  của Event Log), tránh ghi đè dở dang (hoán đổi bản phát hành bất biến `-UseVersionedRelease` hoặc
+  hoán đổi hẹn lịch sau khởi động lại `-PrepareRebootOnLock`), yêu cầu tường minh quản trị viên khởi
+  động lại khi tiến trình OS giữ khóa mà không tắt Event Log, và thiết lập phục hồi SCM an toàn
+  (`failureflag 0`).
+- [ ] Các kiểm tra tính khả dụng bảng điều khiển phụ huynh và trẻ em đạt trên trình duyệt máy tính
+  và di động (làm mới trực tiếp liên lạc thiết bị và trạng thái lệnh/`error_code` mà không làm mất
+  chỉnh sửa chính sách chưa lưu, danh sách hướng dẫn 4 bước trực tiếp, chỉ báo thay đổi chưa lưu,
+  mẫu lịch biểu có sẵn, thẻ tóm tắt cho trẻ và thông báo trạng thái/lỗi rõ ràng).
 
-## Separate compatibility observations (Windows ARM64 in UTM — does not satisfy x64 acceptance)
+## Quan sát tương thích riêng biệt (Windows ARM64 trong UTM — không thay thế nghiệm thu x64)
 
-Observed 2026-12-01 on Windows ARM64 in UTM running the x64-built frozen bundle
-(after fixing console-less Uvicorn logging in `438102e`):
+Quan sát ngày 2026-12-01 trên Windows ARM64 trong UTM chạy gói đóng gói biên dịch x64 (sau khi sửa
+lỗi ghi nhật ký Uvicorn không có console trong `438102e`):
 
-- `OGKAgentService` (`LocalSystem`) starts and stays `RUNNING` using the
-  installed `C:\Program Files\OGK-Agent\OGK-Agent.exe` bundle.
-- Startup notice and tray icon appear, child panel opens, remaining time
-  decreases, parent dashboard shows recent contact, and the `+15 minutes`
-  command applied and increased remaining time. `bootstrap.json` was removed
-  while `agent.sqlite3`, `cache.key`, and `service.json` remained intact.
-- **DNS fresh-lookup vs. cached-page observation (2026-12-01):** Clean-state
-  Edge requests for blocked `example.com` are blocked by the agent DNS proxy
-  (**DNS enforcement working for tested fresh lookups**). Normal Edge still
-  displays previously visited `example.com` from `(disk cache)` with `0 B`
-  transferred without making a DNS query (**cached-page blocking unresolved**,
-  planned via browser-extension navigation blocking alongside the independent
-  DNS agent).
-- **C1 partial observations (2026-12-02 – 2026-12-03):**
-  - Corrected hotline exemption check **passed**: `tongdai111.vn` remained
-    accessible despite an explicit block rule (while `111.vn` and `vietsi.net`
-    are not exempted).
-  - Extension `ON` blocked cached navigation to `example.com` and prefilled the
-    child appeal form; however, remaining C1 checks stay **pending/partial**
-    until re-verified live on Windows: omnibox autocomplete (`ex...`)
-    duplicate-notice suppression vs. unprotected InPrivate/extension-disabled
-    fallback notices, stale-session/CSRF request submission feedback,
-    extension disable/re-enable reconnection on already-open `/child/` tabs,
-    and a configured `nt6_allowlist.school_portals` conflicting-block check.
-- **C2 SafeSearch and DNS corpus observations (2026-12-03):**
-  - **SafeSearch:** Google (`forcesafesearch.google.com`) and Bing
-    (`strict.bing.com`) DNS and browser checks **passed**.
-  - **Corpus Run #1 (intermittent failure):** `Set1-blocked_50`: `50/50
-    REFUSED`; `Set2-education_20`: `14 NXDOMAIN`, `1 timeout`, `5
-    ConnectionResetError`; `Set3 Appendix`: `60/60 ConnectionResetError`.
-    Immediately afterward, `OGKAgentService` stayed `RUNNING` with IPv4/IPv6
-    UDP port 53 bound to PID `5080`; without restarting, `nslookup` returned
-    `REFUSED` (blocked synthetic domain) and `NXDOMAIN` (educational domain)
-    through both the agent and upstream `192.168.64.1`, and no matching new
-    failure appeared in `startup-diagnostics.log`.
-  - **Corpus Run #2 (targeted diagnostic retest — passed):** `Set1-blocked_50`:
-    `50/50 REFUSED`; `Set2-education_20`: `20/20 NXDOMAIN` (`0/20` false
-    positives); `Set3 Appendix`: `60/60` matched (`education 20/20 NXDOMAIN`,
-    `child_entertainment 10/10 NXDOMAIN`, `social_media 8/8 REFUSED`,
-    `games 7/7 REFUSED`, `doh 5/5 REFUSED`, `simulated_blocked_10 10/10
-    REFUSED`). No `LIVE FAILURE DIAGNOSTIC` block was triggered.
-  - **Remaining C2 uncertainties and hardening (updated 2026-12-16):** Run #1's
-    timeout and `ConnectionResetError` burst was **not reproduced** in Run #2;
-    candidate cause (2) was confirmed in code (`SyncEngine.accept_policy()`
-    unconditionally triggered `on_policy()` / `policy_changed` on unchanged
-    policy redelivery after transient disconnects, tearing down and rebinding
-    `DNSProxy` and Windows DNS settings). Fixed in code (`agent/sync_engine.py`,
-    `agent/service_runtime.py`, `agent/dns_proxy.py`, `agent/startup_diagnostics.py`):
-    unchanged policy redeliveries no longer fire `on_policy()`, genuine policy
-    updates now swap `DNSProxy.filter` in-place via `replace_filter()` without
-    closing port 53 or flapping Windows DNS settings, and redacted runtime DNS
-    lifecycle transitions (`dns_proxy_started`, `dns_filter_reloaded`,
-    `dns_visibility_suspended`/`resumed`, `dns_udp_recovery_scheduled`/`completed`,
-    `dns_proxy_stopped`) are logged to `startup-diagnostics.log` with zero
-    queried domain names or secrets. Candidate causes (1) and (3) remain
-    instrumented rather than claimed eliminated until verified live on Windows,
-    and `dns_udp_connreset_disabled` via `OGK-Agent.exe self-check --no-tk`
-    remains **pending** until actual Windows output is recorded.
-- **C3 checkpoint 1 — renamed-executable SHA-256 blocking (2026-12-03, elevated interactive account):**
-  - Baseline: standalone WinForms test executable copied/renamed to `game.exe`
-    stayed running without the test block rule (`BASELINE OK`).
-  - Enforcement: after enrolling its SHA-256 under the different process name
-    `enrolled_original.exe` and syncing policy, launching `game.exe` displayed
-    the companion block notice and terminated the application; `Get-Process game`
-    returned nothing.
-  - Event evidence: connected extension notices confirmed `type="blocked_app"`,
+- `OGKAgentService` (`LocalSystem`) khởi động và giữ trạng thái `RUNNING` bằng gói cài đặt
+  `C:\Program Files\OGK-Agent\OGK-Agent.exe`.
+- Thông báo khởi động và biểu tượng khay hệ thống xuất hiện, bảng trẻ em mở được, thời gian còn lại
+  giảm đúng, bảng điều khiển phụ huynh hiển thị liên lạc gần đây, và lệnh `+15 minutes` đã áp dụng
+  và tăng thời gian còn lại. `bootstrap.json` đã bị xóa trong khi `agent.sqlite3`, `cache.key` và
+  `service.json` vẫn nguyên vẹn.
+- **Quan sát truy vấn DNS mới so với trang đã lưu đệm (2026-12-01):** Yêu cầu Edge ở trạng thái sạch
+  tới tên miền bị chặn `example.com` bị DNS proxy của agent chặn (**thực thi DNS hoạt động cho các
+  truy vấn mới đã kiểm thử**). Edge thông thường vẫn hiển thị `example.com` đã truy cập trước đó từ
+  `(disk cache)` với `0 B` truyền tải mà không tạo truy vấn DNS (**chặn trang đã lưu đệm chưa giải
+  quyết**, dự kiến xử lý bằng chặn điều hướng tiện ích trình duyệt song song với DNS agent độc lập).
+- **Quan sát C1 từng phần (2026-12-02 – 2026-12-03):**
+  - Kiểm tra miễn trừ đường dây nóng đã đính chính **đạt**: `tongdai111.vn` vẫn truy cập được dù có
+    quy tắc chặn tường minh (trong khi `111.vn` và `vietsi.net` không được miễn trừ).
+  - Tiện ích ở trạng thái `ON` đã chặn điều hướng lưu đệm tới `example.com` và điền sẵn biểu mẫu
+    khiếu nại trẻ em; tuy nhiên các mục C1 còn lại vẫn ở trạng thái **chờ/từng phần** cho đến khi
+    được xác minh lại trực tiếp trên Windows: chống trùng lặp thông báo khi tự động hoàn tất omnibox
+    (`ex...`) so với thông báo dự phòng ở InPrivate/khi tắt tiện ích, phản hồi gửi yêu cầu khi phiên
+    cũ/lỗi CSRF, kết nối lại sau khi tắt/bật tiện ích trên tab `/child/` đang mở sẵn, và kiểm tra
+    xung đột chặn với `nt6_allowlist.school_portals` đã cấu hình.
+- **Quan sát SafeSearch và tập mẫu DNS C2 (2026-12-03):**
+  - **SafeSearch:** Kiểm tra DNS và trình duyệt của Google (`forcesafesearch.google.com`) và Bing
+    (`strict.bing.com`) **đạt**.
+  - **Lượt chạy tập mẫu #1 (lỗi gián đoạn):** `Set1-blocked_50`: `50/50 REFUSED`;
+    `Set2-education_20`: `14 NXDOMAIN`, `1 timeout`, `5 ConnectionResetError`; `Set3 Appendix`:
+    `60/60 ConnectionResetError`. Ngay sau đó, `OGKAgentService` vẫn giữ `RUNNING` với cổng UDP 53
+    IPv4/IPv6 gắn vào PID `5080`; không cần khởi động lại, `nslookup` trả về `REFUSED` (tên miền
+    tổng hợp bị chặn) và `NXDOMAIN` (tên miền giáo dục) qua cả agent lẫn thượng nguồn `192.168.64.1`,
+    và không có lỗi mới tương ứng xuất hiện trong `startup-diagnostics.log`.
+  - **Lượt chạy tập mẫu #2 (kiểm thử lại chẩn đoán có mục tiêu — đạt):** `Set1-blocked_50`:
+    `50/50 REFUSED`; `Set2-education_20`: `20/20 NXDOMAIN` (`0/20` dương tính giả); `Set3 Appendix`:
+    `60/60` khớp (`education 20/20 NXDOMAIN`, `child_entertainment 10/10 NXDOMAIN`,
+    `social_media 8/8 REFUSED`, `games 7/7 REFUSED`, `doh 5/5 REFUSED`, `simulated_blocked_10 10/10
+    REFUSED`). Không có khối `LIVE FAILURE DIAGNOSTIC` nào bị kích hoạt.
+  - **Các điểm chưa chắc chắn còn lại của C2 và gia cố (cập nhật 2026-12-16):** Đợt timeout và
+    `ConnectionResetError` ở Lượt #1 **không tái diễn** ở Lượt #2; nguyên nhân ứng viên (2) đã được
+    xác nhận trong mã nguồn (`SyncEngine.accept_policy()` gọi `on_policy()` / `policy_changed` vô
+    điều kiện khi gửi lại chính sách không đổi sau ngắt kết nối tạm thời, làm tháo dỡ và gắn lại
+    `DNSProxy` cùng thiết lập DNS Windows). Đã sửa trong mã nguồn (`agent/sync_engine.py`,
+    `agent/service_runtime.py`, `agent/dns_proxy.py`, `agent/startup_diagnostics.py`): gửi lại chính
+    sách không đổi không còn kích hoạt `on_policy()`, cập nhật chính sách thực sự nay hoán đổi
+    `DNSProxy.filter` tại chỗ qua `replace_filter()` mà không đóng cổng 53 hay đảo thiết lập DNS
+    Windows, và các chuyển trạng thái vòng đời DNS thực thi đã ẩn thông tin nhạy cảm
+    (`dns_proxy_started`, `dns_filter_reloaded`, `dns_visibility_suspended`/`resumed`,
+    `dns_udp_recovery_scheduled`/`completed`, `dns_proxy_stopped`) được ghi vào
+    `startup-diagnostics.log` mà không chứa bất kỳ tên miền truy vấn hay bí mật nào. Nguyên nhân ứng
+    viên (1) và (3) vẫn được gắn đo đạc thay vì tuyên bố đã loại bỏ hoàn toàn cho đến khi xác minh
+    trực tiếp trên Windows, và `dns_udp_connreset_disabled` qua `OGK-Agent.exe self-check --no-tk`
+    vẫn **đang chờ** đến khi ghi nhận đầu ra Windows thực tế.
+- **Điểm kiểm tra C3 số 1 — chặn tệp thực thi đổi tên theo SHA-256 (2026-12-03, tài khoản tương tác có quyền nâng cao):**
+  - Mốc nền: tệp thực thi kiểm thử WinForms độc lập sao chép/đổi tên thành `game.exe` vẫn tiếp tục
+    chạy khi chưa có quy tắc chặn kiểm thử (`BASELINE OK`).
+  - Thực thi: sau khi đăng ký mã SHA-256 của nó dưới tên tiến trình khác là `enrolled_original.exe`
+    và đồng bộ chính sách, khi khởi chạy `game.exe`, ứng dụng đồng hành hiển thị thông báo chặn và
+    chấm dứt ứng dụng; `Get-Process game` không trả về kết quả nào.
+  - Bằng chứng sự kiện: thông báo tiện ích đã kết nối xác nhận `type="blocked_app"`,
     `subject="game.exe"`, `duration_sec=0`.
-  - **Remaining unverified:** standard-user (non-administrator) acceptance,
-    native Windows 10/11 x64 acceptance, and hash-cache invalidation on binary
-    replacement/update remain **pending**.
-- **Resolved in code; live Windows re-verification pending — failed `add_15m` commands & `v1_quota_grants` accounting (observed 2026-12-03, fixed 2026-12-16):**
-  - Six `add_15m` commands were issued within ~22 seconds for device
-    `1e1264e2-1b51-4e72-91ed-8c35ba2f6a5a`: sequences `8, 10, 11, 13` recorded
-    `status="applied"`, while sequences `9` and `12` recorded `status="failed"`
-    with `ack_error_code="untrusted_command_time"` (for seq `9`:
-    `issued_at=2026-12-03T03:06:12.134977Z`, `ack_ts=2026-12-03T03:06:12.106484Z`;
-    for seq `12`: `issued_at=2026-12-03T03:06:26.300436Z`,
-    `ack_ts=2026-12-03T03:06:26.258645Z`; historical sequence `3` on `2026-12-02`
-    showed the same pattern).
-  - Read-only verification against `v1_quota_grants` confirmed that both failed
-    commands (`seq 9` and `seq 12`) still have `+900s` rows (`+1800s` total)
-    included in server `limit_seconds` (`8100s` total in `v1_quota_grants` for
-    `2026-12-03` vs. `6300s` across the 7 `applied` commands).
-  - **Root cause & fix (2026-12-16):**
-    1. `TrustedClock.reconcile()` anchors `server_time` after HTTP heartbeat
-       RTT, leaving `clock.now()` ~25–50 ms behind server UTC; fast WSS
-       delivery then failed `instant < command.issued_at` with zero skew
-       tolerance. `CommandProcessor.apply()` (`agent/sync_engine.py`) now allows
-       a bounded 5-second skew tolerance matching `TrustedClock.reconcile()`,
-       while still rejecting uncertain post-reboot clocks, expired commands,
-       and >5-second future timestamps.
-    2. `commands.create()` inserted `v1_quota_grants` at issuance without
-       removing or excluding grants whose `PendingCommand` ended in `failed` or
-       `expired`. `backend/app/services/commands.py` and
-       `backend/app/services/core.py` now revoke `QuotaGrant` rows on terminal
-       `failed`/`expired` transitions, expire overdue child grants before
-       summing `limit_seconds`, restore grants idempotently if a late `applied`
-       ack arrives after server expiry, and defensively exclude any historical
-       `failed`/`expired` `PendingCommand` rows via `outerjoin` without
-       requiring a DB reset.
-    3. Verified on CPython 3.13.7/macOS (2026-12-16): full pytest **382 passed,
-       1 skipped** (375 sandboxed + 7 loopback/TLS), Node **22 passed, 1 skipped**,
-       `pip check` passed. Live Windows rapid `add_15m` re-verification **passed**
-       on Windows 11 ARM64 (2026-12-19, below); native Windows 10/11 x64
-       re-verification remains **pending**.
-- **Comprehensive ARM64 compatibility & regression run (2026-12-16 – 2026-12-19, Windows 11 Home Build 26300 `Arch=ARM64`, Python 3.13.17 64-bit, Node v26.14.0, Edge `159.0.4402.55`, Chrome not installed):**
-  - **Preflight & Bundle self-check (`OGK-Agent.exe` SHA-256 `9F7D042FCC57F47434B1FCCB2291FED18BBEC120A5B1241843516AB90455F2A5`):**
-    PowerShell AST **0 parse errors** across `install-windows.ps1`,
-    `update-windows.ps1`, `build-windows.ps1`, `run-windows-acceptance.ps1`.
-    `self-check` **passed** with `dns_udp_connreset_disabled=True`,
-    `dns_ipv6_listening=True`, `dns_in_place_reload=True`,
+  - **Chưa xác minh:** nghiệm thu dưới người dùng tiêu chuẩn (không phải quản trị viên), nghiệm thu
+    trên Windows 10/11 x64 gốc và vô hiệu hóa bộ đệm mã băm khi thay thế/cập nhật tệp nhị phân vẫn
+    **đang chờ**.
+- **Đã giải quyết trong mã nguồn; đang chờ xác minh lại trực tiếp trên Windows — lệnh `add_15m` thất bại & hạch toán `v1_quota_grants` (quan sát 2026-12-03, sửa 2026-12-16):**
+  - Sáu lệnh `add_15m` được phát trong ~22 giây cho thiết bị `1e1264e2-1b51-4e72-91ed-8c35ba2f6a5a`:
+    các số thứ tự `8, 10, 11, 13` ghi nhận `status="applied"`, trong khi số thứ tự `9` và `12` ghi
+    nhận `status="failed"` với `ack_error_code="untrusted_command_time"` (với seq `9`:
+    `issued_at=2026-12-03T03:06:12.134977Z`, `ack_ts=2026-12-03T03:06:12.106484Z`; với seq `12`:
+    `issued_at=2026-12-03T03:06:26.300436Z`, `ack_ts=2026-12-03T03:06:26.258645Z`; số thứ tự lịch
+    sử `3` ngày `2026-12-02` cũng có cùng mẫu).
+  - Kiểm tra chỉ đọc trên `v1_quota_grants` xác nhận cả hai lệnh thất bại (`seq 9` và `seq 12`) vẫn
+    có các dòng `+900s` (tổng `+1800s`) được tính vào `limit_seconds` phía máy chủ (tổng `8100s`
+    trong `v1_quota_grants` cho `2026-12-03` so với `6300s` trên 7 lệnh `applied`).
+  - **Nguyên nhân gốc & bản sửa (2026-12-16):**
+    1. `TrustedClock.reconcile()` neo `server_time` sau RTT của HTTP heartbeat, khiến `clock.now()`
+       chậm hơn UTC máy chủ khoảng ~25–50 ms; việc chuyển phát WSS nhanh sau đó bị lỗi điều kiện
+       `instant < command.issued_at` do không có dung sai lệch giờ. `CommandProcessor.apply()`
+       (`agent/sync_engine.py`) nay cho phép dung sai lệch giờ có giới hạn 5 giây khớp với
+       `TrustedClock.reconcile()`, đồng thời vẫn từ chối đồng hồ chưa chắc chắn sau khởi động lại,
+       lệnh hết hạn và dấu thời gian tương lai >5 giây.
+    2. `commands.create()` chèn `v1_quota_grants` ngay lúc phát lệnh mà không xóa hay loại trừ các
+       khoản cấp thêm có `PendingCommand` kết thúc ở trạng thái `failed` hoặc `expired`.
+       `backend/app/services/commands.py` và `backend/app/services/core.py` nay thu hồi các dòng
+       `QuotaGrant` khi chuyển sang trạng thái kết thúc `failed`/`expired`, cho hết hạn các khoản
+       cấp quá hạn trước khi cộng `limit_seconds`, khôi phục lũy đẳng khoản cấp nếu biên nhận
+       `applied` đến muộn sau khi máy chủ cho hết hạn, và chủ động loại trừ mọi dòng `PendingCommand`
+       lịch sử có trạng thái `failed`/`expired` qua `outerjoin` mà không cần đặt lại CSDL.
+    3. Đã xác minh trên CPython 3.13.7/macOS (2026-12-16): toàn bộ pytest **382 passed, 1 skipped**
+       (375 trong sandbox + 7 loopback/TLS), Node **22 passed, 1 skipped**, `pip check` đạt. Xác
+       minh lại `add_15m` nhanh trực tiếp trên Windows đã **đạt** trên Windows 11 ARM64 (2026-12-19,
+       xem dưới); xác minh lại trên Windows 10/11 x64 gốc vẫn **đang chờ**.
+- **Lượt chạy tương thích & hồi quy toàn diện trên ARM64 (2026-12-16 – 2026-12-19, Windows 11 Home Build 26300 `Arch=ARM64`, Python 3.13.17 64-bit, Node v26.14.0, Edge `159.0.4402.55`, chưa cài Chrome):**
+  - **Preflight & Tự kiểm tra gói (`OGK-Agent.exe` SHA-256 `9F7D042FCC57F47434B1FCCB2291FED18BBEC120A5B1241843516AB90455F2A5`):**
+    PowerShell AST **0 lỗi cú pháp** trên `install-windows.ps1`, `update-windows.ps1`,
+    `build-windows.ps1`, `run-windows-acceptance.ps1`. `self-check` **đạt** với
+    `dns_udp_connreset_disabled=True`, `dns_ipv6_listening=True`, `dns_in_place_reload=True`,
     `command_skew_guard=True`.
-  - **Guided server & lock-safe updater:** `backend.scripts.setup_server --launch`
-    provisioned clean HTTPS/keys/public-trust on macOS; `install-windows.ps1 -Mode Update`
-    stopped `OGKAgentService`, confirmed 0 remaining `OGK-Agent` processes and 0
-    locked files, preserved `C:\ProgramData\OGK-Agent`, verified installed
-    `self-check`, and started `OGKAgentService` (`LocalSystem`, Session 0 + Session 1
-    companion running cleanly with `CREATE_NO_WINDOW` fix `1f7b49f`).
-  - **DNS, SafeSearch, NT6 & Retention (`run-windows-acceptance.ps1`):**
-    `Set1 blocked_50`: **50/50 REFUSED (0 errors)**; `Set2 education_20`:
-    **0/20 REFUSED (0 errors)**; Google & Bing SafeSearch **PASS**;
-    `tongdai111.vn` **`NOERROR` PASS**; `startup-diagnostics.log` delta during
-    corpus run: **0 new restart/error lines**; Disposable 90-day Retention CLI
-    **PASS** (`v1_activity: 1` purged, `keep.example` survived).
-  - **Windows automated test suites:** `pip check` clean; Node tests **24/24
-    passed (0 skipped, including real headless browser test)** on 2026-12-19
-    (and relaxed Windows 15.6 ms timer budget in `076c8d2`); Windows `pytest -v`
-    **392 passed, 0 failed** (`112.40 s`, after fixing weekday-hardcoded
-    assertions in `e2c5b85` and adding pre-lock + heartbeat resilience tests).
-  - **Phase C1 Edge extension & NT5/NT6 checks:** All 6 checks **passed**
-    (disk cache, open tabs, BFCache, omnibox dedup vs. InPrivate fallback,
-    unblock + `tongdai111.vn`/school portal exempt vs. `111.vn`/`vietsi.net`
-    blocked, stale-session/CSRF inline error feedback, disable/re-enable bridge
-    reattach, full browser restart `OFF` notice, and parent/child summary-card
-    report parity).
-  - **Automated Block 2 evidence (`run-windows-block2.ps1`, `ogk-block2-evidence-20261219-141056` & `ogk-block2-evidence-20261219-151746`):**
-    - Rapid 6× `add_15m`: **PASS — 6/6 `applied`**, `0` `untrusted_command_time`
-      failures, latency **`min=646 ms, max=3,038 ms`** (≤5s).
-    - Policy publish → in-place DNS reload: **PASS — `v34` synced in `51.7 s`**
-      (≤60s) via `dns_filter_reloaded` without dropping port 53.
-    - C3 renamed executable SHA-256 (`game.exe` enrolled under
-      `enrolled_original.exe`): baseline **PASS**, termination within 10s
-      **PASS**, binary-replacement hash-cache invalidation (`v2` stayed running
-      5s with new SHA-256) **PASS**.
-    - M7 visibility & recovery: Explorer restart recovery **PASS** (`Service=Running`,
-      `OGKProcesses=2`), companion kill → service stop **PASS (`7.6 s`, ≤15s)**,
-      SCM recovery did **not** restart after 10s **PASS**, DNS restored off
-      `127.0.0.1` (`8=192.168.64.1`) **PASS**.
-    - M10 `-3h` clock rollback: **PASS** (`used_before=2711s`, `used_after=2711s`,
-      clock restored).
-    - Orderly stop DNS & Secure DNS rollback: **PASS** (`8=192.168.64.1`,
+  - **Máy chủ có hướng dẫn & trình cập nhật an toàn khóa tệp:** `backend.scripts.setup_server --launch`
+    đã cấp phát HTTPS/khóa/public-trust sạch trên macOS; `install-windows.ps1 -Mode Update` đã dừng
+    `OGKAgentService`, xác nhận 0 tiến trình `OGK-Agent` còn lại và 0 tệp bị khóa, bảo toàn
+    `C:\ProgramData\OGK-Agent`, xác minh `self-check` sau cài đặt và khởi chạy `OGKAgentService`
+    (`LocalSystem`, Session 0 + ứng dụng đồng hành Session 1 chạy sạch với bản sửa
+    `CREATE_NO_WINDOW` `1f7b49f`).
+  - **DNS, SafeSearch, NT6 & Lưu giữ (`run-windows-acceptance.ps1`):** `Set1 blocked_50`:
+    **50/50 REFUSED (0 lỗi)**; `Set2 education_20`: **0/20 REFUSED (0 lỗi)**; Google & Bing
+    SafeSearch **PASS**; `tongdai111.vn` **`NOERROR` PASS**; chênh lệch `startup-diagnostics.log`
+    trong lượt chạy tập mẫu: **0 dòng khởi động lại/lỗi mới**; CLI Lưu giữ 90 ngày dùng một lần
+    **PASS** (`v1_activity: 1` đã xóa, `keep.example` còn nguyên).
+  - **Các bộ kiểm thử tự động trên Windows:** `pip check` sạch; kiểm thử Node **24/24 passed (0
+    skipped, bao gồm bài kiểm thử trình duyệt headless thực)** ngày 2026-12-19 (và nới ngưỡng bộ
+    định thời 15.6 ms của Windows trong `076c8d2`); Windows `pytest -v` **392 passed, 0 failed**
+    (`112.40 s`, sau khi sửa các khẳng định cố định ngày trong tuần ở `e2c5b85` và bổ sung bài kiểm
+    thử trước khi khóa + độ bền heartbeat).
+  - **Kiểm tra tiện ích mở rộng Edge Giai đoạn C1 & NT5/NT6:** Cả 6 hạng mục đều **đạt** (disk
+    cache, tab đang mở, BFCache, chống trùng lặp omnibox so với dự phòng InPrivate, bỏ chặn + miễn
+    trừ `tongdai111.vn`/cổng trường học so với chặn `111.vn`/`vietsi.net`, phản hồi lỗi nội tuyến khi
+    phiên cũ/CSRF, gắn lại cầu nối sau tắt/bật, thông báo `OFF` khi khởi động lại toàn bộ trình
+    duyệt và tương đồng báo cáo thẻ tóm tắt phụ huynh/trẻ em).
+  - **Bằng chứng Khối 2 tự động (`run-windows-block2.ps1`, `ogk-block2-evidence-20261219-141056` & `ogk-block2-evidence-20261219-151746`):**
+    - 6× `add_15m` nhanh: **PASS — 6/6 `applied`**, `0` lỗi `untrusted_command_time`, độ trễ
+      **`min=646 ms, max=3,038 ms`** (≤5s).
+    - Phát hành chính sách → nạp lại DNS tại chỗ: **PASS — `v34` đồng bộ trong `51.7 s`** (≤60s) qua
+      `dns_filter_reloaded` mà không rơi cổng 53.
+    - Tệp thực thi đổi tên theo SHA-256 C3 (`game.exe` đăng ký dưới `enrolled_original.exe`): mốc
+      nền **PASS**, chấm dứt trong vòng 10s **PASS**, vô hiệu hóa bộ đệm mã băm khi thay thế tệp
+      nhị phân (`v2` tiếp tục chạy 5s với SHA-256 mới) **PASS**.
+    - Minh bạch hiển thị & phục hồi M7: khôi phục sau khởi động lại Explorer **PASS**
+      (`Service=Running`, `OGKProcesses=2`), tắt ứng dụng đồng hành → dừng dịch vụ **PASS (`7.6 s`,
+      ≤15s)**, phục hồi SCM **không** khởi động lại sau 10s **PASS**, DNS khôi phục khỏi `127.0.0.1`
+      (`8=192.168.64.1`) **PASS**.
+    - Lùi đồng hồ `-3h` M10: **PASS** (`used_before=2711s`, `used_after=2711s`, đồng hồ đã khôi
+      phục).
+    - Dừng có trật tự hoàn tác DNS & Secure DNS: **PASS** (`8=192.168.64.1`,
       `EdgeDoH=(absent/restored)`, `ChromeDoH=(absent/restored)`).
-    - Standard non-admin account `child-test` ACL denial (`ogk-block2-evidence-20261219-151746`):
-      **PASS** (`InAdministrators=False; ProgramDataDenied=True; ProgramFilesWriteDenied=True`).
-  - **Pre-lock explanation, quota warning/lock & pre-login reboot checks (2026-12-19 – 2026-12-21):**
-    - Schedule boundary lock (`1f1c17c`): confirmed visually that the topmost
-      Vietnamese explanation window (`"Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây."`)
-      stays readable for ~3 seconds before native Windows lock (`LockWorkStation`),
-      and heartbeat reconnect locking + 10s retry backoff + diagnostics were
-      hardened in `d7b2d71`.
-    - Live quota warning & deadline lock (2026-12-21, `v49` `weekday_seconds=660`
-      → restored `v51` `5400` s): confirmed 1-minute warning popup followed by
-      3-second Vietnamese explanation popup and native Windows lock at the exact
-      quota boundary (`660 s` / `664 s` cumulative), plus clean `node --test`
-      verification after `076c8d2`.
-    - Real Windows reboot with 15–20 s pre-login wait (2026-12-21): **PASS** —
-      zero `WTSQueryUserToken (1008)` pre-login errors on boot; retained shutdown
-      DNS recovery journal replayed cleanly on startup (`15:42:27Z event=dns_proxy_started
-      port=53 ipv6_listening=True udp_connreset_disabled=True`) and heartbeats
-      resumed (`22:43:08+07:00`). Observed shutdown-time `ImportError` on lazy
-      `win32event` load during OS teardown; fixed by preloading `win32event` in
-      `launch_companion` and guarding `stop_companion`.
-- These compatibility notes are recorded separately; **all** native Windows
-  10/11 x64 (`AMD64`) checklist items above, physical 1-hour accuracy check,
-  two-device demo, and Chrome browser checks remain **pending**.
+    - Từ chối ACL với tài khoản tiêu chuẩn không phải quản trị viên `child-test`
+      (`ogk-block2-evidence-20261219-151746`): **PASS** (`InAdministrators=False;
+      ProgramDataDenied=True; ProgramFilesWriteDenied=True`).
+  - **Kiểm tra giải thích trước khi khóa, cảnh báo/khóa hạn mức & khởi động lại trước đăng nhập (2026-12-19 – 2026-12-21):**
+    - Khóa tại ranh giới lịch biểu (`1f1c17c`): xác nhận trực quan rằng cửa sổ giải thích tiếng Việt
+      nổi trên cùng (`"Đã đến giờ nghỉ theo lịch. Máy sẽ khóa sau vài giây."`) hiển thị rõ khoảng ~3
+      giây trước khi khóa Windows gốc (`LockWorkStation`), đồng thời cơ chế khóa khi kết nối lại
+      heartbeat + thời gian lùi thử lại 10s + chẩn đoán đã được gia cố trong `d7b2d71`.
+    - Cảnh báo hạn mức trực tiếp & khóa đúng hạn (2026-12-21, `v49` `weekday_seconds=660` → khôi
+      phục `v51` `5400` s): xác nhận popup cảnh báo 1 phút tiếp theo là popup giải thích tiếng Việt
+      3 giây và khóa Windows gốc đúng ranh giới hạn mức (`660 s` / `664 s` tích lũy), kèm xác minh
+      `node --test` sạch sau `076c8d2`.
+    - Khởi động lại Windows thực tế kèm chờ 15–20 giây trước đăng nhập (2026-12-21): **PASS** —
+      không có lỗi `WTSQueryUserToken (1008)` trước đăng nhập khi boot; journal khôi phục DNS lúc
+      tắt máy được phát lại sạch khi khởi động (`15:42:27Z event=dns_proxy_started port=53
+      ipv6_listening=True udp_connreset_disabled=True`) và heartbeat hoạt động trở lại
+      (`22:43:08+07:00`). Ghi nhận lỗi `ImportError` lúc tắt máy do nạp lười `win32event` trong quá
+      trình đóng OS; đã sửa bằng cách nạp trước `win32event` trong `launch_companion` và bọc bảo vệ
+      `stop_companion`.
+- Các ghi chú tương thích này được ghi nhận riêng biệt; **toàn bộ** các mục danh sách kiểm tra
+  Windows 10/11 x64 (`AMD64`) gốc bên trên, kiểm tra độ chính xác 1 giờ vật lý, trình diễn hai thiết
+  bị và kiểm tra trình duyệt Chrome vẫn **đang chờ**.
 
-### Wave 4 Stage 1 — Preliminary Windows ARM64 Verification (`546fad2`, 2026-12-24)
+### Đợt 4 Giai đoạn 1 — Xác minh sơ bộ trên Windows ARM64 (`546fad2`, 2026-12-24)
 
-> **Status:** **Preliminary Windows ARM64 verification only** (UTM VM,
-> `Microsoft Windows 11 Home Build 26300`, `Arch=ARM64`, x64 Python `3.13.17`
-> under Prism emulation, Node `v26.14.0`, Edge `159.0.4402.78`, `Chrome=not-found`).
-> **`F-P0-05` remains OPEN** until Stage 2 executes on native Intel/AMD `AMD64`
-> Windows 10/11 hardware/VMs.
+> **Trạng thái:** **Chỉ là xác minh sơ bộ trên Windows ARM64** (máy ảo UTM,
+> `Microsoft Windows 11 Home Build 26300`, `Arch=ARM64`, Python x64 `3.13.17` dưới lớp giả lập
+> Prism, Node `v26.14.0`, Edge `159.0.4402.78`, `Chrome=not-found`). **`F-P0-05` vẫn OPEN** cho đến
+> khi Giai đoạn 2 được thực thi trên phần cứng/máy ảo Windows 10/11 Intel/AMD `AMD64` gốc.
 
-- **Architecture-independent defects caught & fixed in Stage 1:**
-  1. `546fad2`: `design-system/generate.py --check` failed on Windows Git CRLF
-     checkouts and emitted backslash paths (`\`). Fixed with `\r\n` → `\n`
-     normalization on text checks and `.as_posix()` output + CRLF regression test.
-  2. `5cc9af2`: `backend/app/bootstrap.py:113` raised `NameError: name 'os' is
-     not defined` on real provisioned v1 HTTPS server startup (`MMT_ENABLE_LEGACY_DISCOVERY`
-     check). Fixed by importing `os` + provisioned-startup regression test.
-  3. `88afa4d`: `packaging/run-windows-block2.ps1` now accepts an optional
-     `OGK_TEST_PARENT_PW` environment override (still cleared in `finally`) so
-     authorized non-interactive SSH runs do not hang on `Read-Host -AsSecureString`.
-  4. `8dca802`: Investigated the `22.0 s` visibility-stop latency (not emulation):
-     `CompanionBridge.visible()` stayed `True` for `6 s` after `last_seen`, and
-     `AgentService.supervise()` only began its `15 s` `recovery_seconds` timer
-     *after* `visible()` flipped `False` (`6 s + 15 s + ~1 s teardown = ~22 s`),
-     causing deterministic failure against the `<= 20 s` harness threshold.
-     Fixed `supervise()` to anchor `missing_since` at `bridge.last_seen` when
-     `icon_visible` was `True` and heartbeats ceased (while preserving the full
-     `15 s` recovery window during Explorer restarts), with a unit regression test.
-- **Connected & Offline Stage 1 ARM64 Matrix (`ogk-utm`, `192.168.64.2`, isolated test DB):**
-  - `Preflight` (`run-windows-acceptance.ps1`): **PASS** (`exit 0`, `[WARN-NON-X64]` banner, all 5 `.ps1` AST checks `0` errors).
+- **Các lỗi độc lập kiến trúc đã phát hiện & sửa trong Giai đoạn 1:**
+  1. `546fad2`: `design-system/generate.py --check` thất bại trên bản checkout Git CRLF của Windows
+     và in đường dẫn dấu gạch chéo ngược (`\`). Đã sửa bằng chuẩn hóa `\r\n` → `\n` khi kiểm tra văn
+     bản và xuất `.as_posix()` + bài kiểm thử hồi quy CRLF.
+  2. `5cc9af2`: `backend/app/bootstrap.py:113` phát sinh `NameError: name 'os' is not defined` khi
+     khởi chạy máy chủ HTTPS v1 đã cấp phát thực tế (kiểm tra `MMT_ENABLE_LEGACY_DISCOVERY`). Đã sửa
+     bằng import `os` + bài kiểm thử hồi quy khởi chạy đã cấp phát.
+  3. `88afa4d`: `packaging/run-windows-block2.ps1` nay chấp nhận biến môi trường tùy chọn
+     `OGK_TEST_PARENT_PW` (vẫn bị xóa trong `finally`) để các lượt chạy SSH không tương tác hợp lệ
+     không bị treo ở `Read-Host -AsSecureString`.
+  4. `8dca802`: Điều tra độ trễ dừng do mất hiển thị `22.0 s` (không phải do giả lập):
+     `CompanionBridge.visible()` vẫn giữ `True` trong `6 s` sau `last_seen`, và
+     `AgentService.supervise()` chỉ mới bắt đầu bộ đếm `recovery_seconds` `15 s` *sau khi*
+     `visible()` chuyển sang `False` (`6 s + 15 s + ~1 s tháo dỡ = ~22 s`), gây thất bại tất định
+     với ngưỡng `<= 20 s` của bộ kiểm thử. Đã sửa `supervise()` để neo `missing_since` tại
+     `bridge.last_seen` khi `icon_visible` từng là `True` và heartbeat ngừng lại (trong khi vẫn giữ
+     đủ cửa sổ phục hồi `15 s` khi khởi động lại Explorer), kèm unit test hồi quy.
+- **Ma trận Giai đoạn 1 ARM64 trực tuyến & ngoại tuyến (`ogk-utm`, `192.168.64.2`, CSDL kiểm thử cô lập):**
+  - `Preflight` (`run-windows-acceptance.ps1`): **PASS** (`exit 0`, cảnh báo `[WARN-NON-X64]`, toàn bộ 5 kiểm tra AST `.ps1` `0` lỗi).
   - `Tests` (`pip check`, `pytest`, `Node`): **PASS** (`460/460` Windows `pytest`, `0` skipped; `36/36` Node).
-  - `Service` & `Retention`: **PASS** (`LocalSystem=True; Running=True`, `bootstrap.json=False`, `LocalSystem` DPAPI isolation, disposable 90-day retention).
-  - `build-windows.ps1` & `install-windows.ps1 -Mode Update -UseVersionedRelease`: **PASS** (`exit 0`, `OGK-Agent-Windows.zip` SHA-256 `4a829c76...`, `2000/2000` files updated, `self-check` passed, `C:\ProgramData\OGK-Agent` preserved; built with x64 wheels under Prism emulation — native `AMD64` build still required in Stage 2).
-  - **Connected DNS 3-corpus, SafeSearch & NT6 (`v52`):** **PASS (0% false blocking)** — `blocked_50` **50/50 `REFUSED`**, `education_20` **20/20 `NOERROR`+answers** (`0` `REFUSED`), Appendix `education` **20/20**, `social_media` **8/8**, `games` **7/7**, `doh` **5/5**, `simulated_blocked_10` **10/10**, Google & Bing SafeSearch `CNAME/A/AAAA` **PASS**, NT6 `tongdai111.vn` `NOERROR`+1 answer **PASS**, `0` diagnostics errors. *(Note: during the first run `dictionary.com` returned upstream `SERVFAIL` — not `REFUSED` — and resolved cleanly on rerun; during the second run 1 `child_entertainment` domain saw transient upstream `SERVFAIL`, again `0` `REFUSED`. Zero false-positive blocks occurred.)*
-  - **Emergency Command Latency & Additional-Time Grants (`RapidAdd15m`):** **PASS** (`6/6 applied`, `0` failures, **`min=87 ms, max=2935 ms`** ≤ 5 s).
-  - **Policy Publish → In-Place Sync (`AppBlock`):** **PASS** (`v53` synced in `21.1 s` ≤ 60 s).
-  - **App Filtering & SHA-256 Matching (`AppBlock`):** **PARTIAL** — Baseline (`game.exe` allowed) **PASS**, hash-cache invalidation (`v2` allowed) **PASS**; `C3 Renamed SHA-256 Termination` returned `FAIL` over SSH Session 0 because `Start-Process` launched `game.exe` in Session 0 while `WindowsProcesses` intentionally monitors interactive Session 1 only. Must be executed from an interactive desktop PowerShell window in Stage 2.
-  - **Clock Rollback (`ClockTamper`, `-3h`):** **PASS** (`used_before=303s == used_after=303s`, clock restored, `clock_rollback` `SecurityEvent` verified in server `v1_security`).
-  - **Offline Caching, 7-Day Fail-Open, & Reconnect Recovery:** **PASS** — Verified 7-day fail-open on expired `2026-12-01` cache; verified offline cached DNS enforcement (`facebook.com`/`roblox.com` `REFUSED`, `tongdai111.vn`/`khanacademy.org` `NOERROR`) while backend was stopped; verified automatic `401` → `POST /api/v1/auth/refresh` (`200 OK`) → heartbeat + WSS `/api/v1/commands` reconnect when backend returned.
-  - **Visibility & DNS Rollback (`DnsRollback`, `Visibility`):** **PARTIAL (fix `8dca802` code-verified; awaiting live verification from a rebuilt Windows `.exe` in Stage 2)** — Explorer restart recovery **PASS**, SCM non-loop **PASS** (`stayed_stopped_after_10s=True`), orderly & visibility-stop DNS/DoH rollback **PASS** (`8=192.168.64.1`); stop latency was `22.0 s` before `8dca802` (`8.2 s` on rerun overlapping Explorer recovery). `8dca802` eliminates the 6 s + 15 s double-wait in code and unit tests (`test_supervise_visibility_stop_anchors_at_last_heartbeat_avoiding_6s_plus_15s_double_wait`), pending live execution on the newly built native `AMD64` executable.
-  - **Standard-User ACL Probe (`Acls`):** **PARTIAL** — `child-test` `InAdministrators=False` **PASS**; Session 0 child probe exited `-1073741502` over non-interactive SSH (must run interactively in Stage 2).
-  - **Clean Install (`CaiDat_MayCon.bat` / `/kids/`), Chrome + Edge Extension Live Checks, 1-Hour Stopwatch, Native `AMD64` Build, Two-Device Demo:** **NOT RUN** in Stage 1 (`Chrome=not-found` on VM; requires interactive desktop & native `AMD64` hardware in Stage 2).
+  - `Service` & `Retention`: **PASS** (`LocalSystem=True; Running=True`, `bootstrap.json=False`, cô lập DPAPI `LocalSystem`, lưu giữ 90 ngày dùng một lần).
+  - `build-windows.ps1` & `install-windows.ps1 -Mode Update -UseVersionedRelease`: **PASS** (`exit 0`, `OGK-Agent-Windows.zip` SHA-256 `4a829c76...`, cập nhật `2000/2000` tệp, `self-check` đạt, bảo toàn `C:\ProgramData\OGK-Agent`; biên dịch bằng các wheel x64 dưới giả lập Prism — bản dựng `AMD64` gốc vẫn bắt buộc ở Giai đoạn 2).
+  - **DNS 3 tập mẫu trực tuyến, SafeSearch & NT6 (`v52`):** **PASS (0% chặn nhầm)** — `blocked_50` **50/50 `REFUSED`**, `education_20` **20/20 `NOERROR`+answers** (`0` `REFUSED`), Appendix `education` **20/20**, `social_media` **8/8**, `games` **7/7**, `doh` **5/5**, `simulated_blocked_10` **10/10**, Google & Bing SafeSearch `CNAME/A/AAAA` **PASS**, NT6 `tongdai111.vn` `NOERROR`+1 answer **PASS**, `0` lỗi chẩn đoán. *(Lưu ý: trong lượt chạy đầu `dictionary.com` trả về `SERVFAIL` thượng nguồn — không phải `REFUSED` — và phân giải sạch khi chạy lại; trong lượt chạy thứ hai có 1 tên miền `child_entertainment` gặp `SERVFAIL` thượng nguồn tạm thời, vẫn `0` `REFUSED`. Không có trường hợp chặn dương tính giả nào xảy ra.)*
+  - **Độ trễ lệnh khẩn cấp & Cấp thêm thời gian (`RapidAdd15m`):** **PASS** (`6/6 applied`, `0` lỗi, **`min=87 ms, max=2935 ms`** ≤ 5 s).
+  - **Phát hành chính sách → Đồng bộ tại chỗ (`AppBlock`):** **PASS** (`v53` đồng bộ trong `21.1 s` ≤ 60 s).
+  - **Lọc ứng dụng & Khớp SHA-256 (`AppBlock`):** **PARTIAL** — Mốc nền (`game.exe` được phép) **PASS**, vô hiệu hóa bộ đệm mã băm (`v2` được phép) **PASS**; `C3 Renamed SHA-256 Termination` trả về `FAIL` qua SSH Session 0 vì `Start-Process` khởi chạy `game.exe` trong Session 0 trong khi `WindowsProcesses` cố ý chỉ giám sát Session 1 tương tác. Bắt buộc thực thi từ cửa sổ PowerShell desktop tương tác ở Giai đoạn 2.
+  - **Lùi đồng hồ (`ClockTamper`, `-3h`):** **PASS** (`used_before=303s == used_after=303s`, đồng hồ đã khôi phục, xác minh `SecurityEvent` loại `clock_rollback` trong bảng `v1_security` phía máy chủ).
+  - **Lưu đệm ngoại tuyến, Mở khóa an toàn 7 ngày & Phục hồi kết nối lại:** **PASS** — Xác minh fail-open 7 ngày trên bộ đệm hết hạn `2026-12-01`; xác minh thực thi DNS lưu đệm ngoại tuyến (`facebook.com`/`roblox.com` `REFUSED`, `tongdai111.vn`/`khanacademy.org` `NOERROR`) khi dừng backend; xác minh tự động `401` → `POST /api/v1/auth/refresh` (`200 OK`) → heartbeat + kết nối lại WSS `/api/v1/commands` khi backend hoạt động trở lại.
+  - **Minh bạch hiển thị & Hoàn tác DNS (`DnsRollback`, `Visibility`):** **PARTIAL (bản sửa `8dca802` đã xác minh trong mã; chờ xác minh trực tiếp trên tệp `.exe` Windows biên dịch lại ở Giai đoạn 2)** — Khôi phục khởi động lại Explorer **PASS**, không lặp SCM **PASS** (`stayed_stopped_after_10s=True`), hoàn tác DNS/DoH khi dừng có trật tự & dừng do mất hiển thị **PASS** (`8=192.168.64.1`); độ trễ dừng là `22.0 s` trước `8dca802` (`8.2 s` khi chạy lại chồng lên khôi phục Explorer). `8dca802` loại bỏ việc chờ kép 6 s + 15 s trong mã và unit test (`test_supervise_visibility_stop_anchors_at_last_heartbeat_avoiding_6s_plus_15s_double_wait`), đang chờ thực thi trực tiếp trên tệp thực thi `AMD64` gốc mới biên dịch.
+  - **Kiểm tra ACL người dùng tiêu chuẩn (`Acls`):** **PARTIAL** — `child-test` `InAdministrators=False` **PASS**; tiến trình kiểm tra trẻ em trong Session 0 thoát với mã `-1073741502` qua SSH không tương tác (bắt buộc chạy tương tác ở Giai đoạn 2).
+  - **Cài đặt sạch (`CaiDat_MayCon.bat` / `/kids/`), Kiểm tra trực tiếp tiện ích Chrome + Edge, Đồng hồ bấm giờ 1 giờ, Bản dựng `AMD64` gốc, Trình diễn hai thiết bị:** **CHƯA CHẠY** ở Giai đoạn 1 (`Chrome=not-found` trên VM; yêu cầu desktop tương tác & phần cứng `AMD64` gốc ở Giai đoạn 2).
 
-### Wave 4 Stage 2 — Reproducible Native `AMD64` Teammate Handoff Procedure (`F-P0-05`)
+### Đợt 4 Giai đoạn 2 — Quy trình bàn giao `AMD64` gốc tái lập được cho thành viên nhóm (`F-P0-05`)
 
-> **Self-contained teammate handoff:** See [docs/windows-amd64-handoff.md](./windows-amd64-handoff.md) for the complete, copy-paste-ready native `AMD64` build, automated harness, manual desktop test, evidence collection, and cleanup runbook.
+> **Tài liệu bàn giao khép kín cho thành viên nhóm:** Xem [docs/windows-amd64-handoff.md](./windows-amd64-handoff.md) để lấy đầy đủ cẩm nang sao chép-chạy ngay cho bản dựng `AMD64` gốc, bộ kiểm thử tự động, kiểm thử desktop thủ công, thu thập bằng chứng và dọn dẹp.
 
-Run on a **native Intel/AMD x64 (`AMD64`) Windows 10/11** computer (plus a
-second x64 Windows PC/VM for the Two-Device Demo) using synthetic test data only:
+Chạy trên một máy tính **Windows 10/11 Intel/AMD x64 (`AMD64`) gốc** (kèm một máy tính/máy ảo
+Windows x64 thứ hai cho Trình diễn hai thiết bị) chỉ dùng dữ liệu kiểm thử tổng hợp:
 
-1. **Prerequisites (Elevated PowerShell on native `AMD64` Windows 10/11):**
-   - Install x64 Python 3.13 (with Tk), Node.js LTS, Google Chrome, and Microsoft Edge.
-   - Clone/checkout the exact release-candidate commit (`git checkout main` at `>= 546fad2`).
-   - Create `.venv`: `py -3.13 -m venv .venv`, then install locked sets:
+1. **Điều kiện tiên quyết (PowerShell nâng cao trên Windows 10/11 `AMD64` gốc):**
+   - Cài Python 3.13 x64 (có Tk), Node.js LTS, Google Chrome và Microsoft Edge.
+   - Clone/checkout đúng commit ứng viên phát hành (`git checkout main` tại `>= 546fad2`).
+   - Tạo `.venv`: `py -3.13 -m venv .venv`, sau đó cài các bộ gói đã khóa:
      `.\.venv\Scripts\python.exe -m pip install -r requirements\backend.txt -r requirements\windows-agent.txt -r requirements\dev.txt`.
-2. **Build the real `AMD64` release artifact:**
+2. **Biên dịch tạo phẩm phát hành `AMD64` thực sự:**
    - `powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1`
-   - Verify `exit 0`, `dist\OGK-Agent\OGK-Agent.exe self-check`, `dist\windows-bundle-sha256.csv`, and `dist\OGK-Agent-Windows.zip`.
-3. **Start the trusted-LAN HTTPS server (parent host or separate disposable DB):**
-   - Run `KhoiDong_ChaMe.bat` (or `.\.venv\Scripts\python.exe -m backend.scripts.setup_server --launch`) with a fresh disposable test DB and export `public-trust\`.
-4. **Clean Guided Install & Enrollment (Child Device #1 + #2):**
-   - Create non-Admin local account `child-test`.
-   - Test `packaging\CaiDat_MayCon.bat` (non-elevated double-click → UAC) and `/kids/` download flow; complete enrollment and publish policy `v1` in `/parent/`.
-   - Verify `install-windows.ps1 -Mode Update` (and `-UseVersionedRelease`) preserves `%ProgramData%\OGK-Agent`.
-5. **Run Automated Native `AMD64` Harnesses (with `child-test` logged in & unlocked):**
-   - `powershell -ExecutionPolicy Bypass -File packaging\run-windows-acceptance.ps1 -Stage All` (confirm **no** `[WARN-NON-X64]` banner, `0` failures, `exit 0`: Preflight, Service/DPAPI, 3-corpus DNS + SafeSearch + NT6, Retention, 460/460 `pytest`, 36/36 Node).
-   - `powershell -ExecutionPolicy Bypass -File packaging\run-windows-block2.ps1 -Stage All` (confirm `0` failures, `exit 0`: `RapidAdd15m` ≤5s, `Acls`, `AppBlock` SHA-256 rename & cache invalidation ≤60s, `Visibility` ≤20s & no SCM loop, `ClockTamper` `-3h`, `DnsRollback`).
-6. **Execute Manual Observations & Measurements:**
-   - Chrome + Edge unpacked extension (`blocked.html` disk/memory/BFCache, SafeSearch, no duplicate companion popups, pinned origin rejection).
-   - Physical 1-hour timing stopwatch (`≤ ±30 s/hr` incl. >5 min idle & lock exclusion), 3-min quota + `+15m` warning re-arm, schedule boundary lock (`≤5 s`), offline reboot recovery, and Two-Device Demo (shared quota, offline overspend reconciliation, online+offline deletion wipe, clean uninstall DNS restoration).
-7. **Record Evidence:** Paste all measured timings, OS/browser versions, `OGK-Agent-Windows.zip` SHA-256, and harness `summary.md` results into this file and close `F-P0-05` in [docs/audit.md](./audit.md).
+   - Xác minh `exit 0`, `dist\OGK-Agent\OGK-Agent.exe self-check`, `dist\windows-bundle-sha256.csv` và `dist\OGK-Agent-Windows.zip`.
+3. **Khởi chạy máy chủ HTTPS mạng LAN tin cậy (máy phụ huynh hoặc CSDL dùng một lần riêng):**
+   - Chạy `KhoiDong_ChaMe.bat` (hoặc `.\.venv\Scripts\python.exe -m backend.scripts.setup_server --launch`) với một CSDL kiểm thử dùng một lần mới và xuất `public-trust\`.
+4. **Cài đặt có hướng dẫn sạch & Đăng ký thiết bị (Thiết bị trẻ em #1 + #2):**
+   - Tạo tài khoản cục bộ không phải Admin `child-test`.
+   - Kiểm thử `packaging\CaiDat_MayCon.bat` (nhấp đúp không nâng quyền → UAC) và luồng tải xuống `/kids/`; hoàn tất đăng ký và phát hành chính sách `v1` trong `/parent/`.
+   - Xác minh `install-windows.ps1 -Mode Update` (và `-UseVersionedRelease`) bảo toàn `%ProgramData%\OGK-Agent`.
+5. **Chạy các bộ kiểm thử `AMD64` gốc tự động (với `child-test` đã đăng nhập & mở khóa):**
+   - `powershell -ExecutionPolicy Bypass -File packaging\run-windows-acceptance.ps1 -Stage All` (xác nhận **không có** cảnh báo `[WARN-NON-X64]`, `0` lỗi, `exit 0`: Preflight, Service/DPAPI, DNS 3 tập mẫu + SafeSearch + NT6, Retention, 460/460 `pytest`, 36/36 Node).
+   - `powershell -ExecutionPolicy Bypass -File packaging\run-windows-block2.ps1 -Stage All` (xác nhận `0` lỗi, `exit 0`: `RapidAdd15m` ≤5s, `Acls`, `AppBlock` đổi tên SHA-256 & vô hiệu hóa bộ đệm ≤60s, `Visibility` ≤20s & không lặp SCM, `ClockTamper` `-3h`, `DnsRollback`).
+6. **Thực thi quan sát & đo đạc thủ công:**
+   - Tiện ích mở rộng unpacked trên Chrome + Edge (`blocked.html` cho disk/memory/BFCache, SafeSearch, không trùng popup ứng dụng đồng hành, từ chối origin chưa ghim).
+   - Đồng hồ bấm giờ 1 giờ vật lý (`≤ ±30 s/hr` gồm loại trừ nhàn rỗi >5 phút & khóa màn hình), hạn mức 3 phút + kích hoạt lại cảnh báo `+15m`, khóa ranh giới lịch biểu (`≤5 s`), phục hồi khởi động lại ngoại tuyến, và Trình diễn hai thiết bị (hạn mức dùng chung, đối soát dùng vượt ngoại tuyến, xóa dữ liệu trực tuyến+ngoại tuyến, khôi phục DNS khi gỡ cài đặt sạch).
+7. **Ghi nhận bằng chứng:** Dán toàn bộ thời gian đo được, phiên bản OS/trình duyệt, SHA-256 của `OGK-Agent-Windows.zip` và kết quả `summary.md` của các bộ kiểm thử vào tệp này rồi đóng `F-P0-05` trong [docs/audit.md](./audit.md).
 
-## Manual two-device demo and sign-off
+## Trình diễn hai thiết bị thủ công và ký nghiệm thu
 
-1. Record consent, versions and installation/trust evidence. Show both genuine
-   tray icons, child transparency and absence of covert/content inspection.
-2. Display one child's online shared quota across two devices; demonstrate
-   simultaneous use charges two device-seconds per second and separate app/domain
-   reports agree between parent and child, including requests and policy audit.
-3. Publish a policy; time ≤60s. Issue lock and +15m; time ≤5s and show exactly-once
-   delivery. Exercise schedule, safe app/domain block, explanation, appeal and
-   immutable emergency destination exemptions whenever browsing is available.
-   Note honestly that native Windows lock preserves OS emergency functions but
-   prevents ordinary same-device browser access; a separate emergency device is
-   an operational fallback, not proof of compliance if SPEC NT6 requires
-   in-lock website access.
-4. Disconnect both devices, demonstrate independent offline use/accepted possible
-   overspending, restart, reconnect, deduplicate and reconcile without new quota.
-5. Delete the profile with one device offline; show immediate server erasure,
-   pending wipe, quarantined uploads, reconnect wipe and durable acknowledgement.
-6. Uninstall both devices and prove DNS/normal networking restoration. Record all
-   measured values and unresolved failures. Release sign-off requires every
-   relevant Windows 10/11/browser row above, the actual Windows-built directory
-   bundle and this two-device demonstration; automated macOS tests alone cannot
-   close those gates.
+1. Ghi nhận sự đồng thuận, phiên bản và bằng chứng cài đặt/tin cậy. Trình diễn cả hai biểu tượng
+   khay hệ thống thật, tính minh bạch cho trẻ và không có hoạt động lén lút/kiểm tra nội dung.
+2. Hiển thị hạn mức dùng chung trực tuyến của một trẻ trên hai thiết bị; chứng minh việc sử dụng
+   đồng thời trừ hai device-seconds mỗi giây và báo cáo ứng dụng/tên miền tách biệt khớp nhau giữa
+   phụ huynh và trẻ em, bao gồm yêu cầu và nhật ký kiểm toán chính sách.
+3. Phát hành chính sách; bấm giờ ≤60s. Gửi lệnh khóa và `+15m`; bấm giờ ≤5s và chứng minh chuyển
+   phát đúng một lần. Thực hành lịch biểu, chặn ứng dụng/tên miền an toàn, giải thích, khiếu nại và
+   miễn trừ bất biến cho đích khẩn cấp bất cứ khi nào có thể duyệt web. Ghi nhận trung thực rằng khóa
+   Windows gốc bảo toàn các chức năng khẩn cấp của OS nhưng ngăn truy cập trình duyệt thông thường
+   trên cùng thiết bị; một thiết bị khẩn cấp riêng là phương án dự phòng vận hành, không phải bằng
+   chứng tuân thủ nếu SPEC NT6 yêu cầu truy cập trang web ngay khi đang khóa.
+4. Ngắt mạng cả hai thiết bị, trình diễn sử dụng ngoại tuyến độc lập/chấp nhận khả năng dùng vượt
+   mức, khởi động lại, kết nối lại, loại bỏ trùng lặp và đối soát mà không cấp thêm hạn mức mới.
+5. Xóa hồ sơ khi một thiết bị ngoại tuyến; trình diễn xóa ngay phía máy chủ, trạng thái `pending
+   wipe`, cách ly lượt tải lên, xóa khi kết nối lại và biên nhận bền vững.
+6. Gỡ cài đặt trên cả hai thiết bị và chứng minh khôi phục DNS/mạng bình thường. Ghi lại toàn bộ giá
+   trị đo được và các lỗi chưa giải quyết. Ký nghiệm thu phát hành yêu cầu đạt mọi dòng Windows
+   10/11/trình duyệt liên quan bên trên, gói thư mục biên dịch thực tế trên Windows và màn trình
+   diễn hai thiết bị này; riêng kiểm thử tự động trên macOS không thể đóng các cổng đó.
 
-### Wave 4 Stage 2 — AMD64 lab execution (2026-12-26 to 2026-12-27)
+### Đợt 4 Giai đoạn 2 — Thực thi phòng lab AMD64 (2026-12-26 đến 2026-12-27)
 
-**Release gate `F-P0-05` remains OPEN.** Tested checkout
-`17b5cd2131e81fa5eb8c1a4b71edbc7588f0abaa` on VirtualBox with native AMD-V on
-an AMD Ryzen 7 5800H host. The child VM ran Windows 10 Home x64 build 19045
-with Python 3.13.14 (64-bit, Tk 8.6), Node 26.15.1 (x64), Git 2.56.1,
-Chrome 159.0.8154.113 and Edge 159.0.4402.78. Lab snapshots
-`S0-clean`, `S1-built` and `S2-enrolled` isolate the test changes.
+**Cổng phát hành `F-P0-05` vẫn OPEN.** Bản checkout kiểm thử
+`17b5cd2131e81fa5eb8c1a4b71edbc7588f0abaa` trên VirtualBox bật AMD-V gốc trên máy chủ AMD Ryzen 7
+5800H. Máy ảo trẻ em chạy Windows 10 Home x64 build 19045 với Python 3.13.14 (64-bit, Tk 8.6),
+Node 26.15.1 (x64), Git 2.56.1, Chrome 159.0.8154.113 và Edge 159.0.4402.78. Các snapshot phòng lab
+`S0-clean`, `S1-built` và `S2-enrolled` cô lập các thay đổi kiểm thử.
 
-| Handoff check | Result | Evidence |
+| Hạng mục bàn giao | Kết quả | Bằng chứng |
 | --- | --- | --- |
-| Native build and download | PASS | Build and full self-check passed, including all 13 design assets. PE machine `0x8664`. The ZIP and its copy downloaded via the HTTPS `/kids/` page had SHA-256 `2bf61482e794f83a2688ecfdd1a9f11f3b4b0200f283c68721fe1ee71af6e71c`. The executable SHA-256 was `00253107edb57f6cdda38a4629286411635b40d143c189ba00a237ceb59891f8`. |
-| Trusted-LAN deployment | PASS | The Linux parent host used the project's HTTPS provisioning code and a disposable DB on a VirtualBox host-only LAN. `https://192.168.56.1:8008/kids/` delivered the installer and public trust archive. Certificate fingerprint `0A:7E:A9:3F:77:25:58:C9:63:C4:34:BE:3C:8F:08:42:0E:99:1B:5F:78:36:5D:D0:5B:0C:9C:78:E4:E9:15:FB` was checked against the wizard before pairing. |
-| Guided installer batch | FAIL | The packaged `CaiDat_MayCon.bat` accepted UAC and copied the validated executables. CMD emitted `'Quan' is not recognized` in the menu and `. was unexpected at this time.` before the wizard. The documented `OGK-Agent.exe setup --trust-dir` command opened the wizard and allowed the remaining checks. |
-| Enrollment and update | PASS | The isolated parent published signed policy v1. A visible companion and a `LocalSystem` service started from Program Files, and the setup removed its bootstrap file. `Update -UseVersionedRelease -SkipWizard` preserved the ProgramData cache key and service configuration. No file lock arose to force the versioned-directory fallback. |
-| Block 1 preflight, service, retention and DNS | PASS | Native AMD64 and all five PowerShell AST checks passed. Service-account DPAPI rejected the interactive user. Blocked corpus returned 50/50 REFUSED, educational corpus resolved 20/20 with zero false blocks, all Appendix groups passed, Google and Bing CNAME/A/AAAA passed, NT6 resolved, and DNS diagnostics had zero new entries. Isolated 90-day retention and pip check passed. |
-| Block 1 Windows pytest | PASS | 462 passed, with 8 warnings, in 257.46 seconds. |
-| Block 1 Windows Node | FAIL on default Edge launch; Chrome retry PASS | The unchanged Block 1 command yielded 35 passed and 1 failed. Its real-browser case reported `Browser exited early (0)`. Using the installed Chrome as the test runner's browser in a separate Windows run yielded 36/36 without changing the test files. |
-| Block 2 rapid grants and ACL | PASS | Six grants applied in 63–2,865 ms. Windows denied the standard `child-test` user both ProgramData enumeration and Program Files writes. |
-| Block 2 app SHA-256 filter | PASS | Policy sync took 21.9 s. The renamed v1 app terminated within 10 s, then the v2 replacement at the same path stayed running for 5 s. The same checks passed for `Tro chơi đổi tên.exe`, with 1.8 s policy sync. |
-| Block 2 visibility stop (`8dca802`) | PASS | Explorer restarted while the service stayed running. After terminating the companion, the service stopped in 15.8 s, stayed stopped at the 10 s SCM observation, and restored adapter DNS. |
-| Block 2 clock rollback | PARTIAL | The harness passed its no-replenishment check with 653 s before and 664 s after a three-hour clock change. The clock was restored, and the backend recorded `clock_rollback` events. The two report readings differ by 11 s, so this run leaves the handoff's exact-equality criterion open. |
-| Block 2 orderly stop | PASS | Adapter DNS was restored off loopback, and the Edge and Chrome DoH policy values returned to their original absent state. |
+| Bản dựng gốc và tải xuống | PASS | Biên dịch và tự kiểm tra đầy đủ đều đạt, bao gồm toàn bộ 13 tài sản thiết kế. PE machine `0x8664`. Tệp ZIP và bản sao tải qua trang HTTPS `/kids/` có SHA-256 `2bf61482e794f83a2688ecfdd1a9f11f3b4b0200f283c68721fe1ee71af6e71c`. Tệp thực thi có SHA-256 `00253107edb57f6cdda38a4629286411635b40d143c189ba00a237ceb59891f8`. |
+| Triển khai mạng LAN tin cậy | PASS | Máy phụ huynh Linux sử dụng mã cấp phát HTTPS của dự án và CSDL dùng một lần trên mạng VirtualBox host-only LAN. `https://192.168.56.1:8008/kids/` cung cấp trình cài đặt và gói tin cậy công khai. Dấu vân tay chứng chỉ `0A:7E:A9:3F:77:25:58:C9:63:C4:34:BE:3C:8F:08:42:0E:99:1B:5F:78:36:5D:D0:5B:0C:9C:78:E4:E9:15:FB` đã được đối chiếu với trình hướng dẫn trước khi ghép nối. |
+| Tệp batch cài đặt có hướng dẫn | FAIL | Tệp `CaiDat_MayCon.bat` đóng gói đã chấp nhận UAC và sao chép các tệp thực thi hợp lệ. CMD báo `'Quan' is not recognized` trong menu và `. was unexpected at this time.` trước khi mở trình hướng dẫn. Lệnh `OGK-Agent.exe setup --trust-dir` đã ghi tài liệu mở được trình hướng dẫn và cho phép tiếp tục các kiểm tra còn lại. |
+| Đăng ký và cập nhật | PASS | Máy phụ huynh cô lập phát hành chính sách đã ký v1. Ứng dụng đồng hành hiển thị và dịch vụ `LocalSystem` khởi chạy từ Program Files, và bước thiết lập đã xóa tệp bootstrap. `Update -UseVersionedRelease -SkipWizard` bảo toàn khóa bộ đệm ProgramData và cấu hình dịch vụ. Không phát sinh khóa tệp buộc dùng nhánh dự phòng thư mục theo phiên bản. |
+| Khối 1 preflight, dịch vụ, lưu giữ và DNS | PASS | AMD64 gốc và cả năm kiểm tra PowerShell AST đều đạt. DPAPI tài khoản dịch vụ từ chối người dùng tương tác. Tập mẫu bị chặn trả về 50/50 REFUSED, tập mẫu giáo dục phân giải 20/20 không chặn nhầm, mọi nhóm Appendix đều đạt, CNAME/A/AAAA của Google và Bing đạt, NT6 phân giải được, và nhật ký chẩn đoán DNS không có mục mới nào. Lưu giữ 90 ngày cô lập và pip check đều đạt. |
+| Khối 1 Windows pytest | PASS | 462 passed, kèm 8 cảnh báo, trong 257.46 giây. |
+| Khối 1 Windows Node | FAIL khi chạy Edge mặc định; chạy lại bằng Chrome PASS | Lệnh Khối 1 nguyên bản cho 35 passed và 1 failed. Bài kiểm thử trình duyệt thật báo `Browser exited early (0)`. Dùng Chrome đã cài làm trình duyệt của trình chạy kiểm thử trong một lượt Windows riêng đạt 36/36 mà không sửa tệp kiểm thử. |
+| Khối 2 cấp thêm nhanh và ACL | PASS | Sáu lần cấp thêm áp dụng trong 63–2,865 ms. Windows từ chối người dùng tiêu chuẩn `child-test` cả liệt kê ProgramData lẫn ghi vào Program Files. |
+| Khối 2 bộ lọc ứng dụng SHA-256 | PASS | Đồng bộ chính sách mất 21.9 s. Ứng dụng v1 đổi tên bị chấm dứt trong vòng 10 s, sau đó bản thay thế v2 tại cùng đường dẫn tiếp tục chạy 5 s. Các kiểm tra tương tự đạt với `Tro chơi đổi tên.exe`, đồng bộ chính sách trong 1.8 s. |
+| Khối 2 dừng do mất hiển thị (`8dca802`) | PASS | Explorer khởi động lại trong khi dịch vụ vẫn tiếp tục chạy. Sau khi chấm dứt ứng dụng đồng hành, dịch vụ dừng trong 15.8 s, vẫn giữ trạng thái dừng ở mốc quan sát SCM 10 s và khôi phục DNS card mạng. |
+| Khối 2 lùi đồng hồ | PARTIAL | Bộ kiểm thử đạt mục kiểm tra không nạp lại hạn mức với 653 s trước và 664 s sau khi đổi đồng hồ 3 giờ. Đồng hồ đã được khôi phục và backend ghi nhận các sự kiện `clock_rollback`. Hai số đọc báo cáo chênh nhau 11 s, nên lượt chạy này để mở tiêu chí bằng nhau tuyệt đối của tài liệu bàn giao. |
+| Khối 2 dừng có trật tự | PASS | DNS card mạng được khôi phục khỏi loopback, và các giá trị chính sách DoH của Edge và Chrome trở về trạng thái vắng mặt ban đầu. |
 
-| M1 Chrome and Edge extensions | PARTIAL | Both browsers loaded the unpacked extension, accepted the device PIN, connected the extension, and redirected to `blocked.html`. Both recorded URLs contain the hostname and policy metadata only, with no original path or query. The Chrome live-policy transition also produced a companion popup before the redirect. Cache variants, browser restart, and the full fallback and exemption matrix remain open. |
-| M2 quota warning, lock and unlock | FAIL | Urgent lock and unlock acknowledgements arrived in 3.294 s and 1.132 s, and urgent lock displayed the Windows lock screen. The 180 s policy displayed the one-minute warning and the Vietnamese pre-lock explanation. At 180 s consumed, the desktop stayed open and the service stopped with `AttributeError: TimeEnforcer has no attribute remaining` at `agent/enforcement_worker.py:245`. The grant re-arm and schedule boundary remain open. |
-| M3 physical one-hour measurement | PENDING | The complete 45-minute active, 10-minute idle and 5-minute locked measurement has yet to be recorded. |
-| M4 offline reboot | FAIL | An offline Windows reboot exposed a service startup crash. The service stored adapter index 12 and Windows returned index 13 for the same named adapter after reboot. The stale index produced an empty PowerShell snapshot that `agent/dns_settings.py` failed to parse. Reconnecting both guest networks left the service stopped, and a manual restart reproduced the DNS error. A later test-only rebind allows other checks to proceed. See `observations/m4-offline-reboot-crash.png` and `observations/m4-interface-index-change.png`. |
-| M5 two-device usage and deletion | PARTIAL | Two x64 devices enrolled to the same test profile. Deletion removed the profile and selected activity, security, policy and credential records immediately. A acknowledged after a manual service restart. B had both links down at deletion and changed from `pending wipe` to `applied` after reconnection without a service restart. A late security upload returned 401 and the erased tables stayed empty. The two guests were run sequentially to stay within host memory, so concurrent quota charging and simultaneous offline reconciliation remain open. |
-| M6 clean uninstall | PASS | Both guests returned SCM 1060 after removal, both OGK directories were absent, and the Chrome and Edge DoH policy values were absent. Both guests resolved an external test domain with the original DNS and received HTTP 200 over HTTPS. |
+| M1 Tiện ích mở rộng Chrome và Edge | PARTIAL | Cả hai trình duyệt nạp được tiện ích unpacked, chấp nhận mã PIN thiết bị, kết nối tiện ích và chuyển hướng tới `blocked.html`. Cả hai URL ghi nhận chỉ chứa hostname và siêu dữ liệu chính sách, không có đường dẫn hay truy vấn gốc. Chuyển đổi chính sách trực tiếp trên Chrome cũng phát sinh một popup ứng dụng đồng hành trước khi chuyển hướng. Các biến thể bộ đệm, khởi động lại trình duyệt và toàn bộ ma trận dự phòng/miễn trừ vẫn còn mở. |
+| M2 Cảnh báo hạn mức, khóa và mở khóa | FAIL | Biên nhận khóa và mở khóa khẩn cấp đến trong 3.294 s và 1.132 s, và lệnh khóa khẩn cấp hiển thị màn hình khóa Windows. Chính sách 180 s hiển thị cảnh báo 1 phút và giải thích tiếng Việt trước khi khóa. Tại mốc tiêu thụ 180 s, desktop vẫn mở và dịch vụ dừng với lỗi `AttributeError: TimeEnforcer has no attribute remaining` tại `agent/enforcement_worker.py:245`. Kích hoạt lại cảnh báo cấp thêm và ranh giới lịch biểu vẫn còn mở. |
+| M3 Đo 1 giờ vật lý | PENDING | Chưa ghi nhận đủ phép đo 45 phút hoạt động, 10 phút nhàn rỗi và 5 phút khóa màn hình. |
+| M4 Khởi động lại ngoại tuyến | FAIL | Khởi động lại Windows khi ngoại tuyến bộc lộ lỗi sập khi khởi động dịch vụ. Dịch vụ lưu chỉ số card mạng 12 và Windows trả về chỉ số 13 cho cùng card mạng cùng tên sau khi khởi động lại. Chỉ số cũ tạo ra ảnh chụp PowerShell rỗng mà `agent/dns_settings.py` không phân tích được. Kết nối lại cả hai mạng máy khách vẫn để dịch vụ dừng, và khởi động lại thủ công tái hiện lỗi DNS. Một bước gắn lại chỉ dành cho kiểm thử về sau giúp các hạng mục khác tiếp tục. Xem `observations/m4-offline-reboot-crash.png` và `observations/m4-interface-index-change.png`. |
+| M5 Sử dụng hai thiết bị và xóa dữ liệu | PARTIAL | Hai thiết bị x64 đã đăng ký vào cùng một hồ sơ kiểm thử. Thao tác xóa gỡ bỏ ngay hồ sơ cùng các bản ghi hoạt động, bảo mật, chính sách và thông tin xác thực được chọn. Máy A xác nhận biên nhận sau khi khởi động lại dịch vụ thủ công. Máy B ngắt cả hai liên kết tại thời điểm xóa và chuyển từ `pending wipe` sang `applied` sau khi kết nối lại mà không cần khởi động lại dịch vụ. Một lượt tải lên bảo mật muộn trả về 401 và các bảng đã xóa vẫn trống. Hai máy khách được chạy tuần tự để nằm trong giới hạn RAM máy chủ, nên việc trừ hạn mức đồng thời và đối soát ngoại tuyến đồng thời vẫn còn mở. |
+| M6 Gỡ cài đặt sạch | PASS | Cả hai máy khách trả về SCM 1060 sau khi gỡ bỏ, cả hai thư mục OGK đều không còn, và các giá trị chính sách DoH của Chrome và Edge không còn. Cả hai máy khách phân giải được tên miền kiểm thử bên ngoài bằng DNS gốc và nhận HTTP 200 qua HTTPS. |
 
-The evidence archive is `ogk-amd64-acceptance-2026-12-26.zip`. It includes the
-native harness outputs, build checksums and manual observations from this run.
+Tệp nén bằng chứng là `ogk-amd64-acceptance-2026-12-26.zip`. Tệp bao gồm đầu ra các bộ kiểm thử
+gốc, mã kiểm tra bản dựng và các quan sát thủ công từ lượt chạy này.
 
-Both isolated guests were shut down after removal. Guest A was restored to
-`S0-clean`, and the original `TestMMT` VM was outside this run.
+Cả hai máy khách cô lập đã được tắt sau khi gỡ bỏ. Máy khách A được khôi phục về `S0-clean`, và máy
+ảo `TestMMT` gốc nằm ngoài lượt chạy này.
 
-> **Release-Candidate Retest Tracking (`feature/setup-onboarding`, `F-P0-05` still OPEN):**
-> Root-cause fixes for the Wave 4 Stage 2 findings (`CaiDat_MayCon.bat` CMD syntax,
-> M2 `TimeEnforcer.remaining()` quota crash, M4 stale Windows `InterfaceIndex` across
-> offline reboots, M5 online `wipe-ack` cancellation race, independent Edge/Chrome
-> browser tests, and measured-monotonic `ClockTamper` bounds) plus Inno Setup 6
-> graphical installers have been implemented and ARM64-VM smoke-tested on
-> `feature/setup-onboarding`. **None of the Wave 4 Stage 2 failures above are marked
-> resolved until re-verified on native Windows 10/11 AMD64** following the
-> reproducible handoff checklist in [docs/onboarding-overhaul.md](./onboarding-overhaul.md).
+> **Theo dõi kiểm thử lại Ứng viên phát hành (`feature/setup-onboarding`, `F-P0-05` vẫn OPEN):**
+> Các bản sửa nguyên nhân gốc cho các phát hiện Đợt 4 Giai đoạn 2 (cú pháp CMD của
+> `CaiDat_MayCon.bat`, lỗi sập hạn mức M2 `TimeEnforcer.remaining()`, lỗi `InterfaceIndex` Windows
+> cũ qua khởi động lại ngoại tuyến M4, tranh chấp hủy `wipe-ack` trực tuyến M5, kiểm thử trình duyệt
+> Edge/Chrome độc lập và ngưỡng `ClockTamper` đơn điệu đo được) cùng các trình cài đặt đồ họa Inno
+> Setup 6 đã được triển khai và kiểm thử nhanh trên máy ảo ARM64 ở nhánh `feature/setup-onboarding`.
+> **Không có lỗi nào của Đợt 4 Giai đoạn 2 bên trên được đánh dấu đã giải quyết cho đến khi được xác
+> minh lại trên Windows 10/11 AMD64 gốc** theo danh sách bàn giao tái lập được trong
+> [docs/onboarding-overhaul.md](./onboarding-overhaul.md).

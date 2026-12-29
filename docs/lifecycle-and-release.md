@@ -1,167 +1,162 @@
-# Lifecycle, legal use, and release operations
+# Vòng đời dữ liệu, sử dụng hợp pháp và vận hành phát hành
 
-This implements SPEC F3/F5 and confirmed decisions 5, 34 and 35. The approved
-offline interpretation is immediate server erasure plus a visible pending agent
-wipe until authenticated reconnection; an unreachable device cannot be erased
-synchronously. See [privacy inventory](../PRIVACY.md),
-[Windows acceptance](./windows-acceptance.md), and [contracts](../shared/contracts/README.md).
+Tài liệu này triển khai SPEC F3/F5 cùng các quyết định đã xác nhận số 5, 34 và 35. Cách diễn giải ngoại tuyến
+được phê duyệt là xóa ngay lập tức trên máy chủ kèm theo trạng thái chờ xóa hiển thị công khai trên agent
+cho đến khi kết nối lại và xác thực thành công; một thiết bị không thể liên lạc không thể bị xóa
+đồng bộ ngay lập tức. Xem [danh mục quyền riêng tư](../PRIVACY.md),
+[nghiệm thu Windows](./windows-acceptance.md), và [các giao ước truyền thông](../shared/contracts/README.md).
 
-## Transparent, lawful use
+## Sử dụng minh bạch, hợp pháp
 
-Use only on a parent-controlled household/lab installation and computers whose
-owners have authorized installation. Obtain and record informed parent/guardian
-consent before enrollment, explain the purpose, collected fields, retention,
-rules, emergency access and deletion to the child in age-appropriate language,
-and provide the child report/audit and appeal interfaces. Follow applicable law,
-including the SPEC's reference to Vietnam Decree 13/2023; enrollment is a consent
-checkpoint, not a substitute for assessing local legal requirements. For a lab
-demo use consenting adults and synthetic child identities. Do not test on real
-children or another person's computer without consent.
+Chỉ sử dụng trên hệ thống cài đặt hộ gia đình/phòng lab do phụ huynh kiểm soát và trên các máy tính mà
+chủ sở hữu đã cho phép cài đặt. Thu thập và ghi nhận sự đồng ý có hiểu biết của phụ huynh/người giám hộ
+trước khi đăng ký thiết bị; giải thích rõ mục đích, các trường dữ liệu được thu thập, thời gian lưu giữ,
+quy tắc, quyền truy cập khẩn cấp và quyền xóa dữ liệu cho trẻ bằng ngôn ngữ phù hợp lứa tuổi,
+đồng thời cung cấp giao diện báo cáo/nhật ký kiểm toán và khiếu nại cho trẻ. Tuân thủ pháp luật hiện hành,
+bao gồm tham chiếu của SPEC tới Nghị định 13/2023 của Việt Nam; bước đăng ký thiết bị chỉ là điểm kiểm tra
+đồng thuận, không thay thế việc đánh giá yêu cầu pháp lý tại địa phương. Khi trình diễn trong phòng lab,
+chỉ sử dụng người trưởng thành đồng ý tham gia và danh tính trẻ giả lập. Không thử nghiệm trên trẻ em thật
+hoặc máy tính của người khác khi chưa có sự đồng ý.
 
-Covert monitoring, hidden services/icons, inspecting messages/email/documents,
-screenshots, keystroke logging, arbitrary TLS interception and third-party
-telemetry are prohibited. Do not enable legacy content-inspection components.
-Disclose the agent startup and its visible tray icon; inability to maintain
-visibility stops collection/enforcement after bounded recovery. Emergency OS
-functions and immutable school/111/rescue exemptions remain mandatory. Native
-Windows lock does not itself provide web access: demonstrate the documented
-alternate emergency path before accepting that interpretation of SPEC NT6.
+Nghiêm cấm giám sát ngầm, dịch vụ/biểu tượng ẩn, kiểm tra tin nhắn/email/tài liệu,
+chụp ảnh màn hình, ghi lại phím gõ (keystroke logging), chặn giải mã TLS tùy tiện và thu thập đo đạc từ bên thứ ba.
+Không kích hoạt các thành phần kiểm tra nội dung kiểu cũ.
+Công khai việc khởi động agent và biểu tượng khay hệ thống hiển thị; nếu không thể duy trì
+trạng thái hiển thị, agent sẽ dừng thu thập/thực thi sau thời gian khôi phục có giới hạn. Các chức năng
+khẩn cấp của hệ điều hành và các miễn trừ bất biến dành cho trường học/111/cứu hộ luôn là bắt buộc.
+Cơ chế khóa màn hình gốc của Windows tự nó không cung cấp quyền truy cập web: cần trình diễn
+đường dẫn khẩn cấp thay thế đã được tài liệu hóa trước khi chấp nhận cách diễn giải đó cho SPEC NT6.
 
-## Retention operation
+## Vận hành lưu giữ dữ liệu
 
-The main backend lifespan starts the retention worker in both v1-provisioned and
-legacy installations. It runs immediately, then hourly, in a background thread
-with a fresh SQLite transaction. Failures log an error and retry on the next
-hour; monitor that log locally. No request-body logging or external monitoring
-service is needed. At the scheduled pass, delete activity strictly older than
-90 × 86400 seconds UTC; the exact cutoff survives. Maximum scheduled delay is
-one hour while the server is healthy. A stopped server cleans up on restart.
+Vòng đời chính của backend khởi chạy tiến trình dọn dẹp lưu giữ (retention worker) ở cả bản cài đặt đã cấp phát v1
+và bản cũ. Worker chạy ngay lập tức, sau đó chạy mỗi giờ một lần trong một luồng nền
+với giao dịch SQLite mới. Nếu lỗi, worker ghi log lỗi và thử lại vào giờ tiếp theo; cần theo dõi nhật ký đó cục bộ.
+Không cần ghi log nội dung yêu cầu (request body) hay dịch vụ giám sát bên ngoài. Ở mỗi lượt chạy định kỳ,
+hệ thống xóa các bản ghi hoạt động cũ hơn hẳn 90 × 86400 giây UTC; bản ghi đúng tại mốc cắt vẫn được giữ lại.
+Độ trễ định kỳ tối đa là một giờ khi máy chủ hoạt động bình thường. Máy chủ bị dừng sẽ tự dọn dẹp khi khởi động lại.
 
-Activity envelope attribution (`v1_domain_attribution`) and additive activity
-metadata (`v1_activity_metadata`) are deleted first. Audit and requests
-(including pending requests) last 90 days; request state (`v1_request_states`)
-and structured request context (`v1_request_contexts`) are deleted with the
-request. Undated pre-contract requests expire at the first pass because their
-age cannot be established. Security diagnostics last 30 days, matching the
-existing upload window. Legacy activity/alerts/requests receive the same 90-day
-cleanup. Expired browser sessions/capabilities and IP throttle windows are
-pruned. Policy versions, quota counters, command receipts, enrolled identities,
-and path-free device app inventory snapshots (`v1_device_app_inventory`) remain
-for profile operation/replay protection until profile deletion; they contain no
-activity subject history beyond the separately bounded records.
+Dữ liệu phân bổ tên miền của hoạt động (`v1_domain_attribution`) và siêu dữ liệu hoạt động bổ sung
+(`v1_activity_metadata`) được xóa trước tiên. Nhật ký kiểm toán và yêu cầu
+(bao gồm các yêu cầu đang chờ duyệt) được lưu giữ 90 ngày; trạng thái yêu cầu (`v1_request_states`)
+và ngữ cảnh yêu cầu có cấu trúc (`v1_request_contexts`) được xóa cùng với yêu cầu.
+Các yêu cầu cũ trước giao ước không có ngày tháng sẽ hết hạn ngay lượt đầu tiên vì không thể xác định tuổi.
+Dữ liệu chẩn đoán bảo mật được lưu 30 ngày, khớp với cửa sổ tải lên hiện có.
+Hoạt động/cảnh báo/yêu cầu kiểu cũ cũng áp dụng quy tắc dọn dẹp 90 ngày tương tự.
+Các phiên trình duyệt/quyền truy cập hết hạn và cửa sổ giới hạn tốc độ IP sẽ được dọn sạch.
+Phiên bản chính sách, bộ đếm hạn mức, biên nhận lệnh, danh tính đã đăng ký,
+và ảnh chụp danh sách ứng dụng không chứa đường dẫn (`v1_device_app_inventory`) được giữ lại
+để vận hành hồ sơ và chống phát lại cho đến khi hồ sơ bị xóa; chúng không chứa
+lịch sử đối tượng hoạt động ngoài các bản ghi có thời hạn riêng.
 
-For an immediate pass, with the server's MMT_DB_PATH and keys configured:
+Để chạy ngay một lượt dọn dẹp khi đã cấu hình MMT_DB_PATH và các khóa của máy chủ:
 
 ```sh
 python -m backend.scripts.retention
 ```
 
-This shares the worker transaction, prints only deletion counts, and never
-creates schema, seeds records, asks for a password or resets a database. Ensure
-the additive schema explicitly with `python -m backend.scripts.database
-create-schema` before deployment. The new wipe table requires no column changes
-or legacy migration. Do not run seed/reset on an existing installation.
+Lệnh này dùng chung giao dịch với worker, chỉ in ra số lượng bản ghi đã xóa, và không bao giờ
+tạo lược đồ, khởi tạo dữ liệu mẫu, hỏi mật khẩu hay đặt lại cơ sở dữ liệu. Đảm bảo đã tạo
+lược đồ bổ sung một cách tường minh bằng `python -m backend.scripts.database
+create-schema` trước khi triển khai. Bảng xóa sạch mới không yêu cầu thay đổi cột
+hay di chuyển dữ liệu cũ. Không chạy lệnh seed/reset trên một bản cài đặt đang sử dụng.
 
-## Delete all child data
+## Xóa toàn bộ dữ liệu của con
 
-In the parent dashboard select the child, choose **Xóa toàn bộ dữ liệu của con
-tôi**, read the irreversible deletion confirmation and accept it. Ownership,
-parent role, session and CSRF are checked by the server. One BEGIN IMMEDIATE
-transaction removes activity, attribution, activity metadata, security/audit,
-requests/state/context, quotas/grants, policies, commands, pairings, child-view
-accounts and sessions, PINs, extension capabilities, device app inventory,
-device access/refresh credentials and devices, then the child. A transaction
-failure rolls all of this back. Sibling and foreign profiles are unaffected.
-The transient browser relay is also cleared.
+Trên bảng điều khiển phụ huynh, chọn hồ sơ của con, chọn **Xóa toàn bộ dữ liệu của con
+tôi**, đọc kỹ xác nhận xóa không thể hoàn tác và chấp nhận. Quyền sở hữu,
+vai trò phụ huynh, phiên đăng nhập và CSRF đều được máy chủ kiểm tra. Một giao dịch `BEGIN IMMEDIATE` duy nhất
+sẽ xóa hoạt động, phân bổ tên miền, siêu dữ liệu hoạt động, dữ liệu bảo mật/kiểm toán,
+yêu cầu/trạng thái/ngữ cảnh, hạn mức/lượt cộng giờ, chính sách, lệnh, bản ghi ghép nối, tài khoản và phiên xem của con,
+mã PIN, quyền truy cập extension, danh sách ứng dụng thiết bị,
+thông tin xác thực truy cập/làm mới của thiết bị và thiết bị, sau cùng là hồ sơ của con. Nếu giao dịch thất bại,
+toàn bộ thao tác sẽ được hoàn tác (rollback). Hồ sơ của anh/chị/em khác và hộ gia đình khác không bị ảnh hưởng.
+Bộ chuyển tiếp trình duyệt tạm thời cũng được xóa sạch.
 
-Only minimal wipe tombstones survive: opaque device/deletion/parent bindings,
-request time, the bound wipe command, hashes of previously issued
-device secrets, and an eventual receipt/completion time. Their command retains
-the opaque child binding needed by the device; it contains no child name,
-activity, feedback, PIN, fingerprint or ordinary credential authority.
-They are separate from the deleted device tables and cannot authorize enrollment,
-refresh, policy retrieval, reports, uploads, child sessions or extension pulses.
+Chỉ các bản ghi bia mộ xóa tối giản (minimal wipe tombstones) còn tồn tại: ràng buộc mờ giữa thiết bị/yêu cầu xóa/phụ huynh,
+thời điểm yêu cầu, lệnh xóa gắn thiết bị, giá trị băm của các bí mật thiết bị đã cấp trước đó,
+và thời điểm nhận biên nhận/hoàn tất sau này. Lệnh xóa của chúng chỉ giữ lại
+ràng buộc mờ của con mà thiết bị cần; nó không chứa tên của con,
+hoạt động, phản hồi, mã PIN, dấu vân tay hay bất kỳ quyền xác thực thông thường nào.
+Chúng nằm tách biệt với các bảng thiết bị đã xóa và không thể cấp quyền đăng ký,
+làm mới token, tải chính sách, xem báo cáo, tải dữ liệu lên, mở phiên của con hay gửi pulse extension.
 
-After an ordinary request gets 401, the agent uses its locally protected refresh
-secret over the same pinned TLS transport to fetch only its device-bound wipe.
-An expired or revoked former secret is deliberately usable for this one purpose
-so a removed/long-offline device or one with an ambiguous token rotation can
-still erase its cache. Server time is reconciled before
-applying the wipe. The command has a 100-year delivery window, with no policy
-renewal or permission to enforce restrictions. The parent sees **pending wipe**
-until an exactly bound `applied` receipt arrives. Failed receipts remain pending;
-duplicate identical receipts are accepted, conflicting receipts are rejected.
-An earlier wipe ticket already in flight at deletion retains only its exact
-receipt binding, so removing the ordinary command queue cannot strand an agent
-that has already erased itself. It cannot fetch a policy or upload data.
-Receipts survive transient network failure in the encrypted agent tombstone and
-are retried on service restart. The minimal completed server receipt expires
-after 90 days. Pending tombstones do not expire automatically. For a permanently
-lost/offline device, retain pending status and perform local administrator wipe
-or disk destruction before claiming completion.
+Sau khi một yêu cầu thông thường nhận mã 401, agent sử dụng bí mật làm mới được bảo vệ cục bộ của mình
+qua cùng kênh truyền TLS đã ghim pin để chỉ tải về đúng lệnh xóa gắn với thiết bị đó.
+Một bí mật cũ đã hết hạn hoặc bị thu hồi được cố ý cho phép dùng cho mục đích duy nhất này
+để thiết bị đã gỡ bỏ/ngoại tuyến lâu ngày hoặc có vòng xoay token không rõ ràng
+vẫn có thể tự xóa sạch bộ nhớ đệm của nó. Thời gian máy chủ được đối soát trước khi
+áp dụng lệnh xóa. Lệnh có cửa sổ truyền tải 100 năm, không đi kèm gia hạn chính sách
+hay quyền thực thi hạn chế. Phụ huynh sẽ thấy trạng thái **pending wipe**
+cho đến khi nhận được biên nhận `applied` khớp chính xác ràng buộc. Biên nhận thất bại vẫn giữ trạng thái chờ;
+biên nhận trùng lặp giống hệt được chấp nhận, biên nhận xung đột bị từ chối.
+Một phiếu xóa trước đó đang trên đường truyền tại thời điểm xóa hồ sơ chỉ giữ lại đúng ràng buộc biên nhận của nó,
+nhờ vậy việc xóa hàng đợi lệnh thông thường không thể bỏ rơi một agent
+đã tự xóa xong. Agent không thể tải chính sách hay tải dữ liệu lên.
+Biên nhận vượt qua lỗi mạng tạm thời trong bản ghi bia mộ đã mã hóa của agent và
+được thử gửi lại khi khởi động lại dịch vụ. Biên nhận tối giản đã hoàn tất trên máy chủ hết hạn
+sau 90 ngày. Các bia mộ đang chờ (pending tombstones) không tự động hết hạn. Đối với thiết bị bị mất vĩnh viễn/ngoại tuyến mãi mãi,
+cần giữ nguyên trạng thái đang chờ và thực hiện xóa cục bộ bởi quản trị viên hoặc hủy ổ đĩa trước khi xác nhận hoàn tất.
 
-Quarantine is **reject without storing payload**: deleted normal credentials are
-gone, so late events, requests, usage, security uploads, refresh and extension
-pulses receive 401 before any persistence. No rejected child payload is retained
-in a quarantine archive. A new profile receives new UUIDs and new credentials;
-it cannot reactivate the deleted identities. Agent cache wipe clears outbox,
-quarantine, policy, credentials, counters and history, checkpoints/truncates
-its WAL and vacuums. Only authenticated wipe receipt evidence and the DNS
-rollback journal (mirrored as non-secret `dns-settings-journal.json` under
-SYSTEM/Admin ACLs alongside LocalSystem SQLite state so uninstall recovery
-works even if the service is stopped) survive; network settings must be
-restored before uninstall data removal, and uninstallation reports failure
-(exit code `2`) rather than silently succeeding if DNS restoration fails.
+Cơ chế cách ly (quarantine) là **từ chối mà không lưu tải trọng**: thông tin xác thực thông thường đã bị xóa,
+do đó mọi sự kiện đến muộn, yêu cầu, thời lượng, tải lên bảo mật, làm mới token và pulse extension
+đều nhận mã 401 trước khi bất kỳ dữ liệu nào được lưu. Không có tải trọng bị từ chối nào của trẻ được giữ lại
+trong kho lưu trữ cách ly. Một hồ sơ mới sẽ nhận các UUID mới và thông tin xác thực mới;
+nó không thể kích hoạt lại các danh tính đã xóa. Quá trình xóa bộ nhớ đệm của agent dọn sạch hộp thư đi,
+vùng cách ly, chính sách, thông tin xác thực, bộ đếm và lịch sử, thực hiện checkpoint/truncate
+`SQLite WAL` và vacuum cơ sở dữ liệu. Chỉ bằng chứng biên nhận xóa đã xác thực và nhật ký khôi phục DNS
+(được sao lưu dạng không bí mật `dns-settings-journal.json` dưới ACL của SYSTEM/Admin song song với trạng thái SQLite của `LocalSystem`
+để việc khôi phục khi gỡ cài đặt vẫn hoạt động ngay cả khi dịch vụ đã dừng) được giữ lại; cấu hình mạng phải được
+khôi phục trước khi xóa dữ liệu gỡ cài đặt, và quá trình gỡ cài đặt sẽ báo lỗi
+(mã thoát `2`) thay vì báo thành công âm thầm nếu khôi phục DNS thất bại.
 
-Server erasure means logical removal from the live database in the committed
-transaction. SQLite secure_delete clears freed pages, but active WAL readers,
-filesystem snapshots and storage hardware are separate from logical deletion.
-After readers finish, an administrator can run `PRAGMA wal_checkpoint(TRUNCATE)`
-on the live database. Use encrypted disks and the backup procedures below;
-do not claim forensic erasure of SSDs or unmanaged copies.
+Xóa trên máy chủ có nghĩa là xóa logic khỏi cơ sở dữ liệu đang hoạt động trong giao dịch đã cam kết.
+Chế độ `secure_delete` của SQLite xóa sạch các trang đã giải phóng, nhưng các tiến trình đọc WAL đang mở,
+ảnh chụp hệ thống tệp (filesystem snapshots) và phần cứng lưu trữ nằm ngoài phạm vi xóa logic.
+Sau khi các tiến trình đọc kết thúc, quản trị viên có thể chạy `PRAGMA wal_checkpoint(TRUNCATE)`
+trên cơ sở dữ liệu đang hoạt động. Sử dụng ổ đĩa mã hóa và quy trình sao lưu bên dưới;
+không tuyên bố xóa sạch ở mức pháp y (forensic erasure) đối với SSD hay các bản sao không được quản lý.
 
-## Backups and restore expiry
+## Sao lưu và thời hạn khôi phục
 
-There is no automatic backup/export feature and no third-party backup service.
-Default: no backups. If an administrator opts in, use only an encrypted,
-access-controlled local directory on the household/lab server. Use SQLite's
-online backup API or stop the server cleanly; copying a live database without
-its WAL is not a valid backup. Encryption/signing keys are separately protected,
-never embedded in a public archive or in the agent bundle.
+Hệ thống không có tính năng sao lưu/xuất dữ liệu tự động và không dùng dịch vụ sao lưu bên thứ ba.
+Mặc định: không sao lưu. Nếu quản trị viên chủ động chọn sao lưu, chỉ sử dụng một thư mục cục bộ đã mã hóa,
+có kiểm soát truy cập trên máy chủ gia đình/phòng lab. Sử dụng API sao lưu trực tuyến của SQLite
+hoặc dừng máy chủ gọn gàng; sao chép một cơ sở dữ liệu đang chạy mà không kèm tệp WAL không phải là bản sao lưu hợp lệ.
+Các khóa mã hóa/ký được bảo vệ riêng biệt, không bao giờ nhúng trong kho lưu trữ công khai hay trong gói agent.
 
-Keep a local inventory containing creation UTC, owner, encrypted path and a
-hard expiry of seven days. Check this inventory daily and before/after every
-backup; delete expired archives, snapshots, replicas and temporary restore
-copies, including recycle/trash copies. Never extend expiry by copying/touching
-an archive. No untracked offsite, cloud-sync or third-party copies are allowed.
-Record a local success/failure result without activity or request payloads.
+Duy trì một bảng kiểm kê cục bộ ghi nhận thời điểm tạo theo UTC, chủ sở hữu, đường dẫn đã mã hóa và
+hạn sử dụng cứng là bảy ngày. Kiểm tra bảng kiểm kê này hằng ngày và trước/sau mỗi lần
+sao lưu; xóa các bản lưu trữ, ảnh chụp, bản sao nhân bản và bản sao khôi phục tạm thời đã hết hạn,
+bao gồm cả bản sao trong thùng rác. Không bao giờ kéo dài thời hạn bằng cách sao chép/cập nhật dấu thời gian của bản lưu trữ.
+Không cho phép các bản sao ngoài cơ sở, đồng bộ đám mây hay bên thứ ba không được theo dõi.
+Ghi nhận kết quả thành công/thất bại cục bộ mà không kèm tải trọng hoạt động hay yêu cầu.
 
-On profile deletion, immediately destroy **all backups that predate that
-deletion**, including snapshots and exports, and create a new sanitized backup
-only if needed. The dashboard does not claim to erase administrator-managed
-copies. The operator must complete this step as part of the deletion procedure.
-If an immutable medium cannot be selectively deleted, destroy the whole medium
-or its dedicated encryption key; until then deletion is incomplete for backups.
+Khi xóa một hồ sơ, lập tức hủy **toàn bộ các bản sao lưu có trước thời điểm xóa đó**,
+bao gồm ảnh chụp và tệp xuất, và chỉ tạo một bản sao lưu sạch mới nếu cần.
+Bảng điều khiển không tuyên bố có thể xóa các bản sao do quản trị viên tự quản lý.
+Người vận hành bắt buộc phải hoàn thành bước này như một phần của quy trình xóa dữ liệu.
+Nếu một phương tiện lưu trữ bất biến không thể xóa chọn lọc, hãy hủy toàn bộ phương tiện đó
+hoặc khóa mã hóa chuyên dụng của nó; cho đến lúc đó việc xóa vẫn chưa hoàn tất đối với bản sao lưu.
 
-Before restore, keep networking disabled and retain the current live minimal
-deletion tombstones outside the restore target under administrator ACLs. Reject
-any backup preceding a deletion or past its seven-day expiry. Never boot an old
-database on the LAN to see what it contains. Restore into an isolated temporary
-database; run retention, verify no deleted profile/device/account or credential
-has returned, and preserve pending wipes. If the current deletion evidence is
-lost or the archive's history cannot be verified, do not restore it: provision a
-new clean installation and re-enroll with consent. Restore tests must include a
-deleted-profile attempt, expired archive rejection and offline upload rejection.
+Trước khi khôi phục, giữ mạng ở trạng thái ngắt kết nối và bảo toàn các bia mộ xóa tối giản đang hiện hành
+bên ngoài đích khôi phục dưới quyền ACL của quản trị viên. Từ chối
+bất kỳ bản sao lưu nào có trước một lần xóa hoặc đã quá hạn bảy ngày. Không bao giờ khởi chạy một cơ sở dữ liệu cũ
+trên mạng LAN chỉ để xem bên trong có gì. Khôi phục vào một cơ sở dữ liệu tạm thời cô lập; chạy quy trình lưu giữ (retention),
+xác minh không có hồ sơ/thiết bị/tài khoản hay thông tin xác thực đã xóa nào quay trở lại, và bảo toàn các lệnh xóa đang chờ.
+Nếu bằng chứng xóa hiện tại bị mất hoặc không thể xác minh lịch sử của bản lưu trữ, không được khôi phục nó:
+hãy cấp phát một bản cài đặt sạch mới và đăng ký lại với sự đồng ý. Các bài kiểm thử khôi phục phải bao gồm
+thử khôi phục hồ sơ đã xóa, từ chối bản lưu trữ hết hạn và từ chối tải lên ngoại tuyến.
 
-## Verification and completion gate
+## Xác minh và cổng hoàn tất
 
-Automated lifecycle tests cover the real mounted API/SQLite with foreign keys,
-worker cleanup at the 90-day boundary, request/audit/security expiry, ownership
-and CSRF, atomic rollback, multiple-device deletion, ordinary credential denial,
-payload-free quarantine, pending/applied/conflicting receipts and agent cache
-wipe. Run the full pytest and Node suites from the repository root. Test output
-and exact counts are recorded in [docs/progress.md](./progress.md).
+Các bài kiểm thử vòng đời tự động bao phủ API/SQLite gắn kết thực tế có khóa ngoại,
+dọn dẹp của worker tại ranh giới 90 ngày, hết hạn yêu cầu/kiểm toán/bảo mật, quyền sở hữu
+và CSRF, hoàn tác nguyên tử, xóa nhiều thiết bị, từ chối thông tin xác thực thông thường,
+cách ly không lưu tải trọng, biên nhận đang chờ/đã áp dụng/xung đột và xóa sạch bộ nhớ đệm của agent.
+Chạy toàn bộ bộ kiểm thử pytest và Node từ thư mục gốc của kho mã nguồn. Đầu ra kiểm thử
+và số lượng chính xác được ghi nhận tại [docs/progress.md](./progress.md).
 
-Windows-built directory bundle and physical/VM Windows acceptance execution are
-pending release gates. This software/runbook does not constitute a deployed,
-accepted Windows release. Other milestones' previously recorded gates remain.
+Gói thư mục biên dịch trên Windows và việc thực thi nghiệm thu trên máy Windows vật lý/VM là
+các cổng phát hành đang chờ hoàn tất. Phần mềm/sổ tay vận hành này không cấu thành một bản phát hành Windows
+đã triển khai và được nghiệm thu. Các cổng đã ghi nhận trước đó của các cột mốc khác vẫn giữ nguyên.

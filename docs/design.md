@@ -1,108 +1,108 @@
-# OpenGuard Kids Design System
+# Hệ thống thiết kế OpenGuard Kids
 
-OpenGuard Kids maintains one centralized, offline-first design system shared across all four interfaces while preserving each interface's independent information architecture:
+OpenGuard Kids duy trì một hệ thống thiết kế tập trung, ưu tiên ngoại tuyến (offline-first) dùng chung trên cả bốn giao diện, đồng thời giữ nguyên kiến trúc thông tin độc lập của từng giao diện:
 
-1. **Parent Web Application** (`parent-app/`, `backend/app/assets/`, `/kids/`) — two-column sidebar management workspace.
-2. **Child Web Application** (`child-app/`) — calm, 4-tab age-appropriate portal (*Góc của con*).
-3. **Browser Extension** (`browser-extension/`) — offline-packaged blocked page and compact 360px status popup.
-4. **Windows Companion** (`agent/ui_theme.py`, `agent/child_tray.py`, `agent/notice_manager.py`, `agent/setup_wizard.py`) — lightweight pure-Tkinter/ttk native desktop companion and setup wizard.
+1. **Ứng dụng web Phụ huynh** (`parent-app/`, `backend/app/assets/`, `/kids/`) — không gian quản lý hai cột có thanh bên (sidebar).
+2. **Ứng dụng web của Con** (`child-app/`) — cổng thông tin nhẹ nhàng, 4 thẻ, phù hợp lứa tuổi (*Góc của con*).
+3. **Browser Extension** (`browser-extension/`) — trang báo chặn đóng gói ngoại tuyến và cửa sổ popup trạng thái gọn 360px.
+4. **Ứng dụng đồng hành Windows** (`agent/ui_theme.py`, `agent/child_tray.py`, `agent/notice_manager.py`, `agent/setup_wizard.py`) — ứng dụng đồng hành máy tính và trình hướng dẫn thiết lập gọn nhẹ thuần Tkinter/ttk.
 
-Zero external CDNs, external font hosts, or extra UI frameworks are used; all assets operate 100% offline inside a household LAN.
+Không sử dụng bất kỳ CDN bên ngoài, máy chủ phông chữ bên ngoài hay framework UI bổ sung nào; toàn bộ tài nguyên hoạt động ngoại tuyến 100% trong mạng LAN gia đình.
 
 ---
 
-## 1. Single Source of Truth
+## 1. Nguồn chân lý duy nhất
 
-Only files inside [`design-system/`](../design-system/) are manually maintained:
+Chỉ các tệp nằm trong [`design-system/`](../design-system/) được bảo trì thủ công:
 
-| Source file | Responsibility |
+| Tệp nguồn | Trách nhiệm |
 | --- | --- |
-| [`design-system/tokens.json`](../design-system/tokens.json) | Canonical platform-independent tokens: brand, surface, border, text, WCAG AA semantic colors, data-viz colors, web & desktop typography, 4px spacing scale, border radii, shadows, motion, and responsive layout widths. |
-| [`design-system/terminology.json`](../design-system/terminology.json) | Canonical Vietnamese user-facing vocabulary (connectivity, policy sync, enforcement, screen time, requests, blocking reasons, enrollment, categories, app groups, commands, audit, data states, extension badges). Allows context-specific parent vs child phrasing without academic/engineering jargon. |
-| [`design-system/brand/*.svg`](../design-system/brand/) | Canonical vector templates (`logo-shield.svg`, `icon-clock.svg`, `icon-shield-alert.svg`, `icon-device.svg`) using `{{color.*}}` token placeholders. |
-| [`design-system/generate.py`](../design-system/generate.py) | Pure-Python stdlib deterministic generator and staleness verifier (no Pillow or Node build step required). |
+| [`design-system/tokens.json`](../design-system/tokens.json) | Các token chuẩn độc lập nền tảng: màu thương hiệu, bề mặt, viền, văn bản, màu ngữ nghĩa đạt WCAG AA, màu trực quan hóa dữ liệu, kiểu chữ web và desktop, thang khoảng cách 4px, bo góc, đổ bóng, chuyển động và độ rộng bố cục đáp ứng. |
+| [`design-system/terminology.json`](../design-system/terminology.json) | Bộ từ vựng tiếng Việt chuẩn hiển thị cho người dùng (kết nối, đồng bộ chính sách, thực thi, thời gian màn hình, yêu cầu, lý do chặn, đăng ký thiết bị, danh mục, nhóm ứng dụng, lệnh, kiểm toán, trạng thái dữ liệu, huy hiệu extension). Cho phép cách diễn đạt phù hợp theo ngữ cảnh phụ huynh hay con mà không dùng thuật ngữ hàn lâm/kỹ thuật. |
+| [`design-system/brand/*.svg`](../design-system/brand/) | Các mẫu vector chuẩn (`logo-shield.svg`, `icon-clock.svg`, `icon-shield-alert.svg`, `icon-device.svg`) sử dụng biến giữ chỗ token `{{color.*}}`. |
+| [`design-system/generate.py`](../design-system/generate.py) | Trình sinh mã xác định và kiểm tra độ lệch viết bằng thư viện chuẩn Python thuần (không cần Pillow hay bước build Node). |
 
 ---
 
-## 2. Generated Platform Representations (Do Not Edit Manually)
+## 2. Các tệp biểu diễn theo nền tảng được sinh tự động (Không chỉnh sửa thủ công)
 
-Every generated file includes a `GENERATED FILE — DO NOT EDIT MANUALLY` header. Always edit the source under `design-system/` and re-run the generator:
+Mọi tệp sinh tự động đều có tiêu đề `GENERATED FILE — DO NOT EDIT MANUALLY`. Luôn chỉnh sửa tệp nguồn trong `design-system/` rồi chạy lại trình sinh mã:
 
 ```bash
 python design-system/generate.py
 ```
 
-To verify that no generated file has drifted from the canonical sources (used by automated tests and Windows packaging):
+Để xác minh không có tệp sinh tự động nào bị lệch so với nguồn chuẩn (được dùng bởi bộ kiểm thử tự động và quy trình đóng gói Windows):
 
 ```bash
 python design-system/generate.py --check
 ```
 
-### Generated outputs (13 files)
+### Đầu ra sinh tự động (13 tệp)
 
-| Target platform | Generated file(s) | Consumed by |
+| Nền tảng đích | Tệp được sinh | Nơi sử dụng |
 | --- | --- | --- |
-| Parent & Child Web CSS | `backend/app/assets/tokens.css` | `@import url('./tokens.css')` at the top of `backend/app/assets/v1.css` (and inherited by `child-app/child.css`). |
-| Parent & Child Web JS | `backend/app/assets/ogk-terminology.js` | Imported as ES module (`OGK_TERMS`, `OGK_TOKENS`, `OGK_BRAND_ASSETS`) by `v1-reports.js`, `device-status.js`, `onboarding-guide.js`, `parent-views.js`, `policy-editor.js`, `child-views.js`. |
-| Shared Web Brand Assets | `backend/app/assets/brand/{logo-shield,icon-clock,icon-shield-alert,icon-device}.svg` | Referenced via `/assets/brand/*.svg` across `parent-app/index.html`, `parent-app/v1-auth.html`, `child-app/index.html`, `child-app/v1.html`, and `backend/app/kids_app.py`. |
-| Browser Extension CSS | `browser-extension/tokens.css` | Self-contained offline CSS custom properties + low-level `.ogk-*` primitives (`ogk-brand`, `ogk-card`, `ogk-badge`, `ogk-btn`, `ogk-callout`, `ogk-empty`) loaded by `blocked.html` and `notices.html`. |
-| Browser Extension JS | `browser-extension/ogk-design.js` | Plain-script `globalThis.OGKDesign` loaded by `worker.js` (`importScripts`), `blocked.html`, and `notices.html` for badge colors, titles, and Vietnamese labels. |
-| Browser Extension Icons | `browser-extension/icons/icon-{16,32,48,128}.png` | Deterministic 2×-supersampled RGBA PNGs rendered from the canonical shield+house geometry and `color.brand.*` tokens, referenced in `browser-extension/manifest.json`, `blocked.html`, and `notices.html`. |
-| Windows Tkinter Companion | `agent/design_tokens.py` | Imported by `agent/ui_theme.py`, `agent/child_tray.py`, and `agent/notice_manager.py`. Registered in `agent/bundle_check.py` (`CORE_MODULES`) and `packaging/windows-agent.spec` (`hiddenimports`). |
+| CSS Web Phụ huynh & Con | `backend/app/assets/tokens.css` | `@import url('./tokens.css')` ở đầu tệp `backend/app/assets/v1.css` (và được kế thừa bởi `child-app/child.css`). |
+| JS Web Phụ huynh & Con | `backend/app/assets/ogk-terminology.js` | Được import dưới dạng ES module (`OGK_TERMS`, `OGK_TOKENS`, `OGK_BRAND_ASSETS`) bởi `v1-reports.js`, `device-status.js`, `onboarding-guide.js`, `parent-views.js`, `policy-editor.js`, `child-views.js`. |
+| Tài nguyên thương hiệu Web dùng chung | `backend/app/assets/brand/{logo-shield,icon-clock,icon-shield-alert,icon-device}.svg` | Được tham chiếu qua `/assets/brand/*.svg` trên `parent-app/index.html`, `parent-app/v1-auth.html`, `child-app/index.html`, `child-app/v1.html`, và `backend/app/kids_app.py`. |
+| CSS Browser Extension | `browser-extension/tokens.css` | Các biến CSS ngoại tuyến tự chứa + các thành phần cơ bản `.ogk-*` (`ogk-brand`, `ogk-card`, `ogk-badge`, `ogk-btn`, `ogk-callout`, `ogk-empty`) được nạp bởi `blocked.html` và `notices.html`. |
+| JS Browser Extension | `browser-extension/ogk-design.js` | Script thuần `globalThis.OGKDesign` được nạp bởi `worker.js` (`importScripts`), `blocked.html`, và `notices.html` cho màu huy hiệu, tiêu đề và nhãn tiếng Việt. |
+| Biểu tượng Browser Extension | `browser-extension/icons/icon-{16,32,48,128}.png` | Các tệp PNG RGBA dựng xác định lấy mẫu siêu cấp 2× từ hình học khiên+ngôi nhà chuẩn và token `color.brand.*`, được tham chiếu trong `browser-extension/manifest.json`, `blocked.html`, và `notices.html`. |
+| Ứng dụng đồng hành Windows Tkinter | `agent/design_tokens.py` | Được import bởi `agent/ui_theme.py`, `agent/child_tray.py`, và `agent/notice_manager.py`. Được đăng ký trong `agent/bundle_check.py` (`CORE_MODULES`) và `packaging/windows-agent.spec` (`hiddenimports`). |
 
 ---
 
-## 3. Core Visual Identity
+## 3. Nhận diện thị giác cốt lõi
 
-Preserve the established OpenGuard Kids visual language across all updates:
+Giữ nguyên ngôn ngữ thị giác đã thiết lập của OpenGuard Kids qua mọi bản cập nhật:
 
-- **Brand Primary:** Royal Blue `#2E54DB` (hover `#2344BC`, soft `#EEF2FF`, tint `#F0F4FF`, outline `#C7D2FE` — WCAG AA compliant).
-- **Brand Accent:** Warm Amber `#F6B91E` (soft `#FEF7E0`, hover `#B45309`) — used for the house emblem inside the shield and warning/highlight accents.
-- **Surfaces:** Soft neutral canvas `#F5F7FA`, crisp white cards `#FFFFFF`, subtle surface `#F8F9FC`, default border `#E5E8EF`.
-- **Text:** Deep slate primary `#1E2433`, secondary `#475569`, muted `#5A6577`, disabled `#64748B`.
-- **Semantic Status (WCAG AA foreground contrast):**
-  - Success: base `#2EC46C`, hover/solid `#15803D`, bg `#E9F9F0`, ink `#166534`, border `#A7F3D0`.
-  - Warning: base `#F6B91E`, hover/solid `#B45309`, bg `#FEF6E0`, ink `#92400E`, border `#FDE68A`.
-  - Danger: base `#EF4444`, solid `#DC2626`, hover `#B91C1C`, bg `#FEECEC`, ink `#B91C1C`, border `#FECACA`.
-  - Neutral: bg `#F1F5F9`, ink `#475569`, border `#CBD5E1`.
-- **Typography:**
-  - Web: Locally bundled `'Plus Jakarta Sans'` (via `backend/app/assets/fonts.css`) with `'Inter'` / system sans fallback (`--font-sans`), locally bundled `'JetBrains Mono'` / system monospace (`--font-mono`), 14px parent / 14.5px child base size.
-  - Desktop Companion: `Segoe UI` (Windows) / `SF Pro Text` (macOS) / `DejaVu Sans` (Linux) with tabular-friendly sizes defined in `typography.desktop.scale`.
+- **Màu thương hiệu chính:** Xanh hoàng gia `#2E54DB` (hover `#2344BC`, soft `#EEF2FF`, tint `#F0F4FF`, outline `#C7D2FE` — đạt chuẩn WCAG AA).
+- **Màu nhấn thương hiệu:** Vàng hổ phách ấm `#F6B91E` (soft `#FEF7E0`, hover `#B45309`) — dùng cho biểu tượng ngôi nhà bên trong tấm khiên và các điểm nhấn cảnh báo/nổi bật.
+- **Bề mặt:** Nền trung tính dịu `#F5F7FA`, thẻ trắng sắc nét `#FFFFFF`, bề mặt phụ `#F8F9FC`, viền mặc định `#E5E8EF`.
+- **Văn bản:** Xám đá đậm chính `#1E2433`, phụ `#475569`, mờ `#5A6577`, vô hiệu `#64748B`.
+- **Trạng thái ngữ nghĩa (độ tương phản chữ đạt WCAG AA):**
+  - Thành công: cơ bản `#2EC46C`, hover/đậm `#15803D`, nền `#E9F9F0`, chữ `#166534`, viền `#A7F3D0`.
+  - Cảnh báo: cơ bản `#F6B91E`, hover/đậm `#B45309`, nền `#FEF6E0`, chữ `#92400E`, viền `#FDE68A`.
+  - Nguy hiểm: cơ bản `#EF4444`, đậm `#DC2626`, hover `#B91C1C`, nền `#FEECEC`, chữ `#B91C1C`, viền `#FECACA`.
+  - Trung tính: nền `#F1F5F9`, chữ `#475569`, viền `#CBD5E1`.
+- **Kiểu chữ (Typography):**
+  - Web: `'Plus Jakarta Sans'` đóng gói cục bộ (qua `backend/app/assets/fonts.css`) với dự phòng `'Inter'` / sans hệ thống (`--font-sans`), `'JetBrains Mono'` đóng gói cục bộ / monospace hệ thống (`--font-mono`), cỡ chữ gốc 14px cho phụ huynh / 14.5px cho con.
+  - Ứng dụng đồng hành Desktop: `Segoe UI` (Windows) / `SF Pro Text` (macOS) / `DejaVu Sans` (Linux) với các kích cỡ hỗ trợ số thẳng cột định nghĩa trong `typography.desktop.scale`.
 
 ---
 
-## 4. Shared Components vs Independent Information Architectures
+## 4. Thành phần dùng chung và Kiến trúc thông tin độc lập
 
-### Share low-level foundations
-- **Web (`v1.css` + `tokens.css`):** buttons, inputs, status badges, bordered cards, progress bars, SVG analytical bar charts (`v1-reports.js`), empty states, callouts, modals, and brand assets (`/assets/brand/*.svg`).
+### Dùng chung nền tảng cấp thấp
+- **Web (`v1.css` + `tokens.css`):** nút bấm, ô nhập liệu, huy hiệu trạng thái, thẻ có viền, thanh tiến trình, biểu đồ cột phân tích SVG (`v1-reports.js`), trạng thái trống, hộp thông báo nổi bật (callouts), hộp thoại (modals), và tài nguyên thương hiệu (`/assets/brand/*.svg`).
 - **Extension (`tokens.css`):** `.ogk-brand`, `.ogk-card`, `.ogk-badge-*`, `.ogk-btn-*`, `.ogk-callout`, `.ogk-empty`.
-- **Windows Companion (`agent/ui_theme.py`):** `make_card`, `make_button`, `set_button_enabled`, `StatusPill`, `QuotaProgressBar`, `draw_brand_shield`, `apply_brand_icon`, `configure_ttk_styles`.
+- **Ứng dụng đồng hành Windows (`agent/ui_theme.py`):** `make_card`, `make_button`, `set_button_enabled`, `StatusPill`, `QuotaProgressBar`, `draw_brand_shield`, `apply_brand_icon`, `configure_ttk_styles`.
 
-### Keep layouts role-specific
-- Do **not** embed the parent sidebar or policy administration forms inside the child portal (`child-app/`), extension popup (`notices.html`), or Windows tray companion (`child_tray.py`).
-- Keep security-critical copy accurate across surfaces (for example, certificate SHA-256 verification during enrollment, honest offline/expired enforcement status, and never rendering missing telemetry as confirmed `0 phút`).
+### Giữ bố cục chuyên biệt theo vai trò
+- **Không** nhúng thanh bên phụ huynh hay biểu mẫu quản trị chính sách vào cổng của con (`child-app/`), popup của extension (`notices.html`), hoặc ứng dụng khay hệ thống Windows (`child_tray.py`).
+- Giữ nội dung liên quan đến bảo mật chính xác trên mọi bề mặt (ví dụ: xác minh chứng chỉ SHA-256 khi đăng ký thiết bị, hiển thị trung thực trạng thái thực thi ngoại tuyến/hết hạn, và không bao giờ hiển thị dữ liệu đo đạc bị thiếu thành `0 phút` đã xác nhận).
 
 ---
 
-## 5. Updating Tokens, Terminology, or Brand Assets
+## 5. Cập nhật token, thuật ngữ hoặc tài nguyên thương hiệu
 
-1. Edit `design-system/tokens.json`, `design-system/terminology.json`, or `design-system/brand/*.svg`.
-2. Run `python design-system/generate.py`.
-3. Verify staleness check passes: `python design-system/generate.py --check`.
-4. Run regression suites:
+1. Chỉnh sửa `design-system/tokens.json`, `design-system/terminology.json`, hoặc `design-system/brand/*.svg`.
+2. Chạy `python design-system/generate.py`.
+3. Xác minh kiểm tra độ lệch đạt yêu cầu: `python design-system/generate.py --check`.
+4. Chạy các bộ kiểm thử hồi quy:
    - `pytest backend/tests/test_design_system.py backend/tests/test_v1_dashboards.py backend/tests/test_companion_ui.py`
    - `node --test frontend-tests/*.test.cjs browser-extension/tests/*.test.cjs`
-5. Visually inspect the rendered Parent Web, Child Web, Browser Extension (`blocked.html`, `notices.html`), and Tkinter Companion at 100% zoom.
-6. Packaging gate: `packaging/build-windows.ps1` automatically executes `python design-system/generate.py --check` before invoking PyInstaller so `OGK-Agent.exe` cannot be built with stale tokens.
+5. Kiểm tra trực quan bản dựng của Web Phụ huynh, Web Con, Browser Extension (`blocked.html`, `notices.html`), và Ứng dụng đồng hành Tkinter ở mức phóng 100%.
+6. Cổng đóng gói: `packaging/build-windows.ps1` tự động chạy `python design-system/generate.py --check` trước khi gọi PyInstaller để `OGK-Agent.exe` không thể được biên dịch với token cũ.
 
 ---
 
-## 6. Long-Term UI/UX & Copy Principles
+## 6. Nguyên tắc UI/UX và nội dung dài hạn
 
-1. **Headings and labels should be self-descriptive:** Prefer clear titles, intuitive layouts, and exact action labels over explanatory paragraphs or button subtitles that merely restate what is already visible.
-2. **Do not duplicate visible information:** Avoid repeating the same device name, profile badge, online status, or field rule across topbar selectors, page headers, filters, cards, and modals.
-3. **Prioritize parent-facing information:** Default views highlight everyday decisions (time usage, remaining quota, friendly app names, concrete policy changes) rather than engineering metadata.
-4. **Reveal technical details progressively:** Move executable filenames, SHA-256 hashes, device IDs, internal policy versions, IPs, raw DNS counts, and audit JSON into compact chevron disclosures or detail drawers while keeping them accessible for troubleshooting and transparency.
-5. **Preserve meaningful warnings and privacy information:** Never hide input validation, security verification, privacy commitments, offline deletion-pending guarantees, policy precedence explanations, or destructive-action confirmations.
-6. **Use consistent terminology and formatting:** Reuse canonical tokens and vocabulary from `design-system/tokens.json` and `design-system/terminology.json` (`Yêu cầu của con`, `Hồ sơ của con`, `Trang web`, `Trực tuyến` / `Ngoại tuyến`, `Cho phép` / `Chặn` / `Cần xin phép`, `Đã áp dụng` / `Chờ đồng bộ`) alongside shared duration (`X giờ Y phút`) and Vietnamese date (`dd/mm/yyyy`) formatters with consistent rounding.
-7. **Visual simplicity must never come at the cost of functional correctness:** Never silently drop historical data, merge uncertain executable identities, mask connection/sync states, or weaken security and accessibility (ARIA labels, keyboard focus, non-color-only status cues) to make a screen look cleaner.
+1. **Tiêu đề và nhãn phải tự diễn đạt rõ nghĩa:** Ưu tiên tiêu đề rõ ràng, bố cục trực quan và nhãn hành động chính xác thay vì các đoạn giải thích dài dòng hoặc phụ đề nút chỉ lặp lại điều đã thấy rõ.
+2. **Không lặp lại thông tin đã hiển thị:** Tránh nhắc lại cùng một tên thiết bị, huy hiệu hồ sơ, trạng thái trực tuyến hay quy tắc trường nhập liệu trên bộ chọn thanh trên cùng, tiêu đề trang, bộ lọc, thẻ và hộp thoại.
+3. **Ưu tiên thông tin hướng tới phụ huynh:** Các màn hình mặc định làm nổi bật quyết định hằng ngày (thời gian đã dùng, hạn mức còn lại, tên ứng dụng thân thiện, thay đổi chính sách cụ thể) thay vì siêu dữ liệu kỹ thuật.
+4. **Hiển thị chi tiết kỹ thuật theo cấp độ (progressive disclosure):** Đưa tên tệp thực thi, mã băm SHA-256, device ID, phiên bản chính sách nội bộ, địa chỉ IP, số lượng DNS thô và JSON kiểm toán vào các mục mở rộng gọn gàng hoặc ngăn kéo chi tiết, vẫn dễ truy cập khi cần khắc phục sự cố và minh bạch.
+5. **Bảo toàn cảnh báo có ý nghĩa và thông tin quyền riêng tư:** Không bao giờ ẩn kiểm tra hợp lệ đầu vào, xác minh bảo mật, cam kết quyền riêng tư, đảm bảo trạng thái chờ xóa ngoại tuyến, giải thích thứ tự ưu tiên chính sách hay xác nhận hành động mang tính hủy dữ liệu.
+6. **Dùng thuật ngữ và định dạng nhất quán:** Tái sử dụng token và từ vựng chuẩn từ `design-system/tokens.json` và `design-system/terminology.json` (`Yêu cầu của con`, `Hồ sơ của con`, `Trang web`, `Trực tuyến` / `Ngoại tuyến`, `Cho phép` / `Chặn` / `Cần xin phép`, `Đã áp dụng` / `Chờ đồng bộ`) cùng bộ định dạng thời lượng (`X giờ Y phút`) và ngày kiểu Việt Nam (`dd/mm/yyyy`) dùng chung với quy tắc làm tròn nhất quán.
+7. **Sự tối giản về thị giác không bao giờ được đánh đổi tính đúng đắn chức năng:** Không bao giờ âm thầm bỏ qua dữ liệu lịch sử, gộp các định danh tệp thực thi không chắc chắn, che giấu trạng thái kết nối/đồng bộ, hay làm suy yếu bảo mật và khả năng tiếp cận (nhãn ARIA, tiêu điểm bàn phím, dấu hiệu trạng thái không chỉ dựa vào màu sắc) chỉ để màn hình trông gọn hơn.
