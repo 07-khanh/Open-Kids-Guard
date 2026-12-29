@@ -106,7 +106,7 @@ Keep the desktop unlocked with `OGKAgentService` + visible tray companion runnin
 $Ev1 = "C:\OGK\evidence\amd64-block1"
 powershell -ExecutionPolicy Bypass -File packaging\run-windows-acceptance.ps1 -Stage All -OutputDir $Ev1
 ```
-**Covers:** `Preflight` (native `AMD64`, OS/Chrome/Edge versions, all 5 `.ps1` AST checks, `self-check`), `Service` (`LocalSystem`, `icacls`, `bootstrap.json` absent, `LocalSystem` DPAPI isolation), `DNS` (live 3-corpus + SafeSearch + NT6 `tongdai111.vn` + diagnostics delta), `Retention` (disposable 90-day DB), and `Tests` (`pip check`, all `578` Windows `pytest`, all `56` Node tests).
+**Covers:** `Preflight` (native `AMD64`, OS/Chrome/Edge versions, all 5 `.ps1` AST checks, `self-check`), `Service` (`LocalSystem`, `icacls`, `bootstrap.json` absent, `LocalSystem` DPAPI isolation), `DNS` (live 3-corpus + SafeSearch + NT6 `tongdai111.vn` + diagnostics delta), `Retention` (disposable 90-day DB), and `Tests` (`pip check`, all `578` Windows `pytest`, all `57` Node tests with Chrome & Edge installed).
 
 > **Note on Educational-Domain DNS Results:** Distinguish **false blocking** (`REFUSED` from `OGKAgentService`, must be **`0/20`**) from **transient upstream ISP/LAN resolver `SERVFAIL`**. If an external domain returns transient `SERVFAIL` (not `REFUSED`), verify directly against the upstream resolver (`nslookup <domain> <upstream-ip>`) and re-run `-Stage DNS` once.
 
