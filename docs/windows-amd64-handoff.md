@@ -68,7 +68,9 @@ powershell -ExecutionPolicy Bypass -File packaging\build-server-windows.ps1 `
 ```
 **Expected:** `exit 0` for both builds; `design-system/generate.py --check` (`17 files`); `dist\OGK-Agent\OGK-Agent.exe self-check` passes; `dist\OGK-Server\OGK-Server.exe --self-check --no-tk` exits `0` (verifying `vi-datetime.js` & `browser-extension/worker.js`); PE machine `0x8664` (`AMD64`); artifacts produced: `OGK-Agent-Setup-x64.exe`, `OGK-Agent-Windows.zip`, `OGK-Server-Setup-x64.exe`, `OGK-Server-Windows-x64.zip` (plus `.sha256` & CSV); zero `.db`, `secrets.json`, keys, or logs inside `dist\`.
 
-For running the automated test suite in Step 4, create `.venv` with all locked requirements:
+> **Smart App Control (Windows 11):** Authenticode code signing is deferred post-release (`NotSigned`). On Windows 11 hosts where Smart App Control (`VerifiedAndReputableDesktop`) is enforced, unsigned PyInstaller/Inno Setup binaries are blocked by Code Integrity (Event ID `3077`/`3033`). **Do not disable Smart App Control on a personal host**; run packaging, acceptance harnesses, and M1–M6 inside isolated native `AMD64` Windows VMs (with Smart App Control off inside the VM).
+
+For running the automated test suite in Step 4 (or standalone source `pytest` on Windows), create `.venv` with all locked requirements and **always run `pytest` from an Elevated PowerShell (Administrator)** because `WindowsProtectedFiles` tests verify real `SYSTEM` + `Administrators` DACLs via `SetNamedSecurityInfo`:
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements\backend.txt -r requirements\windows-agent.txt -r requirements\dev.txt
@@ -104,7 +106,7 @@ Keep the desktop unlocked with `OGKAgentService` + visible tray companion runnin
 $Ev1 = "C:\OGK\evidence\amd64-block1"
 powershell -ExecutionPolicy Bypass -File packaging\run-windows-acceptance.ps1 -Stage All -OutputDir $Ev1
 ```
-**Covers:** `Preflight` (native `AMD64`, OS/Chrome/Edge versions, all 5 `.ps1` AST checks, `self-check`), `Service` (`LocalSystem`, `icacls`, `bootstrap.json` absent, `LocalSystem` DPAPI isolation), `DNS` (live 3-corpus + SafeSearch + NT6 `tongdai111.vn` + diagnostics delta), `Retention` (disposable 90-day DB), and `Tests` (`pip check`, all `462` Windows `pytest`, all `36` Node tests).
+**Covers:** `Preflight` (native `AMD64`, OS/Chrome/Edge versions, all 5 `.ps1` AST checks, `self-check`), `Service` (`LocalSystem`, `icacls`, `bootstrap.json` absent, `LocalSystem` DPAPI isolation), `DNS` (live 3-corpus + SafeSearch + NT6 `tongdai111.vn` + diagnostics delta), `Retention` (disposable 90-day DB), and `Tests` (`pip check`, all `578` Windows `pytest`, all `56` Node tests).
 
 > **Note on Educational-Domain DNS Results:** Distinguish **false blocking** (`REFUSED` from `OGKAgentService`, must be **`0/20`**) from **transient upstream ISP/LAN resolver `SERVFAIL`**. If an external domain returns transient `SERVFAIL` (not `REFUSED`), verify directly against the upstream resolver (`nslookup <domain> <upstream-ip>`) and re-run `-Stage DNS` once.
 

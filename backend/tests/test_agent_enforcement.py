@@ -19,9 +19,9 @@ MONDAY = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)  # Monday 09:00 VN
 ACTIVE = SessionObservation(True, 0)
 
 
-def counter(*, quota=3600, weekend=7200, bitmap="1" * 336, start=MONDAY, observation=ACTIVE):
+def counter(*, quota=3600, weekend=7200, bitmap="1" * 336, start=MONDAY, observation=ACTIVE, monotonic=0):
     return TimeEnforcer.provision(TimePolicy(quota, weekend, bitmap), start,
-                                  monotonic=0, observation=observation)
+                                  monotonic=monotonic, observation=observation)
 
 
 def tick(engine, second, observation=ACTIVE, wall=None):
@@ -341,8 +341,8 @@ def test_unreadable_identity_and_termination_failure_are_visible(tmp_path):
     assert notices
 
 
-def worker(tmp_path, quota=180, app_rules=()):
-    engine = counter(quota=quota)
+def worker(tmp_path, quota=180, app_rules=(), monotonic=0):
+    engine = counter(quota=quota, monotonic=monotonic)
     policy = SimpleNamespace(daily_quotas=SimpleNamespace(weekday_seconds=quota, weekend_seconds=7200),
         weekly_schedule="1" * 336, timezone="Asia/Ho_Chi_Minh", expires_at=MONDAY + timedelta(days=7),
         device_id=uuid4(), child_id=uuid4(), policy_id=uuid4(), app_rules=app_rules)
@@ -505,9 +505,13 @@ def test_companion_notice_requires_actual_ui_acknowledgement():
 
 def test_slow_app_scan_does_not_delay_quota_lock_and_cancellation_stops_worker(tmp_path):
     import asyncio
+    import time
     from threading import Event
 
-    instance, _, _, _, locks = worker(tmp_path, quota=0)
+    # EnforcementWorker._time_loop() ticks against real time.monotonic(); anchor the counter
+    # to the same monotonic clock (as service_runtime/service_cli do) so high host uptime
+    # (>4.6d weekend rollover or >7d policy expiry) does not distort the test clock.
+    instance, _, _, _, locks = worker(tmp_path, quota=0, monotonic=time.monotonic())
     hashing, release, locked = Event(), Event(), Event()
     instance.session.lock = lambda: (locks.append(True), locked.set())
     def slow_scan():

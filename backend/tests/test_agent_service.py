@@ -2006,6 +2006,7 @@ def test_service_cli_rotates_session_across_logoff_and_relogon_while_still_stopp
     monkeypatch.setattr(service_cli, 'WindowsProtectedFiles', lambda d: DevelopmentProtection(d))
     monkeypatch.setattr(service_cli, 'boot_clock', lambda: (lambda: 0.0, 'boot-1'))
     monkeypatch.setattr(service_cli, 'active_session', fake_active_session)
+    monkeypatch.setattr(service_cli, 'session_shell_ready', lambda _sid: True)
     monkeypatch.setattr(service_cli, 'WindowsHandoff', FakeHandoff)
     monkeypatch.setattr(service_cli, 'WindowsProcesses', lambda sid: (lambda: []))
     monkeypatch.setattr(service_cli, 'WindowsDNSDriver', lambda idxs: SimpleNamespace())
