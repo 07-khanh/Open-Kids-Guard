@@ -30,6 +30,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -443,6 +444,36 @@ def _is_valid_non_loopback_ip(value: str) -> bool:
         return False
 
 
+_REQUIRED_PROVISIONED_KEYS = frozenset({'policy', 'tokens', 'counter', 'clock'})
+
+
+def _is_cache_provisioned(cache_db: Path) -> bool:
+    """Return True only after LocalSystem commits provisioned state into agent.sqlite3.
+
+    Inspects plaintext key names in the SQLite ``state`` table in query-only mode without
+    touching DPAPI or encrypted payloads. Prevents AMD64-M1-001 where Setup Wizard deleted
+    bootstrap.json the instant LocalCache created an empty database before provision() ran.
+    """
+    if not cache_db.is_file():
+        return False
+    conn = None
+    try:
+        conn = sqlite3.connect(str(cache_db), timeout=1.0)
+        conn.execute('PRAGMA query_only = ON')
+        rows = conn.execute(
+            "SELECT key FROM state WHERE key IN ('policy', 'tokens', 'counter', 'clock')"
+        ).fetchall()
+        return {row[0] for row in rows} >= _REQUIRED_PROVISIONED_KEYS
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
 def verify_and_cleanup_bootstrap(
     data_dir: Path,
     bootstrap_path: Path,
@@ -450,14 +481,15 @@ def verify_and_cleanup_bootstrap(
     timeout_seconds: float = 30.0,
     poll_interval: float = 0.5,
 ) -> bool:
-    """Wait for LocalSystem to provision cache.key + agent.sqlite3, then remove bootstrap.json."""
+    """Wait for LocalSystem to provision cache.key + committed policy/tokens/counter/clock
+    in agent.sqlite3, then ensure plaintext bootstrap.json is removed."""
     target_dir = Path(data_dir)
     boot = Path(bootstrap_path)
     cache_key = target_dir / 'cache.key'
     cache_db = target_dir / 'agent.sqlite3'
     deadline = time.monotonic() + max(0.0, timeout_seconds)
     while True:
-        if cache_key.is_file() and cache_db.is_file():
+        if cache_key.is_file() and _is_cache_provisioned(cache_db):
             boot.unlink(missing_ok=True)
             return True
         if time.monotonic() >= deadline:

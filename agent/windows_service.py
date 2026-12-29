@@ -19,6 +19,21 @@ def request_service_stop(loop, task, stop_requested):
             pass
 
 
+ERROR_SERVICE_SPECIFIC_ERROR = 1066
+
+
+def service_failure_exit_codes(exc) -> tuple[int, int] | None:
+    """Return (win32_exit_code, service_exit_code) for unexpected service failures.
+
+    Returns None for intentional NT1 VisibilityUnavailable stops so the service stops
+    cleanly without reporting a crash error code or triggering SCM recovery loops.
+    """
+    from agent.enforcement_worker import VisibilityUnavailable
+    if isinstance(exc, VisibilityUnavailable):
+        return None
+    return (ERROR_SERVICE_SPECIFIC_ERROR, 1)
+
+
 def report_service_failure(exc, tracker, *, data_dir, log_error):
     """Write protected startup diagnostics and emit a safe Event Log message."""
     try:
@@ -75,7 +90,21 @@ if os.name == 'nt':
                 pass
             except (Exception, SystemExit) as exc:
                 import servicemanager
-                report_service_failure(exc, tracker, data_dir=data_dir, log_error=servicemanager.LogErrorMsg)
+                summary, _ = report_service_failure(exc, tracker, data_dir=data_dir, log_error=servicemanager.LogErrorMsg)
+                exit_codes = service_failure_exit_codes(exc)
+                if exit_codes is not None:
+                    win32_code, svc_code = exit_codes
+                    try:
+                        self.ReportServiceStatus(
+                            win32service.SERVICE_STOPPED,
+                            win32ExitCode=win32_code,
+                            svcExitCode=svc_code,
+                        )
+                    except Exception:
+                        pass
+                    # Re-raise only the redacted summary so pywin32's host preserves
+                    # non-zero exit status without leaking raw secrets to Event Viewer.
+                    raise RuntimeError(summary) from None
 
 
 def main():

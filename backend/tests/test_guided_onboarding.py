@@ -194,10 +194,12 @@ def test_setup_wizard_verifies_cert_pin_match_and_blocks_enrollment_without_expl
     assert not (agent_dir / 'agent.sqlite3').exists()
 
 
-def test_verify_and_cleanup_bootstrap_removes_bootstrap_only_after_localsystem_creates_cache(tmp_path):
+def test_verify_and_cleanup_bootstrap_removes_bootstrap_only_after_localsystem_creates_cache(tmp_path, monkeypatch):
+    import sqlite3
+
     boot = tmp_path / 'bootstrap.json'
     boot.write_text('{}', encoding='utf-8')
-    # Before cache.key + agent.sqlite3 exist, bootstrap.json must remain intact.
+    # Before cache.key + provisioned agent.sqlite3 exist, bootstrap.json must remain intact.
     assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.05, poll_interval=0.01) is False
     assert boot.is_file()
 
@@ -205,9 +207,63 @@ def test_verify_and_cleanup_bootstrap_removes_bootstrap_only_after_localsystem_c
     assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.05, poll_interval=0.01) is False
     assert boot.is_file()
 
-    (tmp_path / 'agent.sqlite3').write_bytes(b'sqlite-db')
+    # AMD64-M1-001 regression: an empty/unprovisioned agent.sqlite3 created by LocalCache.__init__
+    # BEFORE service_cli.provision() commits MUST NOT cause bootstrap.json to be deleted early.
+    db_path = tmp_path / 'agent.sqlite3'
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB NOT NULL)')
+        conn.commit()
+        assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.05, poll_interval=0.01) is False
+        assert boot.is_file()
+
+        # Partial state (missing clock/counter/tokens) must still preserve bootstrap.json.
+        conn.execute("INSERT INTO state VALUES ('policy', X'01')")
+        conn.commit()
+        assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.05, poll_interval=0.01) is False
+        assert boot.is_file()
+
+        # Once LocalSystem commits policy, tokens, counter, and clock, cleanup succeeds safely.
+        for key in ('tokens', 'counter', 'clock'):
+            conn.execute('INSERT INTO state VALUES (?, ?)', (key, b'sealed'))
+        conn.commit()
+    finally:
+        conn.close()
+
     assert setup_wizard.verify_and_cleanup_bootstrap(tmp_path, boot, timeout_seconds=0.2, poll_interval=0.01) is True
     assert not boot.exists()
+
+    # Concurrent LocalCache WAL race check: polling thread must NOT delete bootstrap.json
+    # while LocalCache has created cache.key + agent.sqlite3 but provision() has not committed yet.
+    import base64
+    import threading
+    import time
+    from agent.local_cache import LocalCache
+    from agent.service_cli import DevelopmentProtection
+
+    race_dir = tmp_path / 'race'
+    race_dir.mkdir()
+    race_boot = race_dir / 'bootstrap.json'
+    race_boot.write_text('{"tokens":{"access_token":"x"}}', encoding='utf-8')
+    monkeypatch.setenv('OGK_DEVELOPMENT_KEY', base64.b64encode(b'r' * 32).decode())
+    cache = LocalCache(race_dir, DevelopmentProtection(race_dir))
+    results = []
+    poller = threading.Thread(
+        target=lambda: results.append(
+            setup_wizard.verify_and_cleanup_bootstrap(race_dir, race_boot, timeout_seconds=2.0, poll_interval=0.01)
+        )
+    )
+    poller.start()
+    try:
+        time.sleep(0.08)
+        assert race_boot.is_file(), 'bootstrap.json deleted before LocalSystem committed provisioned state'
+        cache.put_many({'tokens': {'ok': 1}, 'policy': {'v': 1}, 'counter': {'u': 0}, 'clock': {'t': 1}})
+        poller.join(timeout=2.0)
+    finally:
+        cache.close()
+    assert results == [True]
+    assert not race_boot.exists()
 
 
 def test_bundle_entry_spec_and_guided_installer_script_invariants():

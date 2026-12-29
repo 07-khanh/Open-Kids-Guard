@@ -163,6 +163,7 @@ def test_checkpoint_directory_invokes_windows_protected_acls_and_cancel_cleans_u
 
     class FakeProtectedFiles:
         def __init__(self, directory):
+            Path(directory).mkdir(parents=True, exist_ok=True)
             protected_dirs.append(str(directory))
 
     monkeypatch.setattr(enroll, 'WindowsProtectedFiles', FakeProtectedFiles)

@@ -1878,6 +1878,15 @@ def test_windows_service_defines_svc_shutdown_and_safely_stops_closed_loop():
     windows_service.request_service_stop(loop, fake_task, stopped)
     assert stopped.is_set()
 
+    # AMD64-M1-001 regression: unexpected startup/runtime failures must report non-zero
+    # SCM exit codes (ERROR_SERVICE_SPECIFIC_ERROR=1066, svcExitCode=1), while intentional
+    # NT1 VisibilityUnavailable stops return None (clean stop without error exit code).
+    from agent.enforcement_worker import VisibilityUnavailable
+    assert windows_service.service_failure_exit_codes(FileNotFoundError('missing bootstrap.json')) == (1066, 1)
+    assert windows_service.service_failure_exit_codes(RuntimeError('startup failed')) == (1066, 1)
+    assert windows_service.service_failure_exit_codes(VisibilityUnavailable('tray missing 15s')) is None
+    assert 'ERROR_SERVICE_SPECIFIC_ERROR' in src and 'SERVICE_STOPPED' in src and 'raise RuntimeError(summary) from None' in src
+
 
 def test_refresh_pending_degrades_to_offline_instead_of_crashing_service_and_connect_error_does_not_lock_out(cache):
     """F-P1-11 regression: ConnectError before refresh transmission must clear refresh_pending,
