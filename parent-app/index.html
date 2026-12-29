@@ -141,6 +141,45 @@
     </div>
   </div>
 
+  <!-- Hộp thoại cho phép dùng máy ngoài lịch tạm thời -->
+  <div id="exception-modal-backdrop" class="modal-backdrop" hidden>
+    <div id="exception-modal" class="modal-dialog modal-dialog-sm" role="dialog" aria-modal="true" aria-labelledby="exception-modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="exception-modal-title">Cho phép ngoài lịch</h2>
+        </div>
+        <button id="exception-modal-close" type="button" class="icon-close-btn" aria-label="Đóng hộp thoại cho phép ngoài lịch">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="exception" class="exception-modal-form" novalidate>
+        <div class="exception-field-group">
+          <span class="exception-field-label" id="exception-end-label">Thời điểm kết thúc</span>
+          <div class="exception-datetime-grid" role="group" aria-labelledby="exception-end-label">
+            <div class="vi-picker-field">
+              <input id="exception-date" name="expires_date" type="text" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="dd/mm/yyyy" aria-label="Ngày kết thúc (dd/mm/yyyy)" required>
+              <button type="button" id="exception-date-trigger" class="vi-picker-btn" aria-label="Chọn ngày từ lịch">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+            </div>
+            <div class="vi-picker-field vi-picker-field-time">
+              <input id="exception-time" name="expires_time" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="HH:mm" aria-label="Giờ kết thúc 24 giờ (HH:mm)" required>
+              <button type="button" id="exception-time-trigger" class="vi-picker-btn" aria-label="Chọn giờ 24 giờ">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+              </button>
+            </div>
+          </div>
+          <p class="exception-short-note muted">Giới hạn thời gian mỗi ngày vẫn áp dụng.</p>
+        </div>
+        <p id="exception-modal-feedback" class="form-feedback" role="alert" aria-live="polite" hidden></p>
+        <div class="modal-actions-end">
+          <button type="button" id="exception-modal-cancel" class="btn-secondary">Hủy</button>
+          <button type="submit" id="exception-modal-submit">Áp dụng</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Giao diện chính hai cột sau khi đăng nhập -->
   <div id="workspace" class="app-shell" hidden>
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
@@ -279,7 +318,6 @@
                   <h2>Điều khiển nhanh</h2>
                   <p id="quick-controls-sub" class="section-sub" hidden></p>
                 </div>
-                <button type="button" id="toggle-exception-btn" class="btn-tertiary btn-sm" aria-expanded="false" aria-controls="exception-drawer">+ Cho phép ngoài lịch</button>
               </div>
 
               <div class="quick-actions-grid">
@@ -309,14 +347,15 @@
                     <span class="quick-action-title">Thêm 15 phút</span>
                   </span>
                 </button>
-              </div>
 
-              <div id="exception-drawer" class="inline-disclosure-panel" hidden>
-                <p class="muted" style="margin:0 0 8px;font-size:12.5px;">Cho phép dùng máy ngoài khung giờ lịch cố định đến thời điểm đã chọn (khác với “Mở khóa” chỉ gỡ trạng thái khóa thủ công).</p>
-                <form id="exception" class="form-row" style="margin:0;">
-                  <label>Mở ngoài lịch đến<input type="datetime-local" name="expires" required></label>
-                  <button type="submit" class="btn-secondary">Áp dụng ngoại lệ</button>
-                </form>
+                <button type="button" id="open-exception-modal-btn" class="quick-action-tile">
+                  <span class="quick-action-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M12 14v3l2 1"/></svg>
+                  </span>
+                  <span class="quick-action-copy">
+                    <span class="quick-action-title">Cho phép ngoài lịch</span>
+                  </span>
+                </button>
               </div>
             </section>
 
@@ -342,23 +381,37 @@
         <!-- 2. BÁO CÁO HOẠT ĐỘNG -->
         <div id="panel-reports" class="panel-stack" role="tabpanel" aria-labelledby="tab-reports" data-panel="reports" hidden>
           <div class="report-toolbar" aria-label="Bộ lọc báo cáo hoạt động">
-            <div class="report-toolbar-controls">
-              <select id="range" aria-label="Khoảng thời gian báo cáo">
-                <option value="7">7 ngày gần nhất</option>
-                <option value="28">28 ngày gần nhất</option>
-                <option value="90">90 ngày gần nhất</option>
-              </select>
-              <select id="report-device-filter" aria-label="Lọc báo cáo theo thiết bị">
-                <option value="">Tất cả thiết bị của con</option>
-              </select>
-              <button type="button" id="toggle-custom-start-btn" class="btn-tertiary btn-sm" aria-expanded="false" aria-controls="report-custom-start-wrap">Chọn ngày bắt đầu</button>
-              <div id="report-custom-start-wrap" class="report-custom-date" hidden>
-                <label class="report-date-label">Từ ngày<input id="report-start" type="date" aria-label="Ngày bắt đầu báo cáo"></label>
-                <button type="button" id="clear-report-start-btn" class="btn-tertiary btn-sm" title="Quay về khoảng mặc định" aria-label="Xóa ngày bắt đầu tùy chọn">×</button>
+            <div class="report-toolbar-main">
+              <div class="report-toolbar-controls">
+                <select id="range" aria-label="Khoảng thời gian báo cáo">
+                  <option value="7">7 ngày gần nhất</option>
+                  <option value="28">28 ngày gần nhất</option>
+                  <option value="90">90 ngày gần nhất</option>
+                  <option value="custom">Tùy chỉnh</option>
+                </select>
+                <select id="report-device-filter" aria-label="Lọc báo cáo theo thiết bị">
+                  <option value="">Tất cả thiết bị của con</option>
+                </select>
+                <div id="report-custom-start-wrap" class="report-custom-date" hidden>
+                  <label class="report-date-label" for="report-start">Từ ngày</label>
+                  <div class="vi-picker-field vi-picker-field-compact">
+                    <input id="report-start" type="text" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="dd/mm/yyyy" aria-label="Từ ngày (dd/mm/yyyy)">
+                    <button type="button" id="report-start-trigger" class="vi-picker-btn" aria-label="Chọn ngày bắt đầu từ lịch">
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                    </button>
+                  </div>
+                  <label class="report-date-label" for="report-custom-days">Khoảng thời gian</label>
+                  <select id="report-custom-days" aria-label="Khoảng thời gian tùy chỉnh">
+                    <option value="7">7 ngày</option>
+                    <option value="28">28 ngày</option>
+                  </select>
+                  <button type="button" id="apply-report-custom-btn" class="btn-secondary btn-sm">Áp dụng</button>
+                </div>
+                <span id="report-range-summary" class="report-range-summary muted"></span>
               </div>
-              <span id="report-range-summary" class="report-range-summary muted"></span>
+              <span id="report-sync-meta" class="report-sync-meta muted"></span>
             </div>
-            <span id="report-sync-meta" class="report-sync-meta muted"></span>
+            <p id="report-filter-error" class="report-filter-error" role="alert" aria-live="polite" hidden></p>
           </div>
 
           <div class="subnav-tabs" role="tablist" aria-label="Chế độ xem báo cáo hoạt động" data-subnav="reports">
@@ -655,7 +708,6 @@
             <div class="section-head">
               <div>
                 <h2>Lịch sử thay đổi quy tắc</h2>
-                <p class="section-sub">Con cũng có thể xem lịch sử này trong Góc của con.</p>
               </div>
               <select id="audit-action-filter" aria-label="Lọc loại thay đổi trong nhật ký" style="min-width:200px;height:36px;padding:5px 10px;">
                 <option value="">Tất cả thay đổi</option>

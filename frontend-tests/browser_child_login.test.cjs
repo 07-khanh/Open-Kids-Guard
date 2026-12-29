@@ -92,6 +92,7 @@ test('all dashboard ES module imports resolve to real exported symbols on disk',
         'parent-app/onboarding-guide.js',
         'backend/app/assets/v1-api.js',
         'backend/app/assets/v1-reports.js',
+        'backend/app/assets/vi-datetime.js',
         'backend/app/assets/ogk-terminology.js',
         'backend/app/assets/qr-svg.js',
     ];

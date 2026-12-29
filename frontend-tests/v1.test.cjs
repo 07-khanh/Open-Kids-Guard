@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '..');
 const apiURL = pathToFileURL(path.join(root, 'backend/app/assets/v1-api.js')).href;
 const qrURL = pathToFileURL(path.join(root, 'backend/app/assets/qr-svg.js')).href;
 const reportsURL = pathToFileURL(path.join(root, 'backend/app/assets/v1-reports.js')).href;
+const viDateTimeURL = pathToFileURL(path.join(root, 'backend/app/assets/vi-datetime.js')).href;
 const termsURL = pathToFileURL(path.join(root, 'backend/app/assets/ogk-terminology.js')).href;
 async function moduleAt(relative) {
     let code = await fs.readFile(path.join(root, relative), 'utf8');
@@ -16,6 +17,8 @@ async function moduleAt(relative) {
         .replaceAll("'./v1-api.js'", JSON.stringify(apiURL))
         .replaceAll("'/assets/qr-svg.js'", JSON.stringify(qrURL))
         .replaceAll("'/assets/v1-reports.js'", JSON.stringify(reportsURL))
+        .replaceAll("'/assets/vi-datetime.js'", JSON.stringify(viDateTimeURL))
+        .replaceAll("'./vi-datetime.js'", JSON.stringify(viDateTimeURL))
         .replaceAll("'/assets/ogk-terminology.js'", JSON.stringify(termsURL))
         .replaceAll("'./ogk-terminology.js'", JSON.stringify(termsURL));
     // Resolve local sibling imports (e.g. ./device-status.js, ./onboarding-guide.js) recursively as data URLs
@@ -28,6 +31,8 @@ async function moduleAt(relative) {
             .replaceAll("'./v1-api.js'", JSON.stringify(apiURL))
             .replaceAll("'/assets/qr-svg.js'", JSON.stringify(qrURL))
             .replaceAll("'/assets/v1-reports.js'", JSON.stringify(reportsURL))
+            .replaceAll("'/assets/vi-datetime.js'", JSON.stringify(viDateTimeURL))
+            .replaceAll("'./vi-datetime.js'", JSON.stringify(viDateTimeURL))
             .replaceAll("'/assets/ogk-terminology.js'", JSON.stringify(termsURL))
             .replaceAll("'./ogk-terminology.js'", JSON.stringify(termsURL));
         const subDataUrl = 'data:text/javascript;base64,' + Buffer.from(subCode).toString('base64');
@@ -2506,6 +2511,188 @@ test('Phase 5A Step 3 (P5-P1-08 & P5-P2-06): ProcessName parity, error tab routi
 
     const childScript = await fs.readFile(path.join(root, 'child-app/v1.js'), 'utf8');
     assert.match(childScript, /latestBlockedDomains = \[\];\s*latestBlockedApps = \[\];/);
+});
+
+test('Phase 5A Step 3.1: Vietnamese date/time parsing, household timezone, 90-day report boundaries, schedule exception validation, unified disclosures, and expandable audit rows', async () => {
+    dom();
+    const dt = await moduleAt('backend/app/assets/vi-datetime.js');
+    const {renderAuditHistory, renderOverview} = await moduleAt('parent-app/parent-views.js');
+
+    // 1. Strict dd/mm/yyyy parsing (never swapped to mm/dd/yyyy)
+    const june5 = dt.parseViDate('05/06/2026');
+    assert.equal(june5.ok, true);
+    assert.equal(june5.iso, '2026-06-05');
+    assert.equal(june5.day, 5);
+    assert.equal(june5.month, 6);
+
+    const june13 = dt.parseViDate('13/06/2026');
+    assert.equal(june13.ok, true);
+    assert.equal(june13.iso, '2026-06-13');
+
+    // Invalid calendar dates & leap-year checks
+    assert.equal(dt.parseViDate('31/02/2026').ok, false);
+    assert.equal(dt.parseViDate('29/02/2025').ok, false);
+    assert.equal(dt.parseViDate('29/02/2026').ok, false);
+    assert.equal(dt.parseViDate('29/02/2100').ok, false);
+    assert.equal(dt.parseViDate('29/02/2024').ok, true);
+    assert.equal(dt.parseViDate('29/02/2024').iso, '2024-02-29');
+    assert.equal(dt.parseViDate('29/02/2028').ok, true);
+    assert.equal(dt.parseViDate('31/04/2026').ok, false);
+    assert.equal(dt.parseViDate('05/06').ok, false); // incomplete typing
+
+    // Month & year rollover
+    assert.equal(dt.addDaysIso('2026-01-31', 1), '2026-02-01');
+    assert.equal(dt.addDaysIso('2026-12-31', 1), '2027-01-01');
+    assert.equal(dt.addDaysIso('2026-01-01', -1), '2025-12-31');
+    assert.equal(dt.addDaysIso('2026-03-01', -1), '2026-02-28');
+    assert.equal(dt.addDaysIso('2024-03-01', -1), '2024-02-29');
+
+    // 2. Household timezone vs UTC / browser timezone (fixed instant: 2026-12-28T20:30:00Z = 29/12/2026 03:30 in Asia/Ho_Chi_Minh, 28/12/2026 15:30 in America/New_York)
+    const fixedInstant = new Date('2026-12-28T20:30:00Z');
+    assert.equal(dt.getTodayInTimeZone('Asia/Ho_Chi_Minh', fixedInstant), '2026-12-29');
+    assert.equal(dt.getTodayInTimeZone('America/New_York', fixedInstant), '2026-12-28');
+    assert.equal(dt.getTodayInTimeZone('UTC', fixedInstant), '2026-12-28');
+
+    // Strictly 24-hour dd/mm/yyyy, HH:mm across both locales (never AM/PM)
+    assert.equal(dt.formatDateTimeInTimeZone(fixedInstant.toISOString(), 'Asia/Ho_Chi_Minh'), '29/12/2026, 03:30');
+    assert.equal(dt.formatDateTimeInTimeZone(fixedInstant.toISOString(), 'America/New_York'), '28/12/2026, 15:30');
+    assert.doesNotMatch(dt.formatDateTimeInTimeZone(fixedInstant.toISOString(), 'America/New_York'), /AM|PM/i);
+
+    // 24-hour time parser rejects AM/PM & invalid hours
+    assert.equal(dt.parseViTime24('21:30').ok, true);
+    assert.equal(dt.parseViTime24('00:00').ok, true);
+    assert.equal(dt.parseViTime24('23:59').ok, true);
+    assert.equal(dt.parseViTime24('24:00').ok, false);
+    assert.equal(dt.parseViTime24('09:30 PM').ok, false);
+    assert.equal(dt.parseViTime24('12:60').ok, false);
+
+    // 3. Report custom range 90-day boundary validation (today = 2026-12-29; earliest = 2026-10-01)
+    const todayIso = '2026-12-29';
+    assert.equal(dt.addDaysIso(todayIso, -89), '2026-10-01');
+    // 7-day range: valid 01/10/2026 .. 23/12/2026
+    assert.equal(dt.validateReportCustomRange({startText: '01/10/2026', days: 7, todayIso}).ok, true);
+    assert.equal(dt.validateReportCustomRange({startText: '23/12/2026', days: 7, todayIso}).ok, true);
+    assert.equal(dt.validateReportCustomRange({startText: '30/09/2026', days: 7, todayIso}).ok, false);
+    assert.equal(dt.validateReportCustomRange({startText: '24/12/2026', days: 7, todayIso}).ok, false);
+    assert.equal(dt.validateReportCustomRange({startText: '29/12/2026', days: 7, todayIso}).ok, false);
+    // 28-day range: valid 01/10/2026 .. 02/12/2026
+    assert.equal(dt.validateReportCustomRange({startText: '01/10/2026', days: 28, todayIso}).ok, true);
+    assert.equal(dt.validateReportCustomRange({startText: '02/12/2026', days: 28, todayIso}).ok, true);
+    assert.equal(dt.validateReportCustomRange({startText: '03/12/2026', days: 28, todayIso}).ok, false);
+    // 90-day custom disallowed (only preset)
+    assert.equal(dt.validateReportCustomRange({startText: '01/10/2026', days: 90, todayIso}).ok, false);
+
+    // 4. Schedule exception timezone-accurate ISO conversion & future/7-day validation
+    const nowFixed = new Date('2026-12-29T10:00:00Z'); // 17:00 in Asia/Ho_Chi_Minh
+    const validExc = dt.validateScheduleException({
+        dateText: '29/12/2026',
+        timeText: '21:30',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        now: nowFixed,
+    });
+    assert.equal(validExc.ok, true);
+    assert.equal(validExc.expiresAtIso, '2026-12-29T14:30:00.000Z'); // 21:30 UTC+7 = 14:30Z
+
+    // Different timezone (America/New_York UTC-5 in winter): 29/12/2026 12:00 EST = 17:00Z
+    const nyExc = dt.validateScheduleException({
+        dateText: '29/12/2026',
+        timeText: '12:00',
+        timeZone: 'America/New_York',
+        now: nowFixed,
+    });
+    assert.equal(nyExc.ok, true);
+    assert.equal(nyExc.expiresAtIso, '2026-12-29T17:00:00.000Z');
+
+    // Past & >7-day rejected
+    assert.equal(dt.validateScheduleException({dateText: '29/12/2026', timeText: '16:59', timeZone: 'Asia/Ho_Chi_Minh', now: nowFixed}).ok, false);
+    assert.equal(dt.validateScheduleException({dateText: '29/12/2026', timeText: '17:00', timeZone: 'Asia/Ho_Chi_Minh', now: nowFixed}).ok, false);
+    assert.equal(dt.validateScheduleException({dateText: '05/01/2027', timeText: '17:00', timeZone: 'Asia/Ho_Chi_Minh', now: nowFixed}).ok, true);
+    assert.equal(dt.validateScheduleException({dateText: '05/01/2027', timeText: '17:01', timeZone: 'Asia/Ho_Chi_Minh', now: nowFixed}).ok, false);
+
+    // 5. Expandable audit rows: no repeated "Chi tiết kỹ thuật" in collapsed summary, chevron only when expandable, preserves open state across background refresh
+    const auditBox = new Element('div');
+    auditBox.dataset = {};
+    const sampleAudit = [
+        {
+            id: 'aud-1',
+            ts: '2026-12-29T10:00:00Z',
+            action: 'policy_changed',
+            actor: {role: 'parent'},
+            source_ip: '192.168.64.1',
+            before: {policy_version: 1, weekday_seconds: 3600},
+            after: {policy_version: 2, weekday_seconds: 5400, device_id: 'dev-1'},
+        },
+    ];
+    renderAuditHistory(auditBox, sampleAudit, {childName: 'An', devices: [{id: 'dev-1', name: 'PC'}], timeZone: 'Asia/Ho_Chi_Minh'});
+    const walk = n => [n, ...(n.childNodes || []).flatMap(c => typeof c === 'string' ? [] : walk(c))];
+    const detailsEls = walk(auditBox).filter(n => n.tag === 'details');
+    assert.equal(detailsEls.length, 1);
+    const summaryEl = detailsEls[0].childNodes.find(n => n.tag === 'summary');
+    assert.doesNotMatch(summaryEl.textContent, /Chi tiết kỹ thuật/, 'collapsed summary must not repeat Chi tiết kỹ thuật');
+    assert.ok(walk(summaryEl).some(n => n.attributes?.class === 'audit-row-chevron'));
+    assert.match(summaryEl.textContent, /29\/12\/2026, 17:00/);
+    const bodyEl = detailsEls[0].childNodes.find(n => n.attributes?.class === 'audit-row-body');
+    assert.match(bodyEl.textContent, /Chi tiết kỹ thuật/);
+    assert.match(bodyEl.textContent, /192\.168\.64\.1/);
+
+    // Simulate user expanding row, then background re-render in same context -> open state preserved
+    detailsEls[0].open = true;
+    auditBox.querySelectorAll = () => detailsEls;
+    renderAuditHistory(auditBox, sampleAudit, {childName: 'An', devices: [{id: 'dev-1', name: 'PC'}], timeZone: 'Asia/Ho_Chi_Minh'});
+    const reRendered = walk(auditBox).filter(n => n.tag === 'details');
+    assert.equal(reRendered[0].attributes.open, '');
+
+    // Switching context (different child or filter) resets open state
+    auditBox.querySelectorAll = () => reRendered;
+    reRendered[0].open = true;
+    renderAuditHistory(auditBox, sampleAudit, {childName: 'Minh', devices: [{id: 'dev-1', name: 'PC'}], timeZone: 'Asia/Ho_Chi_Minh'});
+    const afterSwitch = walk(auditBox).filter(n => n.tag === 'details');
+    assert.equal(afterSwitch[0].attributes.open, undefined);
+
+    // 6. Overview shows active applied schedule exception concisely when provided
+    const quotaCards = new Element('div');
+    renderOverview({
+        onboardingEl: new Element('div'),
+        offlineBannerEl: new Element('div'),
+        activeContentEl: new Element('div'),
+        quickControlsEl: new Element('div'),
+        contextSubEl: new Element('div'),
+        quotaCardsEl: quotaCards,
+        policyPillEl: new Element('div'),
+        chartCardEl: new Element('div'),
+        appsCardEl: new Element('div'),
+        requestsCardEl: new Element('div'),
+        childrenCount: 1,
+        childName: 'An',
+        devices: [{id: 'd1', name: 'PC', last_seen: Date.now() / 1000}],
+        report: {days: 7, has_telemetry: true, daily: [], top_apps: []},
+        requests: [],
+        selectedDevice: {id: 'd1', name: 'PC', last_seen: Date.now() / 1000},
+        policyEnvelope: {published: true, policy: {policy_version: 1}},
+        activeScheduleExceptionUntil: '2026-12-29T14:30:00Z',
+        timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    assert.match(quotaCards.textContent, /Ngoài lịch đến 29\/12\/2026, 21:30/);
+
+    // 7. HTML, CSS & script invariants for Step 3.1
+    const parentHtml = await fs.readFile(path.join(root, 'parent-app/index.html'), 'utf8');
+    assert.doesNotMatch(parentHtml, /type="date"|type="datetime-local"/, 'Parent Web must not use locale-dependent native date/datetime-local inputs');
+    assert.doesNotMatch(parentHtml, /Con cũng có thể xem lịch sử này trong Góc của con\./);
+    assert.match(parentHtml, /id="open-exception-modal-btn"/);
+    assert.match(parentHtml, /id="exception-modal-backdrop"/);
+    assert.match(parentHtml, /Giới hạn thời gian mỗi ngày vẫn áp dụng\./);
+    assert.match(parentHtml, /<option value="custom">Tùy chỉnh<\/option>/);
+    assert.match(parentHtml, /id="apply-report-custom-btn"/);
+
+    const parentCss = await fs.readFile(path.join(root, 'backend/app/assets/v1.css'), 'utf8');
+    assert.match(parentCss, /\.quick-actions-grid\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*repeat\(4,/);
+    assert.match(parentCss, /\.rule-details\s*>\s*summary\s*\{[^}]*color:\s*var\(--ink-muted\);/);
+    assert.match(parentCss, /\.tech-details\s+summary\s*\{[^}]*color:\s*var\(--ink-muted\);/);
+
+    const parentScript = await fs.readFile(path.join(root, 'parent-app/script.js'), 'utf8');
+    assert.match(parentScript, /if \(exceptionSubmitting\) return;/);
+    assert.match(parentScript, /if \(status\?\.getAttribute\('data-state'\) === 'error'\)/);
+    assert.match(parentScript, /const activeReport = lastFilteredReportError \? null : \(latestFilteredReport \|\| latestReport\);/);
 });
 
 

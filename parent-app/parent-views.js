@@ -51,8 +51,8 @@ export function formatMinutesText(seconds) {
     return hrs > 0 ? (mins > 0 ? `${hrs} giờ ${mins} phút` : `${hrs} giờ`) : `${Math.round(total / 60)} phút`;
 }
 
-export function formatTimestamp(value) {
-    return formatViDateTime(value);
+export function formatTimestamp(value, timeZone) {
+    return formatViDateTime(value, timeZone);
 }
 
 function createDesktopSvg() {
@@ -392,6 +392,8 @@ export function renderOverview({
     requests,
     selectedDevice,
     policyEnvelope,
+    activeScheduleExceptionUntil = null,
+    timeZone = undefined,
     loading = false,
     onJumpTab,
     onStartBinding,
@@ -557,8 +559,11 @@ export function renderOverview({
             );
             if (conn.state !== 'online') {
                 devCard.append(node('p', selectedDevice?.last_seen
-                    ? `Kết nối gần nhất: ${formatTimestamp(selectedDevice.last_seen)}`
+                    ? `Kết nối gần nhất: ${formatTimestamp(selectedDevice.last_seen, timeZone)}`
                     : 'Chưa kết nối lần đầu.', {class: 'kpi-meta'}));
+            }
+            if (activeScheduleExceptionUntil) {
+                devCard.append(node('p', `Ngoài lịch đến ${formatTimestamp(activeScheduleExceptionUntil, timeZone)}`, {class: 'kpi-meta'}));
             }
             quotaCardsEl.append(devCard);
 
@@ -1237,7 +1242,7 @@ export function renderUnifiedRequestsInbox(container, {
                     );
                     replyBox.append(targetBar);
                 }
-                replyBox.append(node('p', 'Yêu cầu ngoài khung giờ lịch tuần. Dùng mục Thiết bị để cấp ngoại lệ lịch tạm thời nếu cần, rồi phản hồi hoặc từ chối tại đây.', {class: 'muted', style: 'margin:0;font-size:12.5px;'}));
+                replyBox.append(node('p', 'Yêu cầu ngoài khung giờ lịch tuần. Dùng nút Cho phép ngoài lịch trong mục Tổng quan để cấp ngoại lệ tạm thời nếu cần, rồi phản hồi hoặc từ chối tại đây.', {class: 'muted', style: 'margin:0;font-size:12.5px;'}));
             } else if (wk === 'app') {
                 const inventoryForDevice = (!row.device_id || !selectedDeviceId || row.device_id === selectedDeviceId)
                     ? (deviceApps || [])
@@ -1613,7 +1618,7 @@ export function renderEnrollmentRecords(container, auditRows, {devices = [], chi
     ));
 }
 
-export function renderCommandHistoryTable(container, rows) {
+export function renderCommandHistoryTable(container, rows, {timeZone} = {}) {
     container.replaceChildren();
     if (!rows || !rows.length) {
         container.append(node('p', 'Chưa có lệnh điều khiển nào.', {class: 'empty-state-compact'}));
@@ -1624,14 +1629,26 @@ export function renderCommandHistoryTable(container, rows) {
         ['Thao tác', 'Hạn thực thi', 'Trạng thái'],
         ordered.map(row => [
             formatCommandAction(row.command.action),
-            row.command.expires_at ? formatTimestamp(row.command.expires_at) : '—',
+            row.command.expires_at ? formatTimestamp(row.command.expires_at, timeZone) : '—',
             renderCommandBadge(row),
         ]),
     ));
 }
 
-/** 7. HUMAN-READABLE STRUCTURED AUDIT HISTORY RENDERER */
-export function renderAuditHistory(container, auditRows, {actionFilter = '', childName = '', devices = []} = {}) {
+/** 7. HUMAN-READABLE STRUCTURED AUDIT HISTORY RENDERER (Expandable rows, preserves open state) */
+export function renderAuditHistory(container, auditRows, {actionFilter = '', childName = '', devices = [], timeZone} = {}) {
+    const contextKey = `${childName || ''}|${actionFilter || ''}`;
+    const openKeys = new Set();
+    const sameContext = container?.dataset?.auditContext === contextKey;
+    if (sameContext && typeof container.querySelectorAll === 'function') {
+        for (const el of container.querySelectorAll('details[data-audit-key]')) {
+            if (el.open || (typeof el.hasAttribute === 'function' && el.hasAttribute('open'))) {
+                const k = el.getAttribute?.('data-audit-key') || el.attributes?.['data-audit-key'];
+                if (k) openKeys.add(k);
+            }
+        }
+    }
+    if (container?.dataset) container.dataset.auditContext = contextKey;
     container.replaceChildren();
     const filtered = [...(auditRows || [])].reverse().filter(row => {
         if (!actionFilter) return true;
@@ -1652,29 +1669,96 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
     };
 
     const list = node('div', undefined, {class: 'audit-timeline'});
-    for (const row of filtered) {
+    filtered.forEach((row, idx) => {
         const info = describeAuditEntry(row, {deviceLabelFn});
-        const item = node('article', undefined, {class: 'audit-timeline-item'});
-        const head = node('div', undefined, {class: 'audit-item-head'});
-        head.append(
-            node('strong', info.title, {class: 'audit-timeline-title'}),
-            node('span', info.timeLabel, {class: 'muted', style: 'font-size:12px;'}),
-        );
-
+        const formattedTime = row.ts ? formatTimestamp(row.ts, timeZone) : info.timeLabel;
         const targetDev = info.deviceId ? deviceLabelFn(info.deviceId) : '';
         const targetScope = targetDev && childName && targetDev.toLowerCase().includes(childName.trim().toLowerCase())
             ? targetDev
             : `${childName || 'Hồ sơ của con'}${targetDev ? ` · ${targetDev}` : ''}`;
-        const meta = node('div', `${info.actorLabel} · ${targetScope}`, {class: 'audit-item-meta'});
 
-        item.append(head);
-        if (info.summary && info.summary !== info.title) {
-            item.append(node('p', info.summary, {class: 'audit-timeline-summary'}));
+        const techEntries = [];
+        if (info.sourceIp && info.sourceIp !== '—') techEntries.push(['Địa chỉ IP nguồn', info.sourceIp]);
+        if (formattedTime) techEntries.push(['Thời gian ghi nhận', formattedTime]);
+        if (info.version != null) {
+            techEntries.push(['Phiên bản quy tắc', info.prevVersion != null ? `v${info.prevVersion} → v${info.version}` : `v${info.version}`]);
         }
-        item.append(meta);
+        if (info.deviceId) techEntries.push(['Mã thiết bị', info.deviceId]);
 
-        const showDetailedChanges = info.items.length > 1 || (info.items.length === 1 && !info.selfEvident);
-        if (showDetailedChanges) {
+        const hasMultiChanges = info.items.length > 1;
+        const hasSingleChange = info.items.length === 1 && !info.selfEvident;
+        const hasExpandable = techEntries.length > 0 || hasMultiChanges;
+
+        const buildHeaderContent = ({withChevron = false} = {}) => {
+            const top = node('div', undefined, {class: 'audit-row-top'});
+            const main = node('div', undefined, {class: 'audit-row-main'});
+            main.append(node('strong', info.title, {class: 'audit-timeline-title'}));
+            if (info.summary && info.summary !== info.title) {
+                main.append(node('p', info.summary, {class: 'audit-timeline-summary'}));
+            }
+            main.append(node('div', `${info.actorLabel} · ${targetScope}`, {class: 'audit-item-meta'}));
+
+            if (hasSingleChange) {
+                const change = info.items[0];
+                const line = node('div', undefined, {class: 'audit-change-row audit-change-inline'});
+                line.append(node('span', change.label, {class: 'audit-change-label'}));
+                const vals = node('div', undefined, {class: 'audit-change-values'});
+                if (change.before) {
+                    vals.append(
+                        node('span', change.before, {class: 'audit-val-before'}),
+                        node('span', '→', {class: 'audit-val-arrow', 'aria-hidden': 'true'}),
+                    );
+                }
+                vals.append(node('span', change.after, {class: 'audit-val-after'}));
+                line.append(vals);
+                main.append(line);
+            }
+
+            const right = node('div', undefined, {class: 'audit-row-right'});
+            right.append(node('span', formattedTime, {class: 'audit-row-time muted'}));
+            if (withChevron) {
+                const chev = node('span', '', {class: 'audit-row-chevron', 'aria-hidden': 'true'});
+                if (typeof document.createElementNS === 'function') {
+                    const ns = 'http://www.w3.org/2000/svg';
+                    const svg = document.createElementNS(ns, 'svg');
+                    svg.setAttribute('viewBox', '0 0 24 24');
+                    svg.setAttribute('width', '15');
+                    svg.setAttribute('height', '15');
+                    svg.setAttribute('fill', 'none');
+                    svg.setAttribute('stroke', 'currentColor');
+                    svg.setAttribute('stroke-width', '2');
+                    svg.setAttribute('stroke-linecap', 'round');
+                    svg.setAttribute('stroke-linejoin', 'round');
+                    const poly = document.createElementNS(ns, 'polyline');
+                    poly.setAttribute('points', '6 9 12 15 18 9');
+                    svg.append(poly);
+                    chev.append(svg);
+                } else {
+                    chev.textContent = '▾';
+                }
+                right.append(chev);
+            }
+            top.append(main, right);
+            return top;
+        };
+
+        if (!hasExpandable) {
+            const plain = node('article', undefined, {class: 'audit-timeline-item audit-timeline-static'});
+            plain.append(buildHeaderContent({withChevron: false}));
+            list.append(plain);
+            return;
+        }
+
+        const recordKey = String(row.id || `${row.ts ?? ''}:${row.action || ''}:${info.deviceId || ''}:${info.version ?? ''}:${idx}`);
+        const detailsAttrs = {class: 'audit-row-details', 'data-audit-key': recordKey};
+        if (openKeys.has(recordKey)) detailsAttrs.open = '';
+        const details = node('details', undefined, detailsAttrs);
+        const summary = node('summary', undefined, {class: 'audit-row-summary'});
+        summary.append(buildHeaderContent({withChevron: true}));
+        details.append(summary);
+
+        const body = node('div', undefined, {class: 'audit-row-body'});
+        if (hasMultiChanges) {
             const changesWrap = node('div', undefined, {class: 'audit-changes-list'});
             for (const change of info.items) {
                 const line = node('div', undefined, {class: 'audit-change-row'});
@@ -1690,38 +1774,22 @@ export function renderAuditHistory(container, auditRows, {actionFilter = '', chi
                 line.append(vals);
                 changesWrap.append(line);
             }
-            if (info.items.length > 1) {
-                const multiDetails = node('details', undefined, {class: 'rule-details audit-changes-details'});
-                multiDetails.append(
-                    node('summary', `Xem chi tiết ${info.items.length} thay đổi`),
-                    changesWrap,
-                );
-                item.append(multiDetails);
-            } else {
-                item.append(changesWrap);
+            body.append(changesWrap);
+        }
+
+        if (techEntries.length) {
+            const techTitle = node('div', 'Chi tiết kỹ thuật', {class: 'audit-tech-heading'});
+            const techGrid = node('div', undefined, {class: 'device-tech-rows'});
+            for (const [k, v] of techEntries) {
+                const r = node('div', undefined, {class: 'device-tech-row'});
+                r.append(node('span', k, {class: 'muted'}), node('code', String(v || '—')));
+                techGrid.append(r);
             }
+            body.append(techTitle, techGrid);
         }
 
-        const details = node('details', undefined, {class: 'rule-details audit-tech-details'});
-        details.append(node('summary', 'Chi tiết kỹ thuật'));
-        const techGrid = node('div', undefined, {class: 'device-tech-rows'});
-        const addDetail = (k, v) => {
-            const r = node('div', undefined, {class: 'device-tech-row'});
-            r.append(node('span', k, {class: 'muted'}), node('code', String(v || '—')));
-            techGrid.append(r);
-        };
-        addDetail('Địa chỉ IP nguồn', info.sourceIp);
-        addDetail('Thời gian ghi nhận', info.timeLabel);
-        if (info.version != null) {
-            addDetail('Phiên bản quy tắc', info.prevVersion != null ? `v${info.prevVersion} → v${info.version}` : `v${info.version}`);
-        }
-        if (info.deviceId) {
-            addDetail('Mã thiết bị', info.deviceId);
-        }
-        details.append(techGrid);
-        item.append(details);
-
-        list.append(item);
-    }
+        details.append(body);
+        list.append(details);
+    });
     container.append(list);
 }

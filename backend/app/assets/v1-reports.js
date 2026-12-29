@@ -1,5 +1,12 @@
 import {node, table, pages} from './v1-api.js';
 import {OGK_TERMS} from './ogk-terminology.js';
+import {
+    DEFAULT_HOUSEHOLD_TZ,
+    addDaysIso,
+    formatDateTimeInTimeZone,
+    formatIsoToViDate,
+    getTodayInTimeZone,
+} from './vi-datetime.js';
 
 const minutes = seconds => (seconds / 60).toFixed(1);
 
@@ -32,24 +39,18 @@ export function formatDurationHuman(seconds, {showSecondsUnderMinute = false} = 
 
 export function formatViDate(isoDay) {
     if (!isoDay) return '—';
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(isoDay));
-    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
-    return String(isoDay);
+    const formatted = formatIsoToViDate(String(isoDay).slice(0, 10));
+    return formatted || String(isoDay);
 }
 
-export function reportStartBounds(days, todayIso) {
+export function reportStartBounds(days, todayIso, tzName = DEFAULT_HOUSEHOLD_TZ) {
     const rangeDays = Math.max(1, Math.min(90, Math.round(Number(days) || 7)));
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(todayIso || ''));
-    const baseUtc = m
-        ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
-        : new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
-    const shift = deltaDays => {
-        const d = new Date(baseUtc.getTime() + deltaDays * 86400000);
-        return d.toISOString().slice(0, 10);
-    };
+    const resolvedToday = /^(\d{4})-(\d{2})-(\d{2})$/.test(String(todayIso || ''))
+        ? String(todayIso).slice(0, 10)
+        : getTodayInTimeZone(tzName);
     return {
-        min: shift(-89),
-        max: shift(-(rangeDays - 1)),
+        min: addDaysIso(resolvedToday, -89),
+        max: addDaysIso(resolvedToday, -(rangeDays - 1)),
     };
 }
 
@@ -60,20 +61,9 @@ export function formatViShortDate(isoDay) {
     return String(isoDay);
 }
 
-export function formatViDateTime(value) {
+export function formatViDateTime(value, tzName = DEFAULT_HOUSEHOLD_TZ) {
     if (!value) return OGK_TERMS.dataStates.notRecorded;
-    try {
-        const d = new Date(typeof value === 'number' ? value * 1000 : value);
-        if (Number.isNaN(d.getTime())) return OGK_TERMS.dataStates.notRecorded;
-        const dd = String(d.getDate()).padStart(2, '0');
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const yyyy = d.getFullYear();
-        const hh = String(d.getHours()).padStart(2, '0');
-        const min = String(d.getMinutes()).padStart(2, '0');
-        return `${dd}/${mm}/${yyyy}, ${hh}:${min}`;
-    } catch {
-        return OGK_TERMS.dataStates.notRecorded;
-    }
+    return formatDateTimeInTimeZone(value, tzName) || OGK_TERMS.dataStates.notRecorded;
 }
 
 const KNOWN_APPS = {

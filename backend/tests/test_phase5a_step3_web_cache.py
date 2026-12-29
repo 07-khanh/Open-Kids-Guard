@@ -153,3 +153,69 @@ def test_p5_p1_08_policy_rejects_invalid_exe_names(server, invalid_name):
     }
     res = client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=payload, headers=parent)
     assert res.status_code == 422, f'{invalid_name!r} should be rejected with 422, got {res.status_code}'
+
+
+def test_p5_step3_1_report_boundaries_and_vi_datetime_asset(server, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from app.services import core
+
+    client, _sessions, ids = server
+    zone = ZoneInfo('Asia/Ho_Chi_Minh')
+    # Fixed instant: 2026-12-28 20:30 UTC == 2026-12-29 03:30 Asia/Ho_Chi_Minh
+    # (UTC date is Dec 28 while household date is Dec 29 — tests UTC-vs-household mismatch!)
+    fixed_now = datetime(2026, 12, 28, 20, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(core, 'stamp', lambda: fixed_now)
+
+    parent = login(client)
+    tokens, _ = enroll(client, ids, parent)
+    pol = {
+        **policy_data(ids, tokens, version=1),
+        'timezone': 'Asia/Ho_Chi_Minh',
+        'issued_at': fixed_now.isoformat(),
+        'expires_at': (fixed_now + timedelta(days=7)).isoformat(),
+    }
+    assert client.put(f'/api/v1/devices/{tokens["device_id"]}/policy', json=pol, headers=parent).status_code == 200
+    child_id = ids['child']
+
+    # Valid preset windows: 7, 28, 90 days
+    for days in (7, 28, 90):
+        res = client.get(f'/api/v1/children/{child_id}/reports?days={days}', headers=parent)
+        assert res.status_code == 200, res.text
+        assert res.json()['daily'][-1]['day'] == '2026-12-29'
+
+    # Exact 90-day boundaries for 7-day & 28-day custom windows on household day 2026-12-29
+    for days, start_ok, start_too_old, start_too_new in (
+        (7, '2026-10-01', '2026-09-30', '2026-12-24'),
+        (7, '2026-12-23', '2026-09-30', '2026-12-29'),
+        (28, '2026-10-01', '2026-09-30', '2026-12-03'),
+        (28, '2026-12-02', '2026-09-30', '2026-12-29'),
+    ):
+        assert client.get(f'/api/v1/children/{child_id}/reports?days={days}&start={start_ok}', headers=parent).status_code == 200
+        assert client.get(f'/api/v1/children/{child_id}/reports?days={days}&start={start_too_old}', headers=parent).status_code == 422
+        assert client.get(f'/api/v1/children/{child_id}/reports?days={days}&start={start_too_new}', headers=parent).status_code == 422
+
+    # Schedule exception exact 7-day boundary in household timezone
+    ok_exp = (fixed_now + timedelta(days=7)).isoformat()
+    too_far_exp = (fixed_now + timedelta(days=7, minutes=1)).isoformat()
+    past_exp = (fixed_now - timedelta(minutes=1)).isoformat()
+    assert client.post(
+        f'/api/v1/devices/{tokens["device_id"]}/commands',
+        json={'action': 'schedule_exception', 'expires_at': ok_exp},
+        headers=parent,
+    ).status_code == 200
+    assert client.post(
+        f'/api/v1/devices/{tokens["device_id"]}/commands',
+        json={'action': 'schedule_exception', 'expires_at': too_far_exp},
+        headers=parent,
+    ).status_code == 422
+    assert client.post(
+        f'/api/v1/devices/{tokens["device_id"]}/commands',
+        json={'action': 'schedule_exception', 'expires_at': past_exp},
+        headers=parent,
+    ).status_code == 422
+
+    # Shared offline vi-datetime.js asset served cleanly with no-store
+    asset = client.get('/assets/vi-datetime.js')
+    assert asset.status_code == 200
+    _assert_no_store(asset, 'GET /assets/vi-datetime.js')
+

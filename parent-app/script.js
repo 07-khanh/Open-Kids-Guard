@@ -1,5 +1,16 @@
 import {API, isStaleSessionError, node, pages} from '/assets/v1-api.js';
 import {formatViDate, reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
+import {
+    DEFAULT_HOUSEHOLD_TZ,
+    addDaysIso,
+    attachViDatePicker,
+    attachViTimePicker,
+    defaultExceptionDateTime,
+    formatIsoToViDate,
+    getTodayInTimeZone,
+    validateReportCustomRange,
+    validateScheduleException,
+} from '/assets/vi-datetime.js';
 import {PolicyEditor, PROCESS_NAME_RE} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {
@@ -58,10 +69,12 @@ const topbarRequestsBtn = document.querySelector('#topbar-requests-btn');
 const reportsViewEl = document.querySelector('#reports-view');
 const reportRangeEl = document.querySelector('#range');
 const reportStartEl = document.querySelector('#report-start');
+const reportStartTriggerEl = document.querySelector('#report-start-trigger');
+const reportCustomDaysEl = document.querySelector('#report-custom-days');
+const applyReportCustomBtn = document.querySelector('#apply-report-custom-btn');
 const reportDeviceFilterEl = document.querySelector('#report-device-filter');
-const toggleCustomStartBtn = document.querySelector('#toggle-custom-start-btn');
 const reportCustomStartWrap = document.querySelector('#report-custom-start-wrap');
-const clearReportStartBtn = document.querySelector('#clear-report-start-btn');
+const reportFilterErrorEl = document.querySelector('#report-filter-error');
 const reportRangeSummaryEl = document.querySelector('#report-range-summary');
 const reportSyncMetaEl = document.querySelector('#report-sync-meta');
 const devicesListEl = document.querySelector('#devices-list');
@@ -101,8 +114,17 @@ const pinModalChildUrl = document.querySelector('#pin-modal-child-url');
 const pinModalCopyUrl = document.querySelector('#pin-modal-copy-url');
 const pinModalDone = document.querySelector('#pin-modal-done');
 const pinModalEditAgain = document.querySelector('#pin-modal-edit-again');
-const toggleExceptionBtn = document.querySelector('#toggle-exception-btn');
-const exceptionDrawer = document.querySelector('#exception-drawer');
+const openExceptionModalBtn = document.querySelector('#open-exception-modal-btn');
+const exceptionModalBackdrop = document.querySelector('#exception-modal-backdrop');
+const exceptionModalClose = document.querySelector('#exception-modal-close');
+const exceptionModalCancel = document.querySelector('#exception-modal-cancel');
+const exceptionModalSubmit = document.querySelector('#exception-modal-submit');
+const exceptionModalFeedback = document.querySelector('#exception-modal-feedback');
+const exceptionFormEl = document.querySelector('#exception');
+const exceptionDateEl = document.querySelector('#exception-date');
+const exceptionDateTriggerEl = document.querySelector('#exception-date-trigger');
+const exceptionTimeEl = document.querySelector('#exception-time');
+const exceptionTimeTriggerEl = document.querySelector('#exception-time-trigger');
 const status = document.querySelector('#status');
 
 let generation = 0;
@@ -138,6 +160,54 @@ let lastHeartbeatKey = '';
 let lastDevicesRenderKey = '';
 let lastFilteredReportError = '';
 let lastTransparencyPollAt = 0;
+let appliedReportFilter = {mode: 'preset', days: 7, startIso: ''};
+let exceptionSubmitting = false;
+
+const activeHouseholdTimeZone = () => latestReport?.timezone || latestPolicyEnvelope?.policy?.timezone || DEFAULT_HOUSEHOLD_TZ;
+const activeHouseholdTodayIso = () => (
+    latestReport?.today_quota?.day
+    || latestReport?.daily?.at(-1)?.day
+    || getTodayInTimeZone(activeHouseholdTimeZone())
+);
+
+function setReportFilterError(text = '') {
+    if (!reportFilterErrorEl) return;
+    const msg = String(text || '').trim();
+    reportFilterErrorEl.textContent = msg;
+    reportFilterErrorEl.hidden = !msg;
+}
+
+function setExceptionModalFeedback(text = '', state = 'error') {
+    if (!exceptionModalFeedback) return;
+    const msg = String(text || '').trim();
+    exceptionModalFeedback.textContent = msg;
+    exceptionModalFeedback.setAttribute('data-state', state);
+    exceptionModalFeedback.hidden = !msg;
+}
+
+function activeScheduleExceptionUntil(rows = latestCommands) {
+    const nowMs = Date.now();
+    let best = null;
+    for (const row of rows || []) {
+        if (row?.command?.action !== 'schedule_exception') continue;
+        if (row?.status !== 'applied') continue;
+        const exp = row?.command?.expires_at;
+        const expMs = exp ? Date.parse(exp) : NaN;
+        if (Number.isFinite(expMs) && expMs > nowMs && (!best || expMs > best.ms)) {
+            best = {ms: expMs, iso: exp};
+        }
+    }
+    return best ? best.iso : null;
+}
+
+function formatReportErrorMessage(err) {
+    const raw = String(err?.message || err || '').trim();
+    if (!raw || /ninety household days|report range|422/i.test(raw)) {
+        const bounds = reportStartBounds(appliedReportFilter.days || 7, activeHouseholdTodayIso(), activeHouseholdTimeZone());
+        return `Khoảng ngày báo cáo phải nằm trong 90 ngày gần nhất (ngày bắt đầu từ ${formatIsoToViDate(bounds.min)} đến ${formatIsoToViDate(bounds.max)}).`;
+    }
+    return raw;
+}
 
 let statusTimer = null;
 const message = (text, state = 'info') => {
@@ -217,31 +287,77 @@ profileModalBackdrop?.addEventListener('click', event => {
     if (event.target === profileModalBackdrop) closeProfileModal();
 });
 
-function syncCustomDateControls(expanded) {
-    const show = Boolean(expanded || reportStartEl?.value);
+function syncCustomDateControls(isCustom) {
+    const show = Boolean(isCustom);
     if (reportCustomStartWrap) reportCustomStartWrap.hidden = !show;
-    if (toggleCustomStartBtn) {
-        toggleCustomStartBtn.hidden = show;
-        toggleCustomStartBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+    if (!show) {
+        reportDatePicker?.close?.();
+        setReportFilterError('');
     }
 }
-toggleCustomStartBtn?.addEventListener('click', () => {
-    syncCustomDateControls(true);
-    reportStartEl?.focus?.();
+
+const reportDatePicker = attachViDatePicker(reportStartEl, reportStartTriggerEl, {
+    getBounds: () => {
+        const days = Number(reportCustomDaysEl?.value || 7);
+        const todayIso = activeHouseholdTodayIso();
+        const {min, max} = reportStartBounds(days, todayIso, activeHouseholdTimeZone());
+        return {minIso: min, maxIso: max, todayIso};
+    },
+    onSelect: () => {
+        setReportFilterError('');
+    },
 });
-clearReportStartBtn?.addEventListener('click', () => {
-    if (reportStartEl) reportStartEl.value = '';
-    syncCustomDateControls(false);
-    run(() => refreshTransparency({background: false}));
+
+const exceptionDatePicker = attachViDatePicker(exceptionDateEl, exceptionDateTriggerEl, {
+    getBounds: () => {
+        const todayIso = activeHouseholdTodayIso();
+        return {
+            minIso: todayIso,
+            maxIso: addDaysIso(todayIso, 7),
+            todayIso,
+        };
+    },
+    onSelect: () => setExceptionModalFeedback(''),
 });
-// Collapsible Schedule Exception Drawer on Overview
-toggleExceptionBtn?.addEventListener('click', () => {
-    if (!exceptionDrawer) return;
-    const willOpen = exceptionDrawer.hidden;
-    exceptionDrawer.hidden = !willOpen;
-    toggleExceptionBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-    toggleExceptionBtn.textContent = willOpen ? 'Ẩn ngoại lệ lịch' : '+ Cho phép ngoài lịch';
+
+const exceptionTimePicker = attachViTimePicker(exceptionTimeEl, exceptionTimeTriggerEl, {
+    onSelect: () => setExceptionModalFeedback(''),
 });
+
+function openExceptionModal() {
+    if (!exceptionModalBackdrop) return;
+    if (!device.value) {
+        message('Hãy chọn thiết bị trước khi cấp ngoại lệ lịch.', 'warning');
+        return;
+    }
+    setSidebarOpen(false);
+    const defaults = defaultExceptionDateTime(activeHouseholdTimeZone());
+    if (exceptionDateEl) exceptionDateEl.value = defaults.viDate;
+    if (exceptionTimeEl) exceptionTimeEl.value = defaults.time24;
+    exceptionSubmitting = false;
+    if (exceptionModalSubmit) exceptionModalSubmit.disabled = false;
+    setExceptionModalFeedback('');
+    exceptionModalBackdrop.hidden = false;
+    exceptionDateEl?.focus?.();
+}
+
+function closeExceptionModal({restoreFocus = false} = {}) {
+    if (!exceptionModalBackdrop) return;
+    exceptionDatePicker?.close?.();
+    exceptionTimePicker?.close?.();
+    exceptionModalBackdrop.hidden = true;
+    setExceptionModalFeedback('');
+    if (restoreFocus) openExceptionModalBtn?.focus?.();
+}
+
+openExceptionModalBtn?.addEventListener('click', openExceptionModal);
+exceptionModalClose?.addEventListener('click', () => closeExceptionModal({restoreFocus: true}));
+exceptionModalCancel?.addEventListener('click', () => closeExceptionModal({restoreFocus: true}));
+exceptionModalBackdrop?.addEventListener('click', event => {
+    if (event.target === exceptionModalBackdrop) closeExceptionModal({restoreFocus: true});
+});
+exceptionDateEl?.addEventListener('input', () => setExceptionModalFeedback(''));
+exceptionTimeEl?.addEventListener('input', () => setExceptionModalFeedback(''));
 
 const TAB_TITLES = {
     overview: 'Tổng quan',
@@ -300,6 +416,12 @@ document.querySelectorAll('[data-subnav]').forEach(bar => {
 });
 
 function activateTab(tabName, subtabName = null) {
+    if (activeTab !== tabName) {
+        reportDatePicker?.close?.();
+        if (status?.getAttribute('data-state') === 'error') {
+            message('', 'info');
+        }
+    }
     activeTab = tabName;
     tabs.forEach(tab => {
         const active = tab.dataset.tab === tabName;
@@ -428,6 +550,7 @@ auditActionFilterEl?.addEventListener('change', () => {
         actionFilter: auditActionFilterEl.value,
         childName: selectedChildName(),
         devices: latestDevices,
+        timeZone: activeHouseholdTimeZone(),
     });
 });
 
@@ -840,7 +963,15 @@ function resetParentSessionWorkspace({statusMessage = '', statusState = 'info'} 
     closeProfileModal();
     closeAddAppModal();
     closePinModal();
+    closeExceptionModal();
     closeBindingView({restoreWorkspace: false});
+    reportDatePicker?.close?.();
+    appliedReportFilter = {mode: 'preset', days: 7, startIso: ''};
+    if (reportRangeEl) reportRangeEl.value = '7';
+    if (reportCustomDaysEl) reportCustomDaysEl.value = '7';
+    if (reportStartEl) reportStartEl.value = '';
+    syncCustomDateControls(false);
+    setReportFilterError('');
     cachedRemoteChildOrigin = '';
     generation++;
     deviceGeneration++;
@@ -876,7 +1007,7 @@ function resetParentSessionWorkspace({statusMessage = '', statusState = 'info'} 
 }
 
 function updateDeviceButtons({force = false} = {}) {
-    document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => {
+    document.querySelectorAll('[data-command], #open-exception-modal-btn, #policy button, #exception button[type="submit"]').forEach(button => {
         if (isPolicyNavigationButton(button)) return;
         button.disabled = !device.value;
     });
@@ -988,7 +1119,8 @@ function renderReportsView() {
     const devLabel = devFilter && matchedDev
         ? formatDeviceName(matchedDev, latestDevices, selectedChildName())
         : 'Tất cả thiết bị của con';
-    const activeReport = latestFilteredReport || latestReport;
+    const tz = activeHouseholdTimeZone();
+    const activeReport = lastFilteredReportError ? null : (latestFilteredReport || latestReport);
     if (reportRangeSummaryEl) {
         const daysList = activeReport?.daily || [];
         if (daysList.length >= 2) {
@@ -1001,7 +1133,7 @@ function renderReportsView() {
     }
     if (reportSyncMetaEl) {
         const syncedAt = activeReport?.last_synced_at || matchedDev?.last_seen || null;
-        reportSyncMetaEl.textContent = syncedAt ? `Đồng bộ: ${formatTimestamp(syncedAt)}` : '';
+        reportSyncMetaEl.textContent = syncedAt ? `Đồng bộ: ${formatTimestamp(syncedAt, tz)}` : '';
     }
     renderActivityReports(reportsViewEl, {
         report: activeReport,
@@ -1031,6 +1163,7 @@ function renderAllOverviewAndReports() {
         }
     }
 
+    const tz = activeHouseholdTimeZone();
     renderOverview({
         onboardingEl: onboardingCardEl,
         offlineBannerEl,
@@ -1049,6 +1182,8 @@ function renderAllOverviewAndReports() {
         requests: latestRequests,
         selectedDevice: latestSelectedDevice,
         policyEnvelope: latestPolicyEnvelope,
+        activeScheduleExceptionUntil: activeScheduleExceptionUntil(latestCommands),
+        timeZone: tz,
         loading: isLoadingChild,
         onJumpTab: (tab, sub) => activateTab(tab, sub),
         onStartBinding: () => run(() => openBindingView({mode: 'new'})),
@@ -1070,6 +1205,7 @@ function renderAllOverviewAndReports() {
         actionFilter: auditActionFilterEl?.value || '',
         childName: selectedChildName(),
         devices: latestDevices,
+        timeZone: tz,
     });
 }
 
@@ -1106,8 +1242,9 @@ async function commands() {
     const rows = await api.call(devicePath() + '/commands');
     if (seq !== commandsGeneration || selectedChild !== child.value || selected !== device.value) return;
     latestCommands = rows;
-    renderCommandHistoryTable(overviewHolder, rows.slice(-6));
-    renderCommandHistoryTable(deviceCommandsListEl, rows);
+    const tz = activeHouseholdTimeZone();
+    renderCommandHistoryTable(overviewHolder, rows.slice(-6), {timeZone: tz});
+    renderCommandHistoryTable(deviceCommandsListEl, rows, {timeZone: tz});
 }
 
 async function deletions() {
@@ -1121,25 +1258,12 @@ function buildReportQuery(days, startVal, deviceFilterVal) {
     return params.toString();
 }
 
-function syncReportDateBounds({clearOutOfRange = false} = {}) {
-    if (!reportStartEl) return;
-    const days = Number(reportRangeEl?.value || 7);
-    const todayIso = latestReport?.today_quota?.day || latestReport?.daily?.at(-1)?.day || '';
-    const {min, max} = reportStartBounds(days, todayIso);
-    reportStartEl.min = min;
-    reportStartEl.max = max;
-    if (clearOutOfRange && reportStartEl.value && (reportStartEl.value < min || reportStartEl.value > max)) {
-        reportStartEl.value = '';
-    }
-}
-
 async function refreshTransparency({background = false} = {}) {
     if (!child.value) return;
     const selected = child.value, seq = ++generation;
     const childPath = `children/${encodeURIComponent(selected)}`;
-    syncReportDateBounds();
-    const days = Number(reportRangeEl?.value || 7);
-    const startVal = reportStartEl?.value || '';
+    const days = appliedReportFilter.days || 7;
+    const startVal = appliedReportFilter.mode === 'custom' ? (appliedReportFilter.startIso || '') : '';
     const devFilterVal = reportDeviceFilterEl?.value || '';
 
     const needsSeparateFiltered = Boolean(devFilterVal || startVal);
@@ -1149,7 +1273,7 @@ async function refreshTransparency({background = false} = {}) {
             needsSeparateFiltered
                 ? api.call(`${childPath}/reports?${buildReportQuery(days, startVal, devFilterVal)}`)
                     .then(data => ({data, error: ''}))
-                    .catch(err => ({data: null, error: err?.message || 'Khoảng ngày lọc không hợp lệ.'}))
+                    .catch(err => ({data: null, error: formatReportErrorMessage(err)}))
                 : Promise.resolve({data: null, error: ''}),
             pages(api, `${childPath}/audit`),
             pages(api, `${childPath}/requests`),
@@ -1161,20 +1285,17 @@ async function refreshTransparency({background = false} = {}) {
         isLoadingChild = false;
 
         latestReport = baseReport;
-        latestFilteredReport = filteredResult.data || baseReport;
+        latestFilteredReport = needsSeparateFiltered ? filteredResult.data : baseReport;
         latestAudit = audit;
         latestRequests = requests;
-        syncReportDateBounds();
+        setReportFilterError(lastFilteredReportError);
 
         updateRequestCounts(requests);
 
-        const sig = `${transparencySignature({report: latestFilteredReport, audit, requests})}|${devFilterVal}|${startVal}|${days}|${lastFilteredReportError}`;
+        const sig = `${transparencySignature({report: latestFilteredReport || baseReport, audit, requests})}|${devFilterVal}|${startVal}|${days}|${lastFilteredReportError}`;
         if (!background || sig !== lastTransparencySig) {
             lastTransparencySig = sig;
             renderAllOverviewAndReports();
-        }
-        if (lastFilteredReportError && !background) {
-            message(lastFilteredReportError, 'error');
         }
 
         const pendingKey = requests.map(row => `${row.request_id}:${row.status}`).join(',');
@@ -1277,9 +1398,13 @@ async function loadChild() {
     updateRequestCounts([]);
     device.replaceChildren(); device.value = ''; deviceStatus.textContent = '';
     if (reportDeviceFilterEl) { reportDeviceFilterEl.replaceChildren(node('option', 'Tất cả thiết bị của con', {value: ''})); reportDeviceFilterEl.value = ''; }
+    appliedReportFilter = {mode: 'preset', days: 7, startIso: ''};
+    if (reportRangeEl) reportRangeEl.value = '7';
+    if (reportCustomDaysEl) reportCustomDaysEl.value = '7';
     if (reportStartEl) reportStartEl.value = '';
     syncCustomDateControls(false);
-    document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => {
+    setReportFilterError('');
+    document.querySelectorAll('[data-command], #open-exception-modal-btn, #policy button, #exception button[type="submit"], #pair, #delete-child').forEach(button => {
         if (isPolicyNavigationButton(button)) return;
         button.disabled = !child.value;
     });
@@ -1343,10 +1468,56 @@ document.querySelector('#refresh').onclick = () => run(async () => {
     message('Đã cập nhật trạng thái và báo cáo mới nhất.', 'success');
 });
 reportRangeEl?.addEventListener('change', () => {
-    syncReportDateBounds({clearOutOfRange: true});
+    const val = reportRangeEl.value;
+    if (val === 'custom') {
+        const customDays = Number(reportCustomDaysEl?.value || 7);
+        if (reportStartEl && !reportStartEl.value.trim()) {
+            const seedIso = appliedReportFilter.mode === 'custom' && appliedReportFilter.startIso
+                ? appliedReportFilter.startIso
+                : addDaysIso(activeHouseholdTodayIso(), -(customDays - 1));
+            reportStartEl.value = formatIsoToViDate(seedIso);
+        }
+        syncCustomDateControls(true);
+        reportStartEl?.focus?.();
+        return;
+    }
+    const presetDays = [7, 28, 90].includes(Number(val)) ? Number(val) : 7;
+    appliedReportFilter = {mode: 'preset', days: presetDays, startIso: ''};
+    if (reportStartEl) reportStartEl.value = '';
+    lastFilteredReportError = '';
+    syncCustomDateControls(false);
     run(() => refreshTransparency({background: false}));
 });
-reportStartEl?.addEventListener('change', () => run(() => refreshTransparency({background: false})));
+
+function applyCustomReportRange() {
+    const days = Number(reportCustomDaysEl?.value || 7);
+    const check = validateReportCustomRange({
+        startText: reportStartEl?.value || '',
+        days,
+        todayIso: activeHouseholdTodayIso(),
+    });
+    if (!check.ok) {
+        setReportFilterError(check.message);
+        reportStartEl?.focus?.();
+        return;
+    }
+    if (reportStartEl) reportStartEl.value = check.formattedStart;
+    setReportFilterError('');
+    lastFilteredReportError = '';
+    appliedReportFilter = {mode: 'custom', days: check.days, startIso: check.startIso};
+    reportDatePicker?.close?.();
+    run(() => refreshTransparency({background: false}));
+}
+
+applyReportCustomBtn?.addEventListener('click', applyCustomReportRange);
+reportStartEl?.addEventListener('input', () => setReportFilterError(''));
+reportStartEl?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        applyCustomReportRange();
+    }
+});
+reportCustomDaysEl?.addEventListener('change', () => setReportFilterError(''));
 reportDeviceFilterEl?.addEventListener('change', () => {
     updateConnectionBadge();
     run(() => refreshTransparency({background: false}));
@@ -1368,22 +1539,67 @@ document.querySelectorAll('[data-command]').forEach(button => {
     });
 });
 
-document.querySelector('#exception').onsubmit = event => {
+exceptionFormEl.onsubmit = event => {
     event.preventDefault();
+    if (exceptionSubmitting) return;
     run(async () => {
-        if (!event.target.elements.expires.value) throw Error('Hãy chọn thời điểm hết hạn cho ngoại lệ lịch.');
-        message('Đang gửi ngoại lệ lịch…', 'info');
-        await api.call(devicePath() + '/commands', {
-            action: 'schedule_exception',
-            expires_at: new Date(event.target.elements.expires.value).toISOString(),
-        });
-        message('Đã xếp hàng ngoại lệ lịch chờ máy con xác nhận áp dụng.', 'warning');
-        if (exceptionDrawer) exceptionDrawer.hidden = true;
-        if (toggleExceptionBtn) {
-            toggleExceptionBtn.setAttribute('aria-expanded', 'false');
-            toggleExceptionBtn.textContent = '+ Cho phép ngoài lịch';
+        if (!device.value) {
+            setExceptionModalFeedback('Hãy chọn thiết bị trước khi áp dụng ngoại lệ lịch.', 'error');
+            return;
         }
-        await Promise.all([commands(), refresh()]);
+        const tz = activeHouseholdTimeZone();
+        const check = validateScheduleException({
+            dateText: exceptionDateEl?.value || '',
+            timeText: exceptionTimeEl?.value || '',
+            timeZone: tz,
+            now: new Date(),
+        });
+        if (!check.ok) {
+            setExceptionModalFeedback(check.message, 'error');
+            if (check.field === 'time') exceptionTimeEl?.focus?.();
+            else exceptionDateEl?.focus?.();
+            return;
+        }
+        if (exceptionDateEl) exceptionDateEl.value = check.viDate;
+        if (exceptionTimeEl) exceptionTimeEl.value = check.time24;
+
+        // Re-verify right before sending so near-boundary timestamps never pass stale.
+        const freshCheck = validateScheduleException({
+            dateText: check.viDate,
+            timeText: check.time24,
+            timeZone: tz,
+            now: new Date(),
+        });
+        if (!freshCheck.ok) {
+            setExceptionModalFeedback(freshCheck.message, 'error');
+            return;
+        }
+
+        exceptionSubmitting = true;
+        if (exceptionModalSubmit) exceptionModalSubmit.disabled = true;
+        setExceptionModalFeedback('');
+        message('Đang gửi ngoại lệ lịch…', 'info');
+        try {
+            await api.call(devicePath() + '/commands', {
+                action: 'schedule_exception',
+                expires_at: freshCheck.expiresAtIso,
+            });
+            closeExceptionModal({restoreFocus: true});
+            const conn = deviceConnectionState(latestSelectedDevice);
+            message(
+                conn.state === 'online'
+                    ? `Đã xếp hàng ngoại lệ lịch đến ${freshCheck.displayLabel} chờ máy con xác nhận áp dụng.`
+                    : `Thiết bị đang ngoại tuyến — ngoại lệ lịch đến ${freshCheck.displayLabel} đã được xếp hàng và sẽ áp dụng khi kết nối lại.`,
+                'warning',
+            );
+            await Promise.all([commands(), refresh()]);
+        } catch (err) {
+            setExceptionModalFeedback(err?.message || 'Không thể gửi ngoại lệ lịch.', 'error');
+            throw err;
+        } finally {
+            exceptionSubmitting = false;
+            if (exceptionModalSubmit) exceptionModalSubmit.disabled = !device.value;
+        }
     });
 };
 
@@ -1429,7 +1645,15 @@ document.querySelector('#new-child').onsubmit = event => {
 
 document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
-        if (addAppModalBackdrop && !addAppModalBackdrop.hidden) {
+        if (exceptionDatePicker?.isOpen?.()) {
+            exceptionDatePicker.close({returnFocus: true});
+        } else if (exceptionTimePicker?.isOpen?.()) {
+            exceptionTimePicker.close({returnFocus: true});
+        } else if (reportDatePicker?.isOpen?.()) {
+            reportDatePicker.close({returnFocus: true});
+        } else if (exceptionModalBackdrop && !exceptionModalBackdrop.hidden) {
+            closeExceptionModal({restoreFocus: true});
+        } else if (addAppModalBackdrop && !addAppModalBackdrop.hidden) {
             closeAddAppModal();
         } else if (pinModalBackdrop && !pinModalBackdrop.hidden) {
             closePinModal();
