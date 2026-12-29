@@ -37,13 +37,16 @@ service is needed. At the scheduled pass, delete activity strictly older than
 90 × 86400 seconds UTC; the exact cutoff survives. Maximum scheduled delay is
 one hour while the server is healthy. A stopped server cleans up on restart.
 
-Activity envelope attribution is deleted first. Audit and requests (including
-pending requests) last 90 days; request state is deleted with the request.
-Undated pre-contract requests expire at the first pass because their age cannot
-be established. Security diagnostics last 30 days, matching the existing upload
-window. Legacy activity/alerts/requests receive the same 90-day cleanup.
-Expired browser sessions/capabilities and IP throttle windows are pruned.
-Policy versions, quota counters, command receipts and enrolled identities remain
+Activity envelope attribution (`v1_domain_attribution`) and additive activity
+metadata (`v1_activity_metadata`) are deleted first. Audit and requests
+(including pending requests) last 90 days; request state (`v1_request_states`)
+and structured request context (`v1_request_contexts`) are deleted with the
+request. Undated pre-contract requests expire at the first pass because their
+age cannot be established. Security diagnostics last 30 days, matching the
+existing upload window. Legacy activity/alerts/requests receive the same 90-day
+cleanup. Expired browser sessions/capabilities and IP throttle windows are
+pruned. Policy versions, quota counters, command receipts, enrolled identities,
+and path-free device app inventory snapshots (`v1_device_app_inventory`) remain
 for profile operation/replay protection until profile deletion; they contain no
 activity subject history beyond the separately bounded records.
 
@@ -64,11 +67,12 @@ or legacy migration. Do not run seed/reset on an existing installation.
 In the parent dashboard select the child, choose **Xóa toàn bộ dữ liệu của con
 tôi**, read the irreversible deletion confirmation and accept it. Ownership,
 parent role, session and CSRF are checked by the server. One BEGIN IMMEDIATE
-transaction removes activity and attribution, security/audit, requests/state,
-quotas/grants, policies, commands, pairings, child-view accounts and sessions,
-PINs, extension capabilities, device access/refresh credentials and devices,
-then the child. A transaction failure rolls all of this back. Sibling and foreign
-profiles are unaffected. The transient browser relay is also cleared.
+transaction removes activity, attribution, activity metadata, security/audit,
+requests/state/context, quotas/grants, policies, commands, pairings, child-view
+accounts and sessions, PINs, extension capabilities, device app inventory,
+device access/refresh credentials and devices, then the child. A transaction
+failure rolls all of this back. Sibling and foreign profiles are unaffected.
+The transient browser relay is also cleared.
 
 Only minimal wipe tombstones survive: opaque device/deletion/parent bindings,
 request time, the bound wipe command, hashes of previously issued
@@ -101,9 +105,13 @@ gone, so late events, requests, usage, security uploads, refresh and extension
 pulses receive 401 before any persistence. No rejected child payload is retained
 in a quarantine archive. A new profile receives new UUIDs and new credentials;
 it cannot reactivate the deleted identities. Agent cache wipe clears outbox,
-policy, credentials, counters and history, checkpoints/truncates its WAL and
-vacuums. Only authenticated wipe receipt evidence and the DNS rollback journal
-survive; network settings must be restored before uninstall.
+quarantine, policy, credentials, counters and history, checkpoints/truncates
+its WAL and vacuums. Only authenticated wipe receipt evidence and the DNS
+rollback journal (mirrored as non-secret `dns-settings-journal.json` under
+SYSTEM/Admin ACLs alongside LocalSystem SQLite state so uninstall recovery
+works even if the service is stopped) survive; network settings must be
+restored before uninstall data removal, and uninstallation reports failure
+(exit code `2`) rather than silently succeeding if DNS restoration fails.
 
 Server erasure means logical removal from the live database in the committed
 transaction. SQLite secure_delete clears freed pages, but active WAL readers,

@@ -22,11 +22,11 @@ See [SPEC.md](./SPEC.md) (instructor specification), [PRIVACY.md](./PRIVACY.md) 
 
 | Component | Role |
 | --- | --- |
-| **OGK-Server (`backend/`)** | Mandatory HTTPS/TLS 1.2+ FastAPI + Uvicorn server (`backend.serve`), SQLite WAL, Argon2id parent/PIN auth, CSRF-protected sessions, Ed25519-signed versioned policies, AES-GCM encrypted identifying/free-text fields, durable WSS/heartbeat command queue, 90-day retention, atomic child erasure. |
-| **Parent & Child Portals (`parent-app/`, `child-app/`)** | Same-origin HTTPS HTML/JS portals at `/parent/`, `/parent/v1-auth.html`, `/child/`, and the public child-device setup download page `/kids/` (which serves `OGK-Agent-Windows.zip` and `public-trust.zip` alongside `/api/v1/server/binding-info` for the 2-step QR/code binding wizard). Design tokens are maintained in `design-system/` and verified with `python design-system/generate.py --check`. |
-| **OGK-Agent Service (`agent/`, `LocalSystem`)** | Windows SCM service (`OGK-Agent.exe` / `python -m agent.windows_service`) handling pinned HTTPS/WSS sync, Ed25519 policy verification, SYSTEM DPAPI-protected encrypted local cache, monotonic trusted clock, per-app and overall time enforcement, `127.0.0.1:53` UDP/TCP DNS proxy + SafeSearch + Chrome/Edge Secure DNS management, and immutable NT6 emergency exemptions (`tongdai111.vn`, provisioned school portals, OS emergency functions). |
-| **Visible Companion (`agent/child_tray.py`)** | Unprivileged user-session Win32 notification-area icon and Tk dialogs over authenticated `127.0.0.1:8765` IPC. Shows remaining time, block explanations (reason + author), reports, audit history, and appeal buttons. If tray visibility fails beyond 15s bounded recovery, the service suspends enforcement and stops. |
-| **Chrome/Edge Extension (`browser-extension/`)** | Scoped 12-hour bearer credential for active foreground tab hostname timing pulses and device-only block notices. Performs no page-content inspection; overall timing continues even if the extension or dashboard is logged out/disabled. |
+| **OGK-Server (`backend/`)** | Mandatory HTTPS/TLS 1.2+ FastAPI + Uvicorn server (`OGK-Server.exe` / `OGK-Server-Setup-<arch>.exe` or `backend.serve`) on TCP port `8008`, SQLite WAL, Argon2id parent/PIN auth, CSRF-protected sessions, `Cache-Control: no-store` on `/api/v1/*`, Ed25519-signed versioned policies, AES-GCM encrypted identifying/free-text fields, durable WSS/heartbeat command queue, 90-day retention, atomic child erasure. Legacy UDP `8889` LAN broadcast discovery is disabled by default (`MMT_ENABLE_LEGACY_DISCOVERY=0`). |
+| **Parent & Child Portals (`parent-app/`, `child-app/`)** | Same-origin HTTPS HTML/JS portals at `/parent/`, `/parent/v1-auth.html`, `/child/`, and the public child-device setup download page `/kids/` (which serves architecture-specific installers `agent-setup-x64.exe` / `agent-setup-arm64.exe`, `agent-windows.zip`, `extension.zip`, and `public-trust.zip` alongside `/api/v1/server/binding-info` for the 2-step QR/code binding wizard). Locale-independent Vietnamese date/24h time pickers run offline via `backend/app/assets/vi-datetime.js`. Design tokens are maintained in `design-system/` and verified with `python design-system/generate.py --check`. |
+| **OGK-Agent Service (`agent/`, `LocalSystem`)** | Windows SCM service (`OGK-Agent.exe` / `OGK-Agent-Setup-<arch>.exe` or `python -m agent.windows_service`) handling pinned HTTPS/WSS sync, Ed25519 policy verification, SYSTEM DPAPI-protected encrypted local cache, monotonic trusted clock, per-app/group/overall time enforcement, path-free app inventory discovery (`ProcessName` + `DisplayName` + `SHA-256`), `127.0.0.1:53` & `[::1]:53` UDP/TCP DNS proxy + SafeSearch + Chrome/Edge Secure DNS management, mirrored `dns-settings-journal.json` for uninstall restoration, and immutable NT6 emergency exemptions (`tongdai111.vn`, provisioned school portals, OS emergency functions). |
+| **Visible Companion (`agent/child_tray.py`)** | Unprivileged user-session Win32 notification-area icon and Tk dialogs over authenticated `127.0.0.1:8765` IPC. Shows remaining time, event-specific block explanations (reason + author), reports, audit history, and newest-first appeal status. If tray visibility fails beyond 15s bounded recovery, the service suspends enforcement and stops. |
+| **Chrome/Edge Extension (`browser-extension/`)** | Device-scoped 12-hour bearer credential (persisted in `chrome.storage.local[v1Session]` for MV3 worker/browser-restart resilience; cleared on `401`/expiry/disconnect) for active foreground tab hostname timing pulses, cached-page navigation blocking (`webNavigation` + `declarativeNetRequest`), browser-only navigation block reporting (`POST /api/v1/extension/blocked-navigation`), and popup block history. Bundled in `C:\Program Files\OGK-Agent\_internal\extension` (source: `browser-extension/`). Performs no page-content inspection; overall timing and DNS protection continue even if the extension is logged out or disabled. |
 
 ---
 
@@ -64,15 +64,27 @@ $env:MMT_SIGNING_KEY = .\.venv\Scripts\python.exe -c "import base64,secrets; pri
 
 Verify the certificate SHA-256 fingerprint and Ed25519 public keys out-of-band before copying `lab-tls/cert.pem` and `lab-tls/trust.json` (or downloading `public-trust.zip` from `https://<LAN-IP>:8008/kids/`) to child machines. `KhoiDong_ChaMe.bat` / `KhoiDong_ChaMe.sh` invoke `backend.scripts.setup_server --launch`, which automatically provisions and reuses the local TLS certificate and keys outside the repo and serves HTTPS on port `8008`.
 
-### 3. Build the Windows x64 bundle and enroll a child device
+### 3. Build Windows bundles/installers and enroll a child device
 
-On Windows 10/11 x64:
+In a **clean, independent Python 3.13 virtual environment** on Windows 10/11 (with Inno Setup 6 installed if building `.exe` installers):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/build-windows.ps1
+# 1. Build OGK-Agent bundle, ZIP, and optional Inno Setup installer:
+powershell -ExecutionPolicy Bypass -File packaging/build-windows.ps1 -RequireInstaller
+
+# 2. Build OGK-Server bundle, ZIP, and optional Inno Setup installer (bundling Agent packages for /kids/):
+powershell -ExecutionPolicy Bypass -File packaging/build-server-windows.ps1 -IncludeAgentPackage -RequireInstaller
 ```
 
-For guided installation and enrollment (applies NTFS ACLs, verifies bundle `self-check`, and opens the parent-verified GUI wizard `OGK-Agent.exe setup`), run in an elevated PowerShell after copying `public-trust\` from the household server:
+- `requirements/backend.txt` includes `pywin32` on Windows (`sys_platform == "win32"`) for the native parent server tray; `requirements/windows-agent.txt` provides `dnspython`, `psutil`, and `pywin32` for the Agent; `requirements/build.txt` provides PyInstaller.
+- **Role of packaging & launcher scripts:**
+  - `OGK-Server-Setup-<arch>.exe` / `OGK-Agent-Setup-<arch>.exe`: primary graphical Inno Setup 6 installers for end users (no Python or Node required on target machines).
+  - `KhoiDong_ChaMe.bat` / `KhoiDong_ChaMe.sh`: source-mode parent server setup & HTTPS launcher (uses Python 3.13).
+  - `packaging/CaiDat_MayCon.bat`: elevated batch helper included in `OGK-Agent-Windows.zip` for install/update/setup/uninstall; resolves `active-release.txt` and propagates non-zero uninstall exit codes.
+  - `packaging/install-windows.ps1`: elevated installer/updater/uninstaller managing NTFS ACLs, `OGKAgentService`, Start Menu shortcuts, versioned releases (`active-release.txt`), and DNS rollback verification.
+  - `packaging/update-windows.ps1`: lock-safe developer updater preserving `%ProgramData%\OGK-Agent`, `unins000.*`, `scripts\`, `releases\`, and `active-release.txt`.
+
+For guided installation and enrollment from a built bundle (applies NTFS ACLs, verifies bundle `self-check`, and opens the parent-verified GUI wizard `OGK-Agent.exe setup`), run in an elevated PowerShell after copying `public-trust\` from the household server:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging/install-windows.ps1 -TrustDir C:\OGK\public-trust
@@ -99,17 +111,24 @@ For manual CLI enrollment, install `dist\OGK-Agent` to `C:\Program Files\OGK-Age
 After startup succeeds, securely remove `bootstrap.json`. Additional frozen administrator commands:
 - **TLS/signing-key overlap & retirement:** `OGK-Agent.exe trust --config ... --bundle ... [--ca-file ...] [--replace]` ([docs/auth-and-trust.md](./docs/auth-and-trust.md))
 - **Offline local parent recovery:** `OGK-Agent.exe recover --trusted-time <UTC-ISO> [--policy <envelope.json>]` ([docs/offline-and-timing.md](./docs/offline-and-timing.md))
-- **Stop & remove service:** `OGK-Agent.exe stop` then `OGK-Agent.exe remove` ([docs/windows-acceptance.md](./docs/windows-acceptance.md))
+- **Clean uninstall & DNS restoration:** Use Windows "Installed apps" (`unins000.exe`), `OGK-Agent.exe maintenance`, or `install-windows.ps1 -Mode Uninstall` (restores original adapter IPv4/IPv6 DNS and Chrome/Edge DoH policies from the mirrored `dns-settings-journal.json` or loopback fallback before deleting data; returns exit code `2` if restoration fails).
 
 For source-mode enrollment, pass `--python-executable C:\OGK\.venv\Scripts\python.exe` to `python -m agent.enroll`.
 
-### 4. Browser extension setup (optional domain attribution & notices)
+### 4. Browser extension setup (cached-page blocking, domain attribution & notices)
 
-Load `browser-extension/` unpacked in Chrome/Edge (`chrome://extensions` or `edge://extensions`), trust the verified local CA certificate in the OS/browser store, set a per-device PIN in `/parent/v1-auth.html`, sign in at `https://<LAN-IP>:8008/child/`, and click **Connect timing extension**.
+Load the bundled `C:\Program Files\OGK-Agent\_internal\extension` folder (or unpacked `browser-extension/` in development, or `extension.zip` from `/kids/`) in Chrome/Edge (`chrome://extensions` or `edge://extensions`), trust the verified local CA certificate in the OS/browser store, set a per-device PIN in `/parent/`, sign in at `https://<LAN-IP>:8008/child/`, and click **Kết nối tiện ích trình duyệt**.
 
 ---
 
-## Diagnostics & Acceptance Status
+## Diagnostics, Verification Status & Known Limitations
 
-- For non-Windows cross-platform diagnostics, run `python -m agent.service_cli --diagnostic` (Windows 10/11 x64 is the supported enforcement target via `OGK-Agent.exe` SCM service).
-- Full Windows 10/11 runtime validation, DPAPI/ACL checks, timing measurements, DNS/SafeSearch checks, and the two-device demonstration are tracked in [docs/windows-acceptance.md](./docs/windows-acceptance.md) and remain pending until executed with recorded evidence.
+- For non-Windows cross-platform diagnostics, run `python -m agent.service_cli --diagnostic` (Windows 10/11 x64 is the target enforcement platform via `OGK-Agent.exe` SCM service).
+- **Verification status:**
+  - Automated macOS & Windows 11 ARM64 test suites (Python, Node, real Chrome/Edge) and two-VM Windows 11 ARM64 integration/smoke builds have been executed and recorded in [HANDOFF.md](./HANDOFF.md).
+  - **Native Windows 10/11 `AMD64` (`F-P0-05`) remains OPEN.** ARM64 compatibility/smoke artifacts are explicitly labeled `arm64` and do not substitute for native `x64` acceptance. See [docs/windows-amd64-handoff.md](./docs/windows-amd64-handoff.md) (Phase 5B M1–M6 checklist) and [docs/windows-acceptance.md](./docs/windows-acceptance.md).
+- **Known limitations:**
+  - Native Windows session lock (`LockWorkStation`) preserves OS emergency functions, but prevents ordinary same-device browser access to NT6 web resources while locked; keep an alternate emergency device available.
+  - Local DNS filtering + Chrome/Edge Secure DNS policy management covers ordinary LAN browsing and declared browsers; it does not claim to prevent arbitrary third-party VPNs or external DoH clients.
+  - Browser telemetry coverage (`has_browser_telemetry`) relies on recorded browser events or an active 12-hour `ExtensionCredential.last_pulse`; historical zero-activity days after credential expiry cannot be proven complete without expanding telemetry beyond the frozen privacy model.
+  - Native Child Tray opens the Child Web portal for structured app/website requests rather than duplicating the full discovered-app picker inside Tk.

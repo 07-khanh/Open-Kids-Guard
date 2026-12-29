@@ -44,8 +44,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Design system generated assets are stale. Run 
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller OGK-Server build failed' }
 
 $serverExe = Join-Path (Get-Location) 'dist\OGK-Server\OGK-Server.exe'
-& $serverExe --self-check --no-tk
-if ($LASTEXITCODE -ne 0) { throw 'OGK-Server.exe offline --self-check failed' }
+$selfCheckProc = Start-Process -FilePath $serverExe -ArgumentList '--self-check --no-tk' -Wait -PassThru -NoNewWindow
+if ($selfCheckProc.ExitCode -ne 0) { throw "OGK-Server.exe offline --self-check failed (exit $($selfCheckProc.ExitCode))" }
+
+$forbiddenDist = @(Get-ChildItem -Path 'dist\OGK-Server' -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log)$' -or
+    $_.Name -in @('secrets.json', 'cert.pem', 'key.pem', 'bootstrap.json', 'cache.key', 'service.json')
+})
+if ($forbiddenDist.Count -gt 0) {
+    $badList = ($forbiddenDist | ForEach-Object { $_.FullName }) -join ', '
+    throw "Refusing to package runtime/secret files in dist\OGK-Server: $badList"
+}
 
 if ($IncludeAgentPackage) {
     $pkgDir = 'dist\OGK-Server\packages'

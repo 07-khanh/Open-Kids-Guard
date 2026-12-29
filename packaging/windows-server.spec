@@ -51,7 +51,7 @@ hiddenimports = [
     'win32con',
 ]
 
-for package in ('argon2', 'passlib', 'publicsuffix2', 'tzdata', 'websockets', 'cryptography', 'dns'):
+for package in ('argon2', 'passlib', 'publicsuffix2', 'tzdata', 'websockets', 'cryptography'):
     package_data, package_bins, package_hidden = collect_all(package)
     datas += package_data
     binaries += package_bins

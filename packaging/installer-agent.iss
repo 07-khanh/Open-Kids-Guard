@@ -102,6 +102,7 @@ ShortcutUninstall=Gỡ cài đặt OpenGuard Kids Agent
 HardenedInstallFailed=Cài đặt hoặc nâng cấp an toàn không thành công (mã lỗi %1).%n%nDịch vụ bảo vệ không bị khởi chạy với gói chưa được kiểm tra. Vui lòng xem thông báo hoặc chạy lại trình cài đặt với quyền Quản trị viên.
 AskRemoveData=Bạn có muốn XÓA LUÔN dữ liệu cấu hình và khóa ghép đôi trong thư mục ProgramData\OGK-Agent không?%n%n• Chọn KHÔNG (khuyên dùng) nếu bạn sắp cài lại hoặc sửa lỗi.%n• Chọn CÓ nếu bạn muốn gỡ sạch hoàn toàn máy con này (chỉ thực hiện sau khi DNS khôi phục thành công).
 DnsRestoreWarning=Cảnh báo: Khôi phục DNS/DoH Windows chưa hoàn tất (mã lỗi 2).%n%nNhật ký khôi phục (dns-settings-journal.json) và thư mục ProgramData\OGK-Agent ĐÃ ĐƯỢC GIỮ LẠI an toàn để tránh mất mạng.%n%nVui lòng mở mục Cài đặt Mạng Windows hoặc công cụ Sửa chữa để khôi phục DNS về Tự động (DHCP).
+UninstallCleanupWarning=Cảnh báo: Bước dừng dịch vụ và khôi phục hệ thống khi gỡ cài đặt trả về mã lỗi %1.%n%nDữ liệu khôi phục trong ProgramData\OGK-Agent được giữ lại để tránh gián đoạn mạng. Vui lòng kiểm tra Dịch vụ Windows và Cài đặt Mạng trước khi xóa thủ công.
 
 [Files]
 ; Stage the frozen bundle into {tmp} so locked files under {app} (e.g. servicemanager.pyd)
@@ -215,7 +216,15 @@ begin
         if ResultCode = 2 then
         begin
           MsgBox(ExpandConstant('{cm:DnsRestoreWarning}'), mbError, MB_OK);
+        end
+        else if ResultCode <> 0 then
+        begin
+          MsgBox(FmtMessage(ExpandConstant('{cm:UninstallCleanupWarning}'), [IntToStr(ResultCode)]), mbError, MB_OK);
         end;
+      end
+      else
+      begin
+        MsgBox(FmtMessage(ExpandConstant('{cm:UninstallCleanupWarning}'), ['-1']), mbError, MB_OK);
       end;
     end;
   end;

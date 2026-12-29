@@ -14,3 +14,5 @@ publicsuffix2==2.20191221
 # Explicit Windows transitive dependencies for cross-host compilation.
 greenlet>=3.1
 colorama>=0.4.6
+# Windows native notification-area tray icon for OGK-Server (server_tray.py).
+pywin32==311; sys_platform == 'win32'

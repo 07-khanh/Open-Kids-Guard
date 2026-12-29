@@ -11,7 +11,9 @@ rem ==========================================================================
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "REPO_ROOT=%%~fI"
 set "INSTALL_PS1=%SCRIPT_DIR%install-windows.ps1"
-set "INSTALLED_EXE=C:\Program Files\OGK-Agent\OGK-Agent.exe"
+set "INSTALL_ROOT=C:\Program Files\OGK-Agent"
+set "INSTALLED_EXE=%INSTALL_ROOT%\OGK-Agent.exe"
+call :RESOLVE_ACTIVE_EXE
 if exist "%SCRIPT_DIR%OGK-Agent\OGK-Agent.exe" (
     set "BUNDLE_DIR=%SCRIPT_DIR%OGK-Agent"
     set "WORK_DIR=%SCRIPT_DIR%"
@@ -97,6 +99,7 @@ echo.
 set "RUN_SETUP=Y"
 set /p "RUN_SETUP=Ban co muon mo trinh huong dan ghep doi 4 buoc ngay bay gio? (Y/N) [Y]: "
 if /i "%RUN_SETUP%"=="Y" (
+    call :RESOLVE_ACTIVE_EXE
     if exist "%INSTALLED_EXE%" (
         "%INSTALLED_EXE%" setup
     ) else (
@@ -128,6 +131,7 @@ echo.
 echo ------------------------------------------------------------------------
 echo  Kiem tra suc khoe dich vu OGKAgentService ^& Tien trinh dang chay
 echo ------------------------------------------------------------------------
+call :RESOLVE_ACTIVE_EXE
 if exist "%INSTALLED_EXE%" (
     "%INSTALLED_EXE%" health-check
 ) else (
@@ -138,6 +142,7 @@ pause
 goto MENU
 
 :DO_MAINTENANCE
+call :RESOLVE_ACTIVE_EXE
 if exist "%INSTALLED_EXE%" (
     "%INSTALLED_EXE%" maintenance
 ) else (
@@ -154,16 +159,37 @@ echo ------------------------------------------------------------------------
 set "CONFIRM_UN="
 set /p "CONFIRM_UN=Ban chac chan muon dung, go OGKAgentService va khoi phuc DNS? (Y/N): "
 if /i not "%CONFIRM_UN%"=="Y" goto MENU
+call :RESOLVE_ACTIVE_EXE
+set "UN_RC=0"
 if exist "%INSTALL_PS1%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%INSTALL_PS1%" -Mode Uninstall
+    set "UN_RC=%errorlevel%"
 ) else if exist "%INSTALLED_EXE%" (
     "%INSTALLED_EXE%" maintenance --headless-uninstall
+    set "UN_RC=%errorlevel%"
 ) else (
     sc.exe stop OGKAgentService >nul 2>&1
     sc.exe delete OGKAgentService >nul 2>&1
+    set "UN_RC=%errorlevel%"
 )
 echo.
-echo [OK] Da hoan tat dung/go dich vu va khoi phuc DNS he thong.
+if "%UN_RC%"=="2" (
+    echo [CANH BAO] Khoi phuc DNS/DoH chua hoan tat ^(ma loi 2^). Du lieu khoi phuc da duoc giu lai an toan.
+) else if not "%UN_RC%"=="0" (
+    echo [LOI] Go cai dat chua hoan tat ^(ma loi %UN_RC%^). Vui long kiem tra dich vu va cau hinh DNS Windows.
+) else (
+    echo [OK] Da hoan tat dung/go dich vu va khoi phuc DNS he thong.
+)
 echo.
 pause
 goto MENU
+
+:RESOLVE_ACTIVE_EXE
+set "INSTALLED_EXE=%INSTALL_ROOT%\OGK-Agent.exe"
+if exist "%INSTALL_ROOT%\active-release.txt" (
+    for /f "usebackq delims=" %%R in ("%INSTALL_ROOT%\active-release.txt") do (
+        if exist "%%~R" set "INSTALLED_EXE=%%~R"
+        goto :EOF
+    )
+)
+goto :EOF

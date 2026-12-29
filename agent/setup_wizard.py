@@ -474,6 +474,22 @@ def default_protected_install_root() -> Path:
     return (Path(program_files) / 'OGK-Agent').resolve()
 
 
+def resolve_active_agent_exe(protected_root: Path | None = None) -> Path:
+    """Resolve the active OGK-Agent.exe inside protected_root, honoring active-release.txt."""
+    root = (protected_root or default_protected_install_root()).resolve()
+    marker = root / 'active-release.txt'
+    if marker.is_file():
+        try:
+            raw = marker.read_text(encoding='ascii', errors='ignore').splitlines()[0].strip()
+            if raw:
+                candidate = Path(raw).resolve()
+                if is_protected_install_location(candidate, protected_root=root):
+                    return candidate
+        except (IndexError, OSError, ValueError):
+            pass
+    return root / 'OGK-Agent.exe'
+
+
 def is_protected_install_location(exe_path: Path, *, protected_root: Path | None = None) -> bool:
     """Ensure LocalSystem service executables reside strictly inside the protected Program Files root."""
     root = (protected_root or default_protected_install_root()).resolve()
@@ -485,11 +501,17 @@ def is_protected_install_location(exe_path: Path, *, protected_root: Path | None
     return resolved_exe.is_file()
 
 
-def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | None = None) -> None:
-    """Install OGKAgentService under LocalSystem from a protected Program Files path only,
+def install_and_start_windows_service(
+    exe_path: Path,
+    *,
+    protected_root: Path | None = None,
+    run_cmd=None,
+) -> None:
+    """Install or update OGKAgentService under LocalSystem from a protected Program Files path only,
     verify/apply restrictive NTFS ACLs, configure safe SCM recovery, and start it."""
     if not _is_windows():
         raise OSError('Windows SCM service installation requires Windows')
+    runner = run_cmd or subprocess.run
     root = (protected_root or default_protected_install_root()).resolve()
     resolved_exe = Path(exe_path).resolve()
     if not is_protected_install_location(resolved_exe, protected_root=root):
@@ -498,7 +520,7 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
             f'Install OGK-Agent into {root} (Program Files) via CaiDat_MayCon.bat or install-windows.ps1 first.'
         )
     no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
-    subprocess.run(
+    runner(
         [
             'icacls.exe', str(root), '/inheritance:r', '/grant:r',
             'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F', 'Users:(OI)(CI)RX',
@@ -507,8 +529,39 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
         creationflags=no_window,
     )
     exe = str(resolved_exe)
-    subprocess.run([exe, '--startup', 'auto', 'install'], check=True, creationflags=no_window)
-    subprocess.run(
+    query = runner(
+        ['sc.exe', 'query', 'OGKAgentService'],
+        check=False,
+        capture_output=True,
+        text=True,
+        creationflags=no_window,
+    )
+    if getattr(query, 'returncode', None) == 0:
+        # Handle existing service cleanly (avoids ERROR_SERVICE_EXISTS 1073 on re-pair/resume/upgrade).
+        runner([exe, 'stop'], check=False, capture_output=True, text=True, creationflags=no_window)
+        runner([exe, '--startup', 'auto', 'update'], check=True, creationflags=no_window)
+    else:
+        install_res = runner(
+            [exe, '--startup', 'auto', 'install'],
+            check=False,
+            capture_output=True,
+            text=True,
+            creationflags=no_window,
+        )
+        install_rc = getattr(install_res, 'returncode', 0)
+        if install_rc != 0:
+            err_text = f'{getattr(install_res, "stdout", "") or ""} {getattr(install_res, "stderr", "") or ""}'
+            if '1073' in err_text or 'already exists' in err_text.lower():
+                runner([exe, 'stop'], check=False, capture_output=True, text=True, creationflags=no_window)
+                runner([exe, '--startup', 'auto', 'update'], check=True, creationflags=no_window)
+            else:
+                raise subprocess.CalledProcessError(
+                    install_rc,
+                    [exe, '--startup', 'auto', 'install'],
+                    output=getattr(install_res, 'stdout', None),
+                    stderr=getattr(install_res, 'stderr', None),
+                )
+    runner(
         [
             'sc.exe', 'failure', 'OGKAgentService',
             'reset=', '86400',
@@ -517,8 +570,8 @@ def install_and_start_windows_service(exe_path: Path, *, protected_root: Path | 
         check=True,
         creationflags=no_window,
     )
-    subprocess.run(['sc.exe', 'failureflag', 'OGKAgentService', '0'], check=True, creationflags=no_window)
-    subprocess.run([exe, 'start'], check=True, creationflags=no_window)
+    runner(['sc.exe', 'failureflag', 'OGKAgentService', '0'], check=True, creationflags=no_window)
+    runner([exe, 'start'], check=True, creationflags=no_window)
 
 
 def _finalize_service_activation(

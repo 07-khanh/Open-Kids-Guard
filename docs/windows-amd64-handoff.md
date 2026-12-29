@@ -1,9 +1,8 @@
-# OpenGuard Kids — Native AMD64 Windows 10/11 Acceptance Handoff (`F-P0-05`)
+# OpenGuard Kids — Phase 5B Native AMD64 Windows 10/11 Acceptance Handoff (`F-P0-05`)
 
-> **Release Gate Status:** **`F-P0-05` is OPEN.** Do **not** tag a release or declare the application release-ready until every mandatory native `AMD64` check below is executed with recorded evidence and signed off in [docs/windows-acceptance.md](./windows-acceptance.md).
+> **Release Gate Status:** **`F-P0-05` is OPEN.** Do **not** tag a release, merge into `main`, or declare the application release-ready until every mandatory native `AMD64` check below (clean x64 build + automated harnesses + **M1–M6**) is executed with recorded evidence and signed off in [docs/windows-acceptance.md](./windows-acceptance.md).
 >
-> **Historical Tested Baselines:** macOS arm64 (`a4b2efd`, 2026-12-24): `461` passed / `1` macOS `pwsh` skip (`462` collected), `36/36` Node, `design-system/generate.py --check` (`13` files). Preliminary Stage 1 Windows 11 **ARM64** in UTM (`546fad2`, 2026-12-24): `460/460` passed Windows `pytest`, `36/36` Node. *(Target for Stage 2 native `AMD64` execution: `main` at `>= b245555`.)*
-> **Visibility-Stop Fix (`8dca802`):** Code-verified by unit regression test (`test_supervise_visibility_stop_anchors_at_last_heartbeat_avoiding_6s_plus_15s_double_wait`); **awaiting live verification from a freshly built native `AMD64` `OGK-Agent.exe`**.
+> **Current Phase 5A Baseline (`feature/setup-onboarding`):** Phase 5A Steps 1–4 remediated Agent thread safety & online/offline sync (`P5-P0-02`, `P5-P1-01`, `P5-P2-01`, `P5-P2-04`), DNS/Extension parity, request handling & reporting accuracy (`P5-P1-03`, `P5-P1-04`, `P5-P1-07`, `P5-P2-07`), Web/Extension validation, state & `Cache-Control: no-store` (`P5-P1-08`, `P5-P2-02`, `P5-P2-06`, `P5-P2-08`), locale-independent Vietnamese date/24h time pickers (`vi-datetime.js`), and DNS uninstall restoration, clean-venv Server/Agent packaging, `active-release.txt` lifecycle & Child Tray request ordering (`P5-P1-02`, `P5-P1-05`, `P5-P2-05`, `P5-P1-06`). Windows 11 **ARM64** two-VM smoke builds & integration tests are recorded in [HANDOFF.md](../HANDOFF.md); **they do not close `F-P0-05`**.
 
 ---
 
@@ -45,24 +44,35 @@ Restart-Service sshd
 
 ## 3. Ordered Build, Server & Automated Acceptance Commands
 
-### Step 1 — Checkout Exact Revision & Build Native `AMD64` Artifact
-In an elevated PowerShell on the native `AMD64` test PC:
+### Step 1 — Checkout Exact Revision & Clean-Venv Build of Native `AMD64` Artifacts
+In an elevated PowerShell on the native `AMD64` test PC (with Python 3.13 x64, Node.js LTS x64, and Inno Setup 6 installed):
 
 ```powershell
 git clone https://github.com/07-khanh/Open-Kids-Guard.git C:\OGK\MMT-Project
 Set-Location C:\OGK\MMT-Project
-git checkout main
-git rev-parse --short HEAD   # Must be >= a4b2efd (verify against handoff commit)
+git checkout feature/setup-onboarding
+git rev-parse --short HEAD
 
 # Verify native AMD64 & Python 3.13 x64
 $env:PROCESSOR_ARCHITECTURE  # Must print: AMD64
+
+# 1. Build OGK-Agent in a brand-new, isolated venv
+py -3.13 -m venv C:\Temp\ogk-x64-agent-venv
+powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1 `
+  -Python C:\Temp\ogk-x64-agent-venv\Scripts\python.exe -RequireInstaller
+
+# 2. Build OGK-Server in a separate brand-new, isolated venv (bundling Agent packages for /kids/)
+py -3.13 -m venv C:\Temp\ogk-x64-server-venv
+powershell -ExecutionPolicy Bypass -File packaging\build-server-windows.ps1 `
+  -Python C:\Temp\ogk-x64-server-venv\Scripts\python.exe -IncludeAgentPackage -RequireInstaller
+```
+**Expected:** `exit 0` for both builds; `design-system/generate.py --check` (`17 files`); `dist\OGK-Agent\OGK-Agent.exe self-check` passes; `dist\OGK-Server\OGK-Server.exe --self-check --no-tk` exits `0` (verifying `vi-datetime.js` & `browser-extension/worker.js`); PE machine `0x8664` (`AMD64`); artifacts produced: `OGK-Agent-Setup-x64.exe`, `OGK-Agent-Windows.zip`, `OGK-Server-Setup-x64.exe`, `OGK-Server-Windows-x64.zip` (plus `.sha256` & CSV); zero `.db`, `secrets.json`, keys, or logs inside `dist\`.
+
+For running the automated test suite in Step 4, create `.venv` with all locked requirements:
+```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements\backend.txt -r requirements\windows-agent.txt -r requirements\dev.txt
-
-# Build real AMD64 PyInstaller bundle + SHA-256 CSV + OGK-Agent-Windows.zip
-powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1
 ```
-**Expected:** `exit 0`, `design-system/generate.py --check` (`13 files`), `dist\OGK-Agent\OGK-Agent.exe self-check` passes, `dist\windows-bundle-sha256.csv` and `dist\OGK-Agent-Windows.zip` (+ `.sha256`) created.
 
 ### Step 2 — Start Isolated Trusted-LAN HTTPS Backend
 On the parent host (or separate disposable directory on the LAN):
@@ -117,16 +127,88 @@ powershell -ExecutionPolicy Bypass -File packaging\run-windows-block2.ps1 -Stage
 
 ---
 
-## 4. Prioritized Manual Desktop & Two-Device Tests
+## 4. Phase 5B — Native Windows 10/11 x64 Acceptance Checklist (M1–M6)
 
-| # | Test Area | Procedure | Quantitative Pass Threshold |
-| --- | --- | --- | --- |
-| **M1** | **Chrome & Edge Extension (`F2.3`, `F2.5`, `F-P0-04`)** | Load unpacked `browser-extension\` in **both** Chrome and Edge. Sign in on `https://<LAN-IP>:8008/child/` with device PIN. Test: (a) disk cache, memory cache, BFCache Back/Forward, and open-tab redirect to `blocked.html`; (b) SafeSearch on Google & Bing; (c) `tongdai111.vn` exempt even if explicitly blocked; (d) rogue origin cannot hijack extension; (e) zero duplicate companion popups while extension is connected, single fallback popup when extension disabled/InPrivate; (f) full browser restart shows honest `OFF` status. | Passes identically on **both** Chrome and Edge; `0` URL paths/queries leaked in `blocked.html`. |
-| **M2** | **Quota Warnings, Lock & Schedule Boundary (`F1.1`, `F1.2`, `F1.4`)** | Set 3-minute test quota → observe 1-min warning, 3 s pre-lock Vietnamese explanation, and native Windows lock at deadline; grant `+15m` → verify warnings re-arm. Set schedule boundary → time lock after boundary. Issue urgent remote lock & unlock from `/parent/`. | Quota lock at deadline; schedule lock **`<= 5 s`** after boundary; urgent lock/unlock **`<= 5 s`**. |
-| **M3** | **Physical 1-Hour Timing Accuracy (`F1.3`)** | With a real stopwatch, use the unlocked desktop actively for ~45 min, leave completely idle for 10 min (must stop counting after 5 min idle), and lock Windows for 5 min (must not count). Compare reported `overall_seconds` in `/parent/` and `/child/` against actual active seconds. | Drift **`<= ±30 s/hr`**; parent and child dashboards match. |
-| **M4** | **Offline Reboot & Recovery (`F-P1-16`, `F4.5`)** | Disconnect child device from LAN, reboot Windows, log in as `child-test` (confirm cached DNS/app rules continue and consumed quota is preserved), then reconnect LAN and verify automatic clock reconciliation and queued event upload. | Zero quota reset on reboot; automatic reconnect & deduped upload without service restart. |
-| **M5** | **Two-Device Demo & Profile Deletion (`F4.1`, `F3.4`, `F4.5`)** | Enroll Child Device #2 under the same child profile. (a) Use both online simultaneously → verify shared quota charges `2 device-sec/sec`. (b) Disconnect both, use offline, reconnect → verify exact-once reconciliation. (c) Take Device #2 offline, delete the child profile in `/parent/` → verify immediate server deletion, Device #1 wipes immediately, Device #2 shows `pending wipe`, then reconnect Device #2 → verify wipe executes, `pending wipe` transitions to `wiped`, and late uploads are quarantined. | Exact-once reconciliation; `pending wipe` → `wiped` verified; zero child data left after deletion. |
-| **M6** | **Clean Uninstall & Rollback** | Stop and remove `OGKAgentService` on both devices, remove `C:\Program Files\OGK-Agent` and `C:\ProgramData\OGK-Agent`, and confirm normal internet DNS and Chrome/Edge Secure DNS policies are fully restored. | Adapter DNS off `127.0.0.1`; `DnsOverHttpsMode` restored; normal browsing works. |
+Execute every gate **M1–M6** on clean native Windows 10/11 `AMD64` machines/VMs (snapshots `S0-clean` -> `S1-built` -> `S2-enrolled`) using synthetic test data only. Do **not** test on production/personal data or ARM64 emulation.
+
+### M1 — Clean Installation, Trust Binding, Chrome & Edge Extension (`F2.3`, `F2.5`, `F-P0-04`, `P5-P1-03`, `P5-P2-02`)
+- **Pre-conditions:** Clean x64 Parent host + clean x64 Child Device #1 (`S0-clean`), non-Admin account `child-test`, Chrome x64 and Edge x64 installed, no Python/Node required on target install machines.
+- **Artifacts:** `OGK-Server-Setup-x64.exe`, `OGK-Agent-Setup-x64.exe` (downloaded via `/kids/`), `C:\Program Files\OGK-Agent\_internal\extension` (or `/kids/extension.zip`), `public-trust.zip`.
+- **Actions:**
+  1. Run `OGK-Server-Setup-x64.exe` on Parent host, finish first-run setup wizard, verify `https://<LAN-IP>:8008/parent/` and `/kids/` (`Cache-Control: no-store` on `/api/v1/*`, `/kids/` detects `x64` and offers `OGK-Agent-Setup-x64.exe` with matching SHA-256).
+  2. Verify date/time pickers on Edge (`en-US` locale): Reports `Tùy chỉnh` and Overview `Cho phép ngoài lịch` modal display `dd/mm/yyyy` and 24-hour `HH:mm` (no `mm/dd/yyyy`, no `AM/PM`, no raw HTTP 422).
+  3. On Child Device #1, install `OGK-Agent-Setup-x64.exe` (and separately verify `CaiDat_MayCon.bat` from `OGK-Agent-Windows.zip`), confirm certificate SHA-256 fingerprint out-of-band, pair device, and publish Policy `v1`.
+  4. Load bundled extension in **both** Chrome and Edge, sign in at `/child/` with device PIN, and test: (a) disk cache, memory cache, BFCache Back/Forward, and open-tab redirect to `blocked.html`; (b) DNS vs Extension parity (`UNCLASSIFIED=block` + `EDUCATION=allow` keeps education sites accessible); (c) SafeSearch on Google & Bing; (d) `tongdai111.vn` exempt even when explicitly blocked; (e) expired policy clears DNR rules without wiping a still-valid 12h credential and recovers automatically on server reconnect; (f) zero duplicate companion popups while connected, single fallback popup when extension disabled/InPrivate.
+- **Expected outcomes:** Both installers exit `0` with no console flash; `OGKAgentService` (`LocalSystem`) & visible tray icon run cleanly; both Chrome and Edge enforce cached-page blocks identically with zero URL path/query leakage; Child Tray shows Online consistently with Parent Dashboard.
+- **Evidence to collect:** Installer exit codes, SHA-256 hashes, `sc.exe qc OGKAgentService`, `icacls` output, screenshots of `/kids/`, Edge `en-US` date pickers, `blocked.html` URL/UI in Chrome & Edge, Parent Activity Report showing `browser_navigation` blocks separated from `dns_filter` technical counts.
+- **PASS / FAIL criteria:** PASS only if ALL sub-checks pass on native `AMD64` in both Chrome and Edge with zero path/query leaks and zero unhandled errors; any silent failure, wrong arch detection, or DNS/Extension mismatch is FAIL.
+- **Recovery:** Revert Child VM to `S0-clean` (or run M6 clean uninstall) if enrollment aborts mid-wizard.
+
+### M2 — Quota Warnings, Automatic Lock, Remote Controls, Schedule Boundary & Child Requests (`F1.1`, `F1.2`, `F1.4`, `P5-P1-04`, `P5-P2-01`)
+- **Pre-conditions:** Child Device #1 enrolled (`S2-enrolled`), logged in as `child-test`, Parent Dashboard open on Parent host.
+- **Artifacts:** Installed `OGK-Agent.exe` (`AMD64`), `OGK-Server.exe` (`AMD64`), Parent & Child Web portals.
+- **Actions:**
+  1. Publish 3-minute test quota (`180s`), wait for 1-minute warning and 3-second Vietnamese pre-lock explanation, confirm native Windows lock at `180s` (no `AttributeError` crash).
+  2. Unlock & issue `+15m` (`add_15m`) from Parent Dashboard; immediately disconnect LAN briefly or verify Child Tray + enforcement both reflect `+900s` without double-counting; confirm warnings re-arm.
+  3. Set weekly schedule boundary (or `Cho phép ngoài lịch` modal expiry); verify 5m/1m advance warnings, 60s save-work grace on live tightening, and lock `<= 5 s` after boundary.
+  4. Issue remote `Khóa ngay` and `Mở khóa`; measure end-to-end latency.
+  5. Submit structured requests from Child Web (website appeal, app appeal, +15m request, site-limit/curfew message) and verify newest-first order in Child Tray, Child Web, and Parent Inbox; approve/deny from Parent Inbox and confirm resulting policy/command actually enforces on Child Device #1.
+- **Expected outcomes:** Exact quota lock at `180s`, schedule lock `<= 5 s`, remote lock/unlock `<= 5 s`, `+15m` reflected consistently across Tray and Agent, Child Tray requests sorted newest-first, approved domain/app/time requests take effect automatically.
+- **Evidence to collect:** Measured latencies (ms/s), screenshots of 1-min warning / pre-lock notice / Child Tray request order / Parent Inbox decision + audit trail, `startup-diagnostics.log` excerpt.
+- **PASS / FAIL criteria:** PASS if quota locks cleanly at deadline, schedule/urgent commands apply `<= 5 s`, no double-grant occurs, and all request types apply/reject accurately; any crash, missed lock, or inverted Tray ordering is FAIL.
+- **Recovery:** Publish generous quota (`480 min`) and open schedule via `/parent/` (or local `OGK-Agent.exe recover` if locked offline).
+
+### M3 — Physical 1-Hour Timing Accuracy & Application Control (`F1.3`, `P5-P0-02`, `P5-P1-08`, `P5-P2-04`)
+- **Pre-conditions:** Child Device #1 (`S2-enrolled`) logged in as `child-test`, generous daily quota (`480 min`), independent stopwatch ready.
+- **Artifacts:** Installed `OGK-Agent.exe` (`AMD64`), benign test executables (including one with spaces/parentheses in filename and a renamed copy for SHA-256 testing).
+- **Actions:**
+  1. Start physical stopwatch: actively interact with desktop for ~45 min, leave completely idle for 10 min (must stop charging after 5 min idle), and lock Windows for 5 min (must charge `0 s`).
+  2. During active usage, verify newly launched benign app appears in Parent `+ Thêm ứng dụng` inventory without manual hash entry; block it (and test an executable with spaces/parentheses); verify renamed copy with identical SHA-256 is also terminated and grouped under one app identity in Reports.
+  3. Compare `overall_seconds` and Top 10 user apps (separated from `Ứng dụng hệ thống & nền`) between Parent Web and Child Web.
+- **Expected outcomes:** Active-time drift `<= ±30 s/hr`; idle >5m and locked intervals add `0 s`; SHA-256 rename blocking succeeds without `AccessDenied` notification storms; Parent and Child reports agree.
+- **Evidence to collect:** Stopwatch log (start/idle/lock/end timestamps), Parent & Child report screenshots, `app-inventory` picker screenshot, `Block 2 AppBlock` log.
+- **PASS / FAIL criteria:** PASS if `|reported_active - stopwatch_active| <= 30 s`, Parent/Child totals match, and SHA-256 app blocking & grouping pass; drift `> 30 s` or unthrottled fault storms is FAIL.
+- **Recovery:** Remove test app block rules in `/parent/` after capture.
+
+### M4 — Offline Operation, Reboot Persistence, Interface-Index Shift & Reconnect (`F-P1-16`, `F4.5`, `P5-P1-01`)
+- **Pre-conditions:** Child Device #1 (`S2-enrolled`) online with active policy `vN` and recorded `used_seconds > 0`.
+- **Artifacts:** Installed `OGK-Agent.exe` (`AMD64`), `startup-diagnostics.log`, network adapter toggle (disable/enable NIC or disconnect virtual LAN).
+- **Actions:**
+  1. Disconnect Child Device #1 from LAN; confirm Child Tray transitions honestly to offline state while cached DNS (`REFUSED` on blocked domains, `NOERROR` on `tongdai111.vn`) and app/time enforcement continue.
+  2. Reboot Child Device #1 **while still offline** (including if Windows changes the network adapter `InterfaceIndex`); log in as `child-test` after waiting 15–20s at the Windows sign-in screen.
+  3. Verify `OGKAgentService` stays `Running` (zero pre-login `WTSQueryUserToken 1008` crash, zero stale-index DNS snapshot crash), consumed quota did not reset, and `dns-settings-journal.json` exists in `%ProgramData%\OGK-Agent`.
+  4. Reconnect LAN; observe automatic token refresh (`401` -> `/auth/refresh`), heartbeat (`200 OK`), WSS reconnect, outbox drain without duplicate events, and Child Tray returning to Online automatically without restarting the service.
+- **Expected outcomes:** Offline reboot succeeds cleanly without service stop; quota persists; reconnect reconciles clock and uploads queued events exactly once.
+- **Evidence to collect:** Pre/post-reboot `used_seconds`, `Get-NetIPInterface` index comparison, `startup-diagnostics.log`, Windows Application Event Log (`0` OGK errors), Parent Dashboard `last_seen` timestamp.
+- **PASS / FAIL criteria:** PASS if service auto-starts cleanly offline, preserves quota, survives adapter index changes, and reconnects automatically; any startup crash or stuck-offline Tray while Parent shows Online is FAIL.
+- **Recovery:** Reconnect virtual NIC; if DNS was interrupted by an external test fault, run `OGK-Agent.exe maintenance` or `install-windows.ps1 -Mode Uninstall` to verify rollback.
+
+### M5 — Two-Device Shared Quota, Upgrade Lifecycle, Revoke/Re-pair & Profile Deletion (`F4.1`, `F3.4`, `F4.5`, `P5-P2-05`)
+- **Pre-conditions:** Parent host running `OGK-Server.exe` (`AMD64`) + TWO native x64 Child Devices (#1 and #2) enrolled under the same synthetic child profile (plus a separate sibling profile).
+- **Artifacts:** `OGK-Agent-Setup-x64.exe`, `packaging/install-windows.ps1`, `packaging/update-windows.ps1`.
+- **Actions:**
+  1. **Upgrade safety:** On Child Device #1, run `install-windows.ps1 -Mode Update -UseVersionedRelease -SkipWizard` and verify `active-release.txt`, Start Menu shortcut target, `unins000.exe` preservation, and 100% `%ProgramData%\OGK-Agent` preservation (zero re-pairing).
+  2. **Simultaneous online shared quota:** Use Device #1 and Device #2 concurrently for 3–5 minutes; verify shared quota charges `~2 device-seconds/second`.
+  3. **Simultaneous offline overspend & exact-once reconciliation:** Disconnect both devices, use both offline, reconnect in sequence; verify exact-once event upload and prompt lock if reconciled total exhausts quota.
+  4. **Revoke & re-pair:** Revoke a test device in `/parent/`, verify old credential receives `401` and stops syncing, then re-enroll via `OGK-Agent.exe setup` (verifying existing `OGKAgentService` updates cleanly without `ERROR_SERVICE_EXISTS 1073`).
+  5. **Online + offline deletion wipe:** Take Device #2 offline, trigger **Xóa toàn bộ dữ liệu của con tôi** in `/parent/`. Confirm server deletes child tables immediately (sibling intact), Device #1 wipes immediately and acknowledges, Device #2 shows `pending wipe`. Reconnect Device #2; confirm local cache wipes, receipt updates `pending wipe` -> `applied` without service restart, and late uploads return `401`.
+- **Expected outcomes:** Versioned upgrade preserves all state and uninstaller; concurrent quota charges `2x`; revoked tokens rejected; online+offline wipe completes cleanly with zero data resurrection.
+- **Evidence to collect:** `active-release.txt` & `.lnk` target inspection, Parent shared-quota screenshots, `v1_deletion_wipes` / UI `pending wipe` -> `applied` screenshots, `401` verification log.
+- **PASS / FAIL criteria:** PASS only when concurrent two-device quota, lock-safe upgrade, revoke/re-pair, and online+offline deletion all succeed with sibling profile untouched; data loss on upgrade or failed wipe receipt is FAIL.
+- **Recovery:** Revert both child VMs to `S2-enrolled` or `S0-clean` after capturing evidence.
+
+### M6 — Clean Uninstallation & Guaranteed DNS / DoH Restoration (`P5-P1-02`, `P5-P2-05`)
+- **Pre-conditions:** Record original IPv4/IPv6 DNS (both a DHCP adapter case and a manual static DNS case such as `8.8.8.8`/`1.1.1.1`) and Chrome/Edge `DnsOverHttpsMode` registry state before installing Agent on Child Device #1 & #2.
+- **Artifacts:** Windows Installed Apps (`unins000.exe`), `packaging/CaiDat_MayCon.bat` (`Uninstall`), `OGK-Agent.exe maintenance`.
+- **Actions:**
+  1. **Normal uninstall (DHCP & static DNS):** Uninstall via Windows Installed Apps (`unins000.exe`) on Device #1 (DHCP baseline) and via `CaiDat_MayCon.bat` / `maintenance` on Device #2 (static DNS baseline).
+  2. **Stopped/crashed service uninstall:** On a fresh snapshot (`S2-enrolled`), force-stop/kill `OGKAgentService` so DNS remains pointed at `127.0.0.1` and run uninstaller while the service is stopped; confirm restoration reads `dns-settings-journal.json` (and verify loopback-fallback path if journal is absent) and restores original DNS & browser DoH policies.
+  3. **Post-uninstall checks:** Verify `sc.exe query OGKAgentService` returns `1060` (does not exist), zero `OGK-Agent` processes remain, `C:\Program Files\OGK-Agent` and `C:\ProgramData\OGK-Agent` are removed (only when DNS restore succeeded), adapter DNS matches pre-install DHCP/static baseline (NEVER `127.0.0.1`/`::1`), Chrome/Edge `DnsOverHttpsMode` matches pre-install state, and external HTTPS browsing succeeds.
+  4. **Failure-honesty check (isolated VM):** Simulate a read-only/blocked restore condition or verify automated test coverage that uninstaller exits with code `2`, warns the user explicitly, and preserves `dns-settings-journal.json` without claiming success.
+- **Expected outcomes:** Original IPv4/IPv6 DNS (DHCP vs static) and Chrome/Edge DoH restored accurately in both running-service and stopped-service uninstalls; zero stuck loopback DNS; normal internet connectivity verified immediately after uninstall.
+- **Evidence to collect:** Pre-install and post-uninstall `Get-DnsClientServerAddress` (IPv4 & IPv6), registry dump of `HKLM:\SOFTWARE\Policies\{Google\Chrome,Microsoft\Edge}`, `sc.exe query OGKAgentService` (`1060`), external `Invoke-WebRequest https://example.com` (`200 OK`), uninstaller exit code.
+- **PASS / FAIL criteria:** PASS if every adapter's original DHCP/static DNS and browser DoH match pre-install state, zero OGK service/files remain, and external HTTPS works; leaving `127.0.0.1`/`::1` or reporting success on failed restore is an immediate FAIL.
+- **Recovery:** If a test fault leaves loopback DNS on a test VM, run `Set-DnsClientServerAddress -InterfaceIndex <idx> -ResetServerAddresses` and remove forced `DnsOverHttpsMode`, or revert VM to `S0-clean`.
 
 ---
 

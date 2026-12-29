@@ -14,7 +14,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent.dns_proxy import Upstream
-from agent.dns_settings import SettingsTransaction, WindowsDNSDriver
+from agent.dns_settings import MirroredDnsJournal, SettingsTransaction, WindowsDNSDriver
 from agent.local_cache import LocalCache, SQLiteJournal
 from agent.loopback import CompanionBridge
 from agent.platform_adapters import WindowsProtectedFiles, WindowsProcesses
@@ -131,13 +131,14 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
     try:
         mark('check_wipe_tombstone')
         if cache.get('wiped'):
-            if os.name == 'nt' and cache.get('dns_settings') is not None:
+            dns_journal = MirroredDnsJournal(SQLiteJournal(cache), directory / 'dns-settings-journal.json')
+            if os.name == 'nt' and dns_journal.read() is not None:
                 wipe_driver = WindowsDNSDriver(config['interface_indexes'])
                 if hasattr(wipe_driver, 'configure_adapter_identity'):
                     wipe_driver.configure_adapter_identity(
                         adapters=cache.get('adapter_identity') or config.get('interface_adapters')
                     )
-                await asyncio.to_thread(SettingsTransaction(wipe_driver, SQLiteJournal(cache)).restore)
+                await asyncio.to_thread(SettingsTransaction(wipe_driver, dns_journal).restore)
             tombstone = cache.get('wiped')
             if tombstone.get('wipe_token'):
                 wipe_transport = SecureTransport(config['server_url'], cafile=config['ca_file'], pins=config['tls_pins'])
@@ -216,7 +217,10 @@ async def run(config_path, *, directory=None, diagnostic=False, service_mode=Fal
                             adapters=saved_adapters,
                             on_resolved=_persist_adapters,
                         )
-                    settings = SettingsTransaction(dns_driver, SQLiteJournal(cache))
+                    settings = SettingsTransaction(
+                        dns_driver,
+                        MirroredDnsJournal(SQLiteJournal(cache), directory / 'dns-settings-journal.json'),
+                    )
                 mark('init_companion_bridge')
                 bridge = CompanionBridge(session)
                 if handoff:

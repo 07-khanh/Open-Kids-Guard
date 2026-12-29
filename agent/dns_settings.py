@@ -10,12 +10,92 @@ import ipaddress
 import json
 import os
 import subprocess
+from pathlib import Path
 
 from agent.startup_diagnostics import sanitize_diagnostic_text
 
 
 BROWSERS = (r"SOFTWARE\Policies\Google\Chrome", r"SOFTWARE\Policies\Microsoft\Edge")
+LOOPBACK_DNS_ADDRS = frozenset({"127.0.0.1", "::1"})
 MAX_STDERR_DETAIL = 1200
+
+
+class JsonFileDnsJournal:
+    """Atomic, durable JSON recovery journal for Windows DNS/DoH settings.
+
+    Stores ONLY adapter indexes/GUIDs/names, pre-agent DNS server IPs (empty for DHCP),
+    and Chrome/Edge DnsOverHttpsMode policy values — zero credentials, tokens, or keys.
+    Readable by elevated Administrators during repair/uninstall even when LocalSystem
+    DPAPI state is unavailable after a crash or reboot.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def read(self):
+        if not self.path.is_file():
+            return None
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def write(self, snapshot) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        payload = json.dumps(snapshot, indent=2)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.path)
+
+    def clear(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+
+class MirroredDnsJournal:
+    """Mirrors the LocalSystem encrypted SQLite DNS journal to an atomic JSON file
+    inside the protected ProgramData directory so Administrator uninstall/repair can
+    always restore original DHCP/static DNS & DoH settings if the service crashed."""
+
+    def __init__(self, primary, mirror_path: Path):
+        self.primary = primary
+        self.mirror = JsonFileDnsJournal(mirror_path)
+
+    def read(self):
+        primary_snap = self.primary.read()
+        if primary_snap is not None:
+            return primary_snap
+        try:
+            return self.mirror.read()
+        except Exception:
+            return None
+
+    def write(self, snapshot) -> None:
+        self.primary.write(snapshot)
+        try:
+            self.mirror.write(snapshot)
+        except OSError:
+            # Primary SQLite journal is durable; mirror failure must not break LocalSystem apply.
+            pass
+
+    def clear(self) -> None:
+        self.primary.clear()
+        try:
+            self.mirror.clear()
+        except OSError:
+            pass
+
+
+def find_loopback_dns_rows(rows: list[dict]) -> list[dict]:
+    """Return adapter family rows whose configured or effective DNS points to loopback."""
+    stuck: list[dict] = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        servers = [str(s).strip().lower() for s in (row.get("servers") or []) if str(s).strip()]
+        effective = [str(s).strip().lower() for s in (row.get("effective_servers") or []) if str(s).strip()]
+        if any(addr in LOOPBACK_DNS_ADDRS for addr in (*servers, *effective)):
+            stuck.append(row)
+    return stuck
 
 
 class SubprocessCommandError(subprocess.CalledProcessError):

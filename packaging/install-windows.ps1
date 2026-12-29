@@ -138,6 +138,29 @@ function Set-SafeScmRecovery {
     & sc.exe failureflag $Name 0 | Out-Null
 }
 
+function Sync-StartMenuShortcuts {
+    param([Parameter(Mandatory = $true)][string]$ActiveExePath)
+    if (-not (Test-Path -LiteralPath $ActiveExePath -PathType Leaf)) { return }
+    $activeDir = Split-Path -Parent $ActiveExePath
+    $commonPrograms = [Environment]::GetFolderPath('CommonPrograms')
+    if ([string]::IsNullOrWhiteSpace($commonPrograms)) { return }
+    $groupDir = Join-Path $commonPrograms 'OpenGuard Kids'
+    if (-not (Test-Path -LiteralPath $groupDir -PathType Container)) { return }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($lnk in @(Get-ChildItem -LiteralPath $groupDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
+            try {
+                $sc = $shell.CreateShortcut($lnk.FullName)
+                if (-not [string]::IsNullOrWhiteSpace($sc.TargetPath) -and ([System.IO.Path]::GetFileName($sc.TargetPath) -ieq 'OGK-Agent.exe')) {
+                    $sc.TargetPath = $ActiveExePath
+                    $sc.WorkingDirectory = $activeDir
+                    $sc.Save()
+                }
+            } catch {}
+        }
+    } catch {}
+}
+
 function Find-LockedFiles {
     param([Parameter(Mandatory = $true)][string]$Directory)
     $locked = New-Object System.Collections.Generic.List[object]
@@ -410,6 +433,7 @@ if ($effectiveMode -eq 'Install') {
     }
     Invoke-BundleSelfCheck -ExePath $installedExe -Label 'installed'
     Set-Content -Path (Join-Path $rootFull 'active-release.txt') -Value $installedExe -Encoding Ascii
+    Sync-StartMenuShortcuts -ActiveExePath $installedExe
     Write-Host "Fresh installation verified at $rootFull."
 
     if (-not $SkipWizard) {
@@ -492,6 +516,7 @@ try {
     }
     Invoke-BundleSelfCheck -ExePath $destExe -Label 'installed'
     Set-Content -Path (Join-Path $rootFull 'active-release.txt') -Value $destExe -Encoding Ascii
+    Sync-StartMenuShortcuts -ActiveExePath $destExe
 
     if ($null -ne $existingService) {
         if ($isVersionedRelease) {

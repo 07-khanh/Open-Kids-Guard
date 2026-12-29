@@ -378,9 +378,9 @@ if ($lockedFiles.Count -gt 0) {
 }
 Write-Host "Lock probe passed across $($destFiles.Count) existing destination file(s)."
 
-# 6. Mirror bundle with bounded/no-retry robocopy, preserving destination NTFS ACLs and ProgramData.
+# 6. Mirror bundle with bounded/no-retry robocopy, preserving Inno Setup uninstaller, scripts, releases, ACLs, and ProgramData.
 Write-Host "Mirroring bundle with bounded no-retry robocopy (/MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA)..."
-& robocopy.exe $sourceFull $destFull /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP
+& robocopy.exe $sourceFull $destFull /MIR /R:0 /W:0 /COPY:DAT /DCOPY:DA /NP /XF 'unins*.exe' 'unins*.dat' 'active-release.txt' /XD 'scripts' 'releases'
 $robocopyExit = $LASTEXITCODE
 if ($robocopyExit -ge 8) {
     Write-Host ''
@@ -426,6 +426,7 @@ try {
     }
     exit 4
 }
+Set-Content -Path (Join-Path $destFull 'active-release.txt') -Value $destExe -Encoding Ascii
 
 # 8. Preserve or restore the intended startup type and optionally restart the service.
 if ($targetStartup -ne $originalStartup) {

@@ -75,3 +75,6 @@ uvicorn==0.55.0
     # via -r requirements/backend.in
 websockets==17.4
     # via -r requirements/backend.in
+
+# Pinned inactive platform requirements from the input.
+pywin32==311; sys_platform == "win32"

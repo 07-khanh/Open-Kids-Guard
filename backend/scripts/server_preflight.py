@@ -79,8 +79,31 @@ def check_port_available(port: int, *, host: str = '127.0.0.1') -> PortCheckResu
     """
     if not (1 <= int(port) <= 65535):
         return PortCheckResult(int(port), False, f'Cổng {port} không hợp lệ (chỉ từ 1 đến 65535).', 8008)
+    if os.name == 'nt':
+        # On Windows, binding 127.0.0.1 can succeed even when another process listens on
+        # 0.0.0.0:port with SO_REUSEADDR (e.g. Uvicorn). Probe loopback TCP reachability first.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(0.2)
+            if probe.connect_ex(('127.0.0.1', int(port))) == 0:
+                alt = find_available_port(preferred=int(port) + 1)
+                return PortCheckResult(
+                    int(port),
+                    False,
+                    f'Cổng TCP {port} đang được tiến trình khác sử dụng. Hệ thống không tự tắt ứng dụng khác.',
+                    suggested_port=alt,
+                )
+        except OSError:
+            pass
+        finally:
+            try:
+                probe.close()
+            except OSError:
+                pass
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         sock.bind((host, int(port)))
         return PortCheckResult(int(port), True, f'Cổng TCP {port} đang sẵn sàng.')
     except OSError as exc:

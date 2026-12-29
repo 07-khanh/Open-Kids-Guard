@@ -4,13 +4,17 @@ This household/lab system collects usage metadata to help a parent and child
 understand computer use and apply visible, agreed rules. **Zero third-party
 telemetry. Zero content inspection.** It does not collect page text, full URLs,
 window titles, keystrokes, screenshots, messages, emails or document contents.
-The extension reads only the active/navigating top-level tab hostname for timing
-and complementary cached-page navigation blocking (`webNavigation` +
-`declarativeNetRequest`, using device-scoped policy snapshots from the trusted LAN
-server and a session-only 12-hour token; no URL paths, query strings, page DOM, or
-titles are read). Full hostnames are transient for DNS/enforcement; reporting uses
-a bundled Public Suffix List to retain registrable domains. Unknown domains are
-allowed by default.
+The extension reads only the active/navigating top-level tab hostname for timing,
+complementary cached-page navigation blocking (`webNavigation` +
+`declarativeNetRequest`), and browser-only blocked-navigation reporting
+(`POST /api/v1/extension/blocked-navigation`), using device-scoped policy
+snapshots from the trusted LAN server and a 12-hour device-scoped bearer token
+stored in `chrome.storage.local[v1Session]` (so protection survives MV3
+service-worker suspension and browser restarts within the 12-hour TTL; cleared
+immediately on `401`, token expiry, or manual disconnect; no URL paths, query
+strings, page DOM, or titles are read). Full hostnames are transient for
+DNS/enforcement; reporting uses a bundled Public Suffix List to retain
+registrable domains. Unknown domains are allowed by default.
 
 Data travels only to the parent-controlled HTTPS LAN server and authenticated
 127.0.0.1 IPC. The server's `/kids/` setup page and `/api/v1/server/binding-info`
@@ -123,6 +127,9 @@ status remains visible while an offline device has not acknowledged erasure.
 | `v1_requests.feedback` | Parent-authored response to the child | 90 days from RequestState.created_at; undated expires on cleanup | GCM | P/C own transparency where exposed; S |
 | `v1_domain_attribution.delivery_id` | Deduplicate delivery without altering the seven F3 event fields | With activity (90 days) | SQL | P/C own transparency where exposed; S |
 | `v1_domain_attribution.category` | Classify measured domain duration before hostname minimization | With activity (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_activity_metadata.delivery_id` | Join additive metadata to its closed F3 activity row | With activity (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_activity_metadata.source` | Distinguish confirmed `browser_navigation` blocks from `dns_filter` episodes | With activity (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_activity_metadata.app_sha256` | Group verified renamed executables in reports without storing file paths | With activity (90 days) | SQL | P/C own transparency where exposed; S |
 | `v1_heartbeat_usage.device_id` | Bind records or credentials to one enrolled device | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_heartbeat_usage.period_id` | Identify quota day without permitting duplicate resets | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_heartbeat_usage.used_seconds` | Cumulative device-seconds; independent of app/domain intervals | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
@@ -132,6 +139,10 @@ status remains visible while an offline device has not acknowledged erasure.
 | `v1_request_states.status` | Display pending/applied/failed/expired command or request decision state | With request (90 days) | SQL | P/C own transparency where exposed; S |
 | `v1_request_states.decided_at` | Decision UTC for accountability | With request (90 days) | SQL | P/C own transparency where exposed; S |
 | `v1_request_states.command_id` | Bind grant/request/receipt to exactly one command | With request (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_request_contexts.request_id` | Bind structured appeal target to its request | With request (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_request_contexts.target_type` | Distinguish structured `domain`, `app`, or `time` appeal target | With request (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_request_contexts.subject` | Validated registrable domain or executable basename (zero URLs or paths) | With request (90 days) | SQL | P/C own transparency where exposed; S |
+| `v1_request_contexts.block_kind` | Distinguish policy/category/site-limit/curfew block context for parent review | With request (90 days) | SQL | P/C own transparency where exposed; S |
 | `v1_commands.id` | Stable record identity | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_commands.device_id` | Bind records or credentials to one enrolled device | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_commands.sequence` | Order device commands and reject stale manual changes | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
@@ -160,6 +171,9 @@ status remains visible while an offline device has not acknowledged erasure.
 | `v1_quota_periods.document` | Typed canonical protocol state (expanded below); not arbitrary content | Until profile deletion; operational/replay state | SQL | P/C own transparency where exposed; S |
 | `v1_collection_health.device_id` | Bind records or credentials to one enrolled device | Until profile deletion; operational/replay state | SQL | P minimized gap counts; S |
 | `v1_collection_health.document` | Typed canonical protocol state (expanded below); not arbitrary content | Until profile deletion; operational/replay state | SQL | P minimized gap counts; S |
+| `v1_device_app_inventory.device_id` | Bind path-free discovered app catalog to one enrolled device | Until profile deletion; operational/replay state | SQL | P own device picker; S |
+| `v1_device_app_inventory.updated_at` | Record last verified inventory sync timestamp | Until profile deletion; operational/replay state | SQL | P own device picker; S |
+| `v1_device_app_inventory.document` | Path-free app catalog (`process_name`, `display_name`, `sha256`, `observed_names`, `source`; zero file paths or window titles) | Until profile deletion; operational/replay state | SQL | P own device picker; S |
 | `v1_deletion_wipes.device_id` | Bind records or credentials to one enrolled device | Pending: until applied; completed: 90 days | SQL | P opaque status; bound agent wipe/receipt only; S digests |
 | `v1_deletion_wipes.parent_id` | Authorize the owning parent | Pending: until applied; completed: 90 days | SQL | P opaque status; bound agent wipe/receipt only; S digests |
 | `v1_deletion_wipes.deletion_id` | Group minimal wipe delivery after erasure | Pending: until applied; completed: 90 days | SQL | P opaque status; bound agent wipe/receipt only; S digests |
@@ -312,8 +326,8 @@ The optional category and delivery IDs stay in the envelope, never in `subject`.
 | foreground app PID | Resolve enrolled SHA-256 identity in the same user session without persisting paths | Latest sample in RAM (never persisted or uploaded) | Authenticated IPC | Agent/companion |
 | active browser hostname/browser | Domain attribution; browser is chrome.exe/msedge.exe | Server RAM ≤10s; agent current observation only | Scoped TLS pulse; no persisted full hostname | Bound browser/agent; S |
 | TimingPulse.navigation_enforcing / policy_version | Suppress duplicate companion popups only while the focused browser extension enforces the matching policy version | Server RAM ≤10s | Scoped TLS pulse | Bound browser/agent; S |
-| Extension policy snapshot (`/api/v1/extension/policy`) | Deliver device-scoped domain/category rules and immutable exemptions to connected extension | Browser `chrome.storage.session` only (cleared on full restart / 401 / expiry) | Scoped TLS; no agent credentials | Bound browser extension; S |
-| Extension local status (`v1Status`, `last_origin`) | Display connected/disconnected/expired state and `/child/` reconnect link after browser restart | Browser `chrome.storage.local` (non-secret; zero tokens or browsing history) | Local browser profile storage | Child browser UI |
+| Extension session & policy snapshot (`v1Session` in `chrome.storage.local`; active cache in `chrome.storage.session`) | Deliver device-scoped domain/category rules, immutable exemptions, and 12h bearer credential across MV3 worker suspension/browser restarts; cleared on `401`, token expiry, or manual disconnect (expired policy clears DNR immediately while keeping a still-valid credential so sync recovers when the server returns) | At most 12h credential TTL; policy expires per signed `expires_at` | Browser profile storage + scoped TLS; no agent credentials | Bound browser extension; S |
+| Extension local status (`v1Status`, `trustedOrigin`, `everConnected`) | Display connected/offline/expired/disconnected state and pinned `/child/` origin | Browser `chrome.storage.local` (non-secret; zero tokens or browsing history) | Local browser profile storage | Child browser UI |
 | DNS qname, qtype, answers, TTL | Resolve/block A/AAAA/CNAME; SafeSearch | RAM DNS cache until TTL/timeout/stop | Loopback DNS + LAN upstream | Agent/resolver |
 | BlockExplanation.explanation_id | Match displayed notice/acknowledgement | Live bounded UI queue only | Authenticated IPC | Intended child/agent |
 | BlockExplanation.session_id | Correct user session for notice | Same | Same | Same |
@@ -355,6 +369,7 @@ charged byte counters are queryable only inside that protected directory.
 | outbox.id | Stable per-event/appeal/receipt retry ID | Raw queue ≤30 trusted days; ack until delivered | ACL; payload GCM | SYSTEM |
 | outbox.kind | Route activity/security/appeal/ack | Same | Same | Same |
 | outbox.value | Typed minimal event/appeal/receipt | Same | Same | Same |
+| quarantine.id / kind / reason / value | Preserve permanently rejected (HTTP 422/409) outbox items without blocking valid sync or silently dropping evidence | Bounded ≤30 trusted days; erased on wipe | ACL; payload GCM + DPAPI | SYSTEM |
 | outbox_age.id | Join admission age to queued delivery | With outbox | ACL | SYSTEM |
 | outbox_age.added | Trusted age for thirty-day retention | With outbox | ACL | SYSTEM |
 | queue_size.id | Fixed singleton counter identity | Installation lifetime | ACL | SYSTEM |
@@ -409,6 +424,7 @@ charged byte counters are queryable only inside that protected directory.
 | dns_settings.adapters[].family | Restore IPv4/IPv6 separately | Same | Same | Same |
 | dns_settings.adapters[].servers | Restore previous resolver settings | Same | Same | Same |
 | dns_settings.browser registry snapshots | Prior Secure DNS setting existence/type/value for declared browsers | Same | Same | Same |
+| `dns-settings-journal.json` | Non-secret atomic mirror of `dns_settings` in `%ProgramData%\OGK-Agent` so elevated uninstall/recovery restores original DNS & browser DoH even when the LocalSystem service is stopped (zero tokens, keys, or child data) | Until confirmed DNS restore (preserved if restore fails) | SYSTEM/Admin NTFS ACL | SYSTEM/Admin |
 | wiped.command | Only bound deletion evidence, not activity | Until administrator removes local installation | Same | SYSTEM |
 | wiped.ack | Retry exact wipe receipt across restart | Same | Same | Same |
 | wiped.wipe_token | Only receipt delivery; never ordinary upload authority | Until receipt accepted | Same | SYSTEM |
@@ -429,7 +445,7 @@ charged byte counters are queryable only inside that protected directory.
 | cache.key | Independent local AES key wrapped by SYSTEM DPAPI | Until key rotation/uninstall | DPAPI + ACL | SYSTEM |
 | MMT_DATA_KEY / MMT_DATA_KEY_ID | Server AES-GCM key and identifier | Separately protected until rotation/destruction | Environment + server ACL; never bundled | Authorized server operator |
 | MMT_SIGNING_KEY(S) / MMT_SIGNING_KEY_ID | Separate Ed25519 private signing keys/active ID | Until authenticated rotation/destruction | Environment + server ACL; never agent/extension | Authorized server operator |
-| extension token/origin/protocol | Device-scoped timing/status/notice only | 12h authority; browser session storage until cleared | Browser session storage; TLS | Intended browser only |
+| extension token/origin/protocol | Device-scoped timing/status/navigation-block/notice only | 12h authority (`chrome.storage.local[v1Session]` + active `chrome.storage.session`); cleared on `401`/expiry/disconnect | Local browser profile storage + TLS | Intended browser only |
 
 Public classification corpus, PSL and SafeSearch mappings are bundled reference
 data, not collected browsing history. Hash caches and observed executable paths

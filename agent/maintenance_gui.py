@@ -21,7 +21,13 @@ import sys
 import threading
 from pathlib import Path
 
-from agent.dns_settings import SettingsTransaction, WindowsDNSDriver
+from agent.dns_settings import (
+    JsonFileDnsJournal,
+    SettingsTransaction,
+    WindowsDNSDriver,
+    find_loopback_dns_rows,
+    inspect_windows_adapters,
+)
 from agent.enroll import cancel_pending_enrollment
 from agent.error_messages import translate_error
 from agent.health_check import export_redacted_diagnostics, run_health_checks
@@ -30,62 +36,105 @@ from agent.setup_wizard import (
     INSTALLED_CERT_THUMBPRINT_FILE,
     default_protected_install_root,
     is_windows_admin,
+    resolve_active_agent_exe,
 )
-
-
-class _JsonFileJournal:
-    """Minimal durable JSON journal adapter matching agent/service_runtime.py's DNS journal."""
-
-    def __init__(self, path: Path):
-        self.path = Path(path)
-
-    def read(self):
-        if not self.path.is_file():
-            return None
-        return json.loads(self.path.read_text(encoding='utf-8'))
-
-    def write(self, snapshot) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(snapshot, indent=2), encoding='utf-8')
-
-    def clear(self) -> None:
-        self.path.unlink(missing_ok=True)
 
 
 def restore_dns_settings_for_uninstall(
     data_dir: Path,
     *,
     driver_factory=None,
+    inspect_adapters=None,
 ) -> dict:
-    """Guarantee Windows DNS & browser DoH settings are restored from the durable journal."""
+    """Guarantee Windows DNS & browser DoH settings are restored safely on uninstall/repair.
+
+    1. Primary path: restore exact pre-agent per-adapter IPv4/IPv6 (DHCP or static)
+       and Chrome/Edge DoH settings from dns-settings-journal.json (mirrored atomically
+       by LocalSystem before enabling DNS interception). Preserves the journal if any
+       restoration step fails.
+    2. Safety fallback when no journal file exists (e.g. legacy pre-mirror crash or
+       interrupted install): probe live Windows adapters; if any adapter is still stuck
+       pointing at loopback (127.0.0.1 / ::1), reset those loopback families to DHCP
+       and clear forced DnsOverHttpsMode='off' so the PC never loses internet access.
+    """
     target = Path(data_dir).resolve()
     journal_path = target / 'dns-settings-journal.json'
-    if not journal_path.is_file():
-        return {'restored': False, 'reason': 'no_pending_journal'}
-
-    snapshot = json.loads(journal_path.read_text(encoding='utf-8'))
-    raw_rows = snapshot.get('adapters') or snapshot.get('interfaces') or []
-    interfaces = [
-        int(item['index']) for item in raw_rows
-        if isinstance(item, dict) and int(item.get('index', 0)) > 0
-    ]
-    unique_indexes = sorted(set(interfaces))
-    saved_adapters = None
     cfg_path = target / 'service.json'
+    cfg = {}
     if cfg_path.is_file():
-        cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
-        saved_adapters = cfg.get('interface_adapters')
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        except Exception:
+            cfg = {}
+    saved_adapters = cfg.get('interface_adapters')
+
+    if journal_path.is_file():
+        snapshot = json.loads(journal_path.read_text(encoding='utf-8'))
+        raw_rows = snapshot.get('adapters') or snapshot.get('interfaces') or []
+        interfaces = [
+            int(item['index']) for item in raw_rows
+            if isinstance(item, dict) and int(item.get('index', 0)) > 0
+        ]
+        unique_indexes = sorted(set(interfaces))
         if not unique_indexes:
             unique_indexes = [int(i) for i in (cfg.get('interface_indexes') or []) if int(i) > 0]
+        if not unique_indexes:
+            return {'restored': False, 'reason': 'no_interfaces_in_journal'}
 
-    if not unique_indexes:
-        return {'restored': False, 'reason': 'no_interfaces_in_journal'}
+        driver = (driver_factory or WindowsDNSDriver)(unique_indexes)
+        if saved_adapters and hasattr(driver, 'configure_adapter_identity'):
+            driver.configure_adapter_identity(adapters=saved_adapters)
+        SettingsTransaction(driver, JsonFileDnsJournal(journal_path)).restore()
+        return {'restored': True, 'reason': 'restored_from_journal', 'interfaces': unique_indexes}
 
-    driver = (driver_factory or WindowsDNSDriver)(unique_indexes)
+    # No journal file present: only probe live adapters for stuck loopback DNS when
+    # this data_dir actually holds an OGK configuration (service.json) or an explicit
+    # test adapter inspector was supplied — never mutate unrelated host adapters during
+    # an isolated/unconfigured or custom-service uninstall.
+    if not cfg and inspect_adapters is None:
+        return {'restored': False, 'reason': 'no_pending_journal', 'loopback_detected': False}
+    if os.name != 'nt' and driver_factory is None and inspect_adapters is None:
+        return {'restored': False, 'reason': 'no_pending_journal', 'loopback_detected': False}
+
+    probe_indexes = [int(i) for i in (cfg.get('interface_indexes') or []) if int(i) > 0]
+    if not probe_indexes and (inspect_adapters is not None or os.name == 'nt'):
+        try:
+            live = (inspect_adapters or inspect_windows_adapters)()
+            probe_indexes = sorted({int(a['index']) for a in live if isinstance(a, dict) and int(a.get('index', 0)) > 0})
+        except Exception:
+            probe_indexes = []
+    if not probe_indexes:
+        return {'restored': False, 'reason': 'no_pending_journal', 'loopback_detected': False}
+
+    driver = (driver_factory or WindowsDNSDriver)(probe_indexes)
     if saved_adapters and hasattr(driver, 'configure_adapter_identity'):
         driver.configure_adapter_identity(adapters=saved_adapters)
-    SettingsTransaction(driver, _JsonFileJournal(journal_path)).restore()
-    return {'restored': True, 'interfaces': unique_indexes}
+    if not hasattr(driver, 'snapshot'):
+        return {'restored': False, 'reason': 'no_pending_journal', 'loopback_detected': False}
+    live_snapshot = driver.snapshot()
+    stuck_rows = find_loopback_dns_rows(live_snapshot.get('adapters') or [])
+    if not stuck_rows:
+        return {'restored': False, 'reason': 'no_pending_journal', 'loopback_detected': False}
+
+    fallback_adapters = [{**row, 'servers': []} for row in stuck_rows]
+    # Clear forced DnsOverHttpsMode='off' while preserving any non-'off' admin policy.
+    fallback_policies = []
+    for pol in (live_snapshot.get('policies') or []):
+        if isinstance(pol, dict) and pol.get('present') and str(pol.get('value') or '').lower() == 'off':
+            fallback_policies.append({'present': False})
+        else:
+            fallback_policies.append(pol)
+    if len(fallback_policies) != 2:
+        fallback_policies = [{'present': False}, {'present': False}]
+
+    driver.restore({'adapters': fallback_adapters, 'policies': fallback_policies})
+    restored_indexes = sorted({int(r['index']) for r in stuck_rows if int(r.get('index', 0)) > 0})
+    return {
+        'restored': True,
+        'reason': 'loopback_fallback_restored',
+        'loopback_detected': True,
+        'interfaces': restored_indexes,
+    }
 
 
 def _cert_sha1_thumbprint(cert_path: Path) -> str | None:
@@ -186,7 +235,7 @@ def perform_clean_uninstall(
     """Stop & remove OGKAgentService, guarantee DNS restoration, remove recorded cert safely, and clean files."""
     target_data = Path(data_dir).resolve()
     target_install = (install_root or default_protected_install_root()).resolve()
-    exe_path = target_install / 'OGK-Agent.exe'
+    exe_path = resolve_active_agent_exe(target_install)
     actions: list[str] = []
 
     if os.name == 'nt':
@@ -349,7 +398,7 @@ def launch_maintenance_gui(*, data_dir: Path | None = None) -> int:
             return
         try:
             if os.name == 'nt':
-                exe = default_protected_install_root() / 'OGK-Agent.exe'
+                exe = resolve_active_agent_exe(default_protected_install_root())
                 subprocess.run([str(exe), 'stop'], check=False, capture_output=True)
                 restore_dns_settings_for_uninstall(target_data_dir)
                 subprocess.run([str(exe), 'start'], check=True, capture_output=True)
@@ -379,10 +428,18 @@ def launch_maintenance_gui(*, data_dir: Path | None = None) -> int:
         )
         try:
             res = perform_clean_uninstall(data_dir=target_data_dir, remove_data=remove_data)
-            msg = 'Đã dừng và gỡ dịch vụ OGKAgentService, đồng thời khôi phục cấu hình DNS hệ thống.'
-            if res.get('reboot_required'):
-                msg += '\n\nMột số tệp đang được Windows sử dụng sẽ tự động xóa sạch sau khi khởi động lại máy.'
-            messagebox.showinfo('Gỡ cài đặt hoàn tất', msg)
+            if res.get('dns', {}).get('reason') == 'restore_failed':
+                messagebox.showerror(
+                    'Khôi phục DNS chưa hoàn tất',
+                    'Không thể khôi phục hoàn toàn cấu hình DNS/DoH Windows.\n\n'
+                    'Dữ liệu và nhật ký khôi phục (%ProgramData%\\OGK-Agent\\dns-settings-journal.json) '
+                    'đã được giữ lại an toàn. Vui lòng kiểm tra Cài đặt Mạng Windows hoặc thử lại.',
+                )
+            else:
+                msg = 'Đã dừng và gỡ dịch vụ OGKAgentService, đồng thời khôi phục cấu hình DNS hệ thống.'
+                if res.get('reboot_required'):
+                    msg += '\n\nMột số tệp đang được Windows sử dụng sẽ tự động xóa sạch sau khi khởi động lại máy.'
+                messagebox.showinfo('Gỡ cài đặt hoàn tất', msg)
             refresh_health()
         except Exception as exc:
             err = translate_error(exc)

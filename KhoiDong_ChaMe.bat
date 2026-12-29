@@ -16,7 +16,7 @@ echo.
 python --version >nul 2>&1
 if %errorlevel% neq 0 (
     echo [LỖI] Không tìm thấy Python hợp lệ trên máy tính của bạn!
-    echo Vui lòng tải và cài đặt Python 3.11+ từ https://www.python.org/
+    echo Vui lòng tải và cài đặt Python 3.13 ^(64-bit^) từ https://www.python.org/
     echo Lưu ý: Nhớ tích chọn "Add python.exe to PATH" khi cài đặt.
     echo.
     pause

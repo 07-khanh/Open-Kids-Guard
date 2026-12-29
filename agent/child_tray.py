@@ -162,6 +162,36 @@ def format_request_entry(row, tz_name='Asia/Ho_Chi_Minh'):
     return f"{header}\nYêu cầu của con: {row.get('reason', '')}\nPhản hồi: {feedback}"
 
 
+def _request_timestamp_key(row) -> float:
+    raw = row.get('created_at') if isinstance(row, dict) else None
+    if raw is None or raw == '':
+        return 0.0
+    if isinstance(raw, (int, float)):
+        return float(raw) / 1000.0 if raw > 1e12 else float(raw)
+    try:
+        return datetime.fromisoformat(str(raw).replace('Z', '+00:00')).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _format_request_transparency_rows(rows, tz_name='Asia/Ho_Chi_Minh'):
+    """Format request rows newest-first (consistent with Parent Web & Child Web)."""
+    ordered = sorted(
+        list(enumerate(rows or ())),
+        key=lambda pair: (_request_timestamp_key(pair[1]), -pair[0]),
+        reverse=True,
+    )
+    return [
+        (
+            _fmt_local_ts(r.get('created_at'), tz_name) if r.get('created_at') else '—',
+            _REQUEST_STATUSES.get(r.get('status'), 'Đang chờ'),
+            r.get('reason') or '',
+            r.get('feedback') or 'Chưa có phản hồi',
+        )
+        for _idx, r in ordered
+    ]
+
+
 class Win32Icon:
     def __init__(self, show):
         import win32api
@@ -555,15 +585,7 @@ class ChildTray:
                 ('reason', 'Yêu cầu', 210),
                 ('feedback', 'Phản hồi', 210),
             )
-            values = [
-                (
-                    _fmt_local_ts(r.get('created_at'), self.timezone) if r.get('created_at') else '—',
-                    _REQUEST_STATUSES.get(r.get('status'), 'Đang chờ'),
-                    r.get('reason') or '',
-                    r.get('feedback') or 'Chưa có phản hồi',
-                )
-                for r in reversed(rows)
-            ]
+            values = _format_request_transparency_rows(rows, self.timezone)
 
         if not values:
             tk.Label(card, text='Chưa có dữ liệu.', font=FONTS['body'],
