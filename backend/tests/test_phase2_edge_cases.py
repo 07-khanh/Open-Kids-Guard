@@ -159,11 +159,13 @@ def test_crash_or_lost_response_before_checkpoint_recovers_via_repair_without_du
 
 
 def test_checkpoint_directory_invokes_windows_protected_acls_and_cancel_cleans_up(tmp_path, monkeypatch):
+    import os
+
     protected_dirs = []
 
     class FakeProtectedFiles:
         def __init__(self, directory):
-            Path(directory).mkdir(parents=True, exist_ok=True)
+            os.makedirs(os.fspath(directory), exist_ok=True)
             protected_dirs.append(str(directory))
 
     monkeypatch.setattr(enroll, 'WindowsProtectedFiles', FakeProtectedFiles)
