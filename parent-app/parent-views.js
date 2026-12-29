@@ -574,11 +574,14 @@ export function renderOverview({
                 const todayDaily = report?.daily?.at(-1) || null;
                 const todayWebBlocks = todayDaily ? (todayDaily.blocked_web_navigations ?? todayDaily.blocked_domains ?? 0) : 0;
                 const todayBlocked = todayDaily ? ((todayDaily.blocked_apps || 0) + todayWebBlocks) : 0;
+                const hasBrowserData = report?.has_browser_telemetry !== false;
                 blockedCard.append(
                     node('span', `Lượt chặn (${report?.days || 7} ngày)`, {class: 'kpi-label'}),
                     node('span', `${blockedTotal} lượt`, {class: 'kpi-value'}),
                 );
-                if (todayBlocked > 0) {
+                if (!hasBrowserData) {
+                    blockedCard.append(node('p', 'Chưa có dữ liệu chặn từ trình duyệt', {class: 'kpi-meta'}));
+                } else if (todayBlocked > 0) {
                     blockedCard.append(node('p', `Hôm nay: ${todayBlocked} lượt`, {class: 'kpi-meta'}));
                 }
             }
@@ -676,7 +679,13 @@ export function renderOverview({
             requestsCardEl.append(node('p', 'Không có yêu cầu nào đang chờ.', {class: 'empty-state-compact'}));
         } else {
             const list = node('div', undefined, {class: 'compact-list'});
-            for (const req of [...pending].reverse().slice(0, 3)) {
+            const toEpochMs = value => {
+                if (typeof value === 'number') return value > 1e12 ? value : value * 1000;
+                const parsed = Date.parse(value || '');
+                return Number.isFinite(parsed) ? parsed : 0;
+            };
+            const newestPending = [...pending].sort((a, b) => toEpochMs(b.created_at) - toEpochMs(a.created_at));
+            for (const req of newestPending.slice(0, 3)) {
                 const kind = classifyRequestKind(req.reason, req);
                 const item = node('div', undefined, {class: 'compact-list-row'});
                 const body = node('div', undefined, {class: 'compact-list-copy'});
@@ -930,9 +939,11 @@ export function renderActivityReports(container, {
             formatFn: secVal => formatDurationHuman(secVal, {showSecondsUnderMinute: true}),
             showShare: true,
             tone: 'amber',
-            emptyText: telemetryAvailable
-                ? 'Chưa ghi nhận thời lượng duyệt web (cần bật tiện ích trình duyệt).'
-                : 'Chưa có dữ liệu duyệt web từ thiết bị.',
+            emptyText: !telemetryAvailable
+                ? 'Chưa có dữ liệu duyệt web từ thiết bị.'
+                : (!hasBrowserTelemetry
+                    ? 'Chưa có dữ liệu duyệt web (cần bật tiện ích trình duyệt).'
+                    : 'Không có thời lượng duyệt web nào trong khoảng thời gian đã chọn.'),
         }));
 
         const catSec = node('section');
@@ -1228,9 +1239,12 @@ export function renderUnifiedRequestsInbox(container, {
                 }
                 replyBox.append(node('p', 'Yêu cầu ngoài khung giờ lịch tuần. Dùng mục Thiết bị để cấp ngoại lệ lịch tạm thời nếu cần, rồi phản hồi hoặc từ chối tại đây.', {class: 'muted', style: 'margin:0;font-size:12.5px;'}));
             } else if (wk === 'app') {
+                const inventoryForDevice = (!row.device_id || !selectedDeviceId || row.device_id === selectedDeviceId)
+                    ? (deviceApps || [])
+                    : [];
                 const candidates = Array.isArray(row.app_candidates) && row.app_candidates.length
                     ? row.app_candidates
-                    : (deviceApps || []).filter(a => a?.process_name && a?.sha256 && a.process_name.toLowerCase() === resolvedAppProc.toLowerCase());
+                    : inventoryForDevice.filter(a => a?.process_name && a?.sha256 && a.process_name.toLowerCase() === resolvedAppProc.toLowerCase());
                 if (!resolvedAppSha && candidates.length === 1) {
                     resolvedAppSha = candidates[0].sha256;
                 }

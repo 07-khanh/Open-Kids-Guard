@@ -1,6 +1,6 @@
 import {API, isStaleSessionError, node, pages} from '/assets/v1-api.js';
 import {formatViDate, reportStartBounds, transparencySignature} from '/assets/v1-reports.js';
-import {PolicyEditor} from './policy-editor.js';
+import {PolicyEditor, PROCESS_NAME_RE} from './policy-editor.js';
 import {loadWipes, deleteProfile} from './lifecycle.js';
 import {
     buildRemoteChildPortalUrl,
@@ -107,6 +107,9 @@ const status = document.querySelector('#status');
 
 let generation = 0;
 let deviceGeneration = 0;
+let policyGeneration = 0;
+let commandsGeneration = 0;
+let deviceAppsGeneration = 0;
 let polling = false;
 let isLoadingChild = false;
 let lastLoadError = '';
@@ -810,9 +813,71 @@ async function handleRevokeDevice(dev, devName) {
     await loadChild();
 }
 
+function isPolicyNavigationButton(button) {
+    if (!button) return false;
+    return button.id === 'policy-discard'
+        || button.getAttribute?.('role') === 'tab'
+        || Boolean(button.dataset?.subtab)
+        || Boolean(button.dataset?.scheduleMode);
+}
+
+function resetDeviceScopedState() {
+    policyGeneration++;
+    commandsGeneration++;
+    deviceAppsGeneration++;
+    latestDeviceApps = [];
+    latestPolicyEnvelope = null;
+    latestCommands = [];
+    editor.current = null;
+    editor.setDirty(false);
+    editor.setDeviceAppInventory({loaded: false, loading: false, apps: [], error: ''});
+    renderCommandHistoryTable(document.querySelector('#commands'), []);
+    renderCommandHistoryTable(deviceCommandsListEl, []);
+}
+
+function resetParentSessionWorkspace({statusMessage = '', statusState = 'info'} = {}) {
+    setSidebarOpen(false);
+    closeProfileModal();
+    closeAddAppModal();
+    closePinModal();
+    closeBindingView({restoreWorkspace: false});
+    cachedRemoteChildOrigin = '';
+    generation++;
+    deviceGeneration++;
+    resetDeviceScopedState();
+    editor.setDetectedApps([]);
+    isLoadingChild = false;
+    lastLoadError = '';
+    lastDevicesRenderKey = '';
+    lastTransparencySig = '';
+    lastPendingRequestKey = '';
+    lastHeartbeatKey = '';
+    lastFilteredReportError = '';
+    latestChildren = [];
+    latestDevices = [];
+    latestSelectedDevice = null;
+    latestReport = null;
+    latestFilteredReport = null;
+    latestAudit = [];
+    latestRequests = [];
+    updateRequestCounts([]);
+    workspace.hidden = true;
+    if (headerActions) headerActions.hidden = true;
+    if (authScreen) authScreen.hidden = false;
+    document.querySelector('#login').hidden = false;
+    for (const id of ['reports-view', 'request-controls', 'commands', 'device-commands-list', 'devices-list', 'enrollment-records', 'audit-history', 'schedule', 'schedule-mobile', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions', 'quota-cards', 'overview-chart-card', 'overview-apps-card', 'overview-requests-card']) {
+        document.querySelector('#' + id)?.replaceChildren();
+    }
+    device.value = '';
+    deviceStatus.textContent = '';
+    policyForm.reset();
+    document.querySelector('#pairing').textContent = '';
+    if (statusMessage) message(statusMessage, statusState);
+}
+
 function updateDeviceButtons({force = false} = {}) {
     document.querySelectorAll('[data-command], #policy button, #exception button').forEach(button => {
-        if (button.id === 'policy-discard') return;
+        if (isPolicyNavigationButton(button)) return;
         button.disabled = !device.value;
     });
     updateConnectionBadge();
@@ -829,6 +894,9 @@ function updateDeviceButtons({force = false} = {}) {
             onSelectDevice: devId => run(async () => {
                 if (device.value === devId) return;
                 device.value = devId;
+                latestSelectedDevice = latestDevices.find(d => d.id === devId) || null;
+                resetDeviceScopedState();
+                if (latestRequests.length && !hasActiveRequestDraft(requestControlsEl)) renderRequestsInboxView();
                 await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy(), commands()]);
                 renderAllOverviewAndReports();
             }),
@@ -900,7 +968,7 @@ function renderRequestsInboxView() {
                 if (action === 'allow_app') {
                     const resolvedProc = String(processName || request.app_process_name || '').trim();
                     const resolvedSha = String(sha256 || request.app_sha256 || '').trim().toLowerCase();
-                    if (!resolvedProc || !/^[a-f0-9]{64}$/.test(resolvedSha)) {
+                    if (!PROCESS_NAME_RE.test(resolvedProc) || !/^[a-f0-9]{64}$/.test(resolvedSha)) {
                         throw Error('Cần chọn đúng ứng dụng đã xác minh (tên tệp .exe và mã SHA-256).');
                     }
                     payload.process_name = resolvedProc;
@@ -1017,14 +1085,9 @@ async function syncDevices({loadOnSelectionChange = true} = {}) {
     syncReportDeviceOptions(latestDevices);
     updateDeviceButtons();
     if (loadOnSelectionChange && outcome.selectedChanged) {
+        resetDeviceScopedState();
+        if (latestRequests.length && !hasActiveRequestDraft(requestControlsEl)) renderRequestsInboxView();
         if (outcome.selected) await Promise.all([loadPolicy(), commands()]);
-        else {
-            editor.current = null;
-            latestPolicyEnvelope = null;
-            latestCommands = [];
-            renderCommandHistoryTable(document.querySelector('#commands'), []);
-            renderCommandHistoryTable(deviceCommandsListEl, []);
-        }
     }
     if (bindingView.active) bindingView.updateDevices(latestDevices);
     return outcome;
@@ -1033,14 +1096,15 @@ async function syncDevices({loadOnSelectionChange = true} = {}) {
 async function commands() {
     const overviewHolder = document.querySelector('#commands');
     if (!device.value) {
+        commandsGeneration++;
         latestCommands = [];
         renderCommandHistoryTable(overviewHolder, []);
         renderCommandHistoryTable(deviceCommandsListEl, []);
         return;
     }
-    const selected = device.value;
+    const selectedChild = child.value, selected = device.value, seq = ++commandsGeneration;
     const rows = await api.call(devicePath() + '/commands');
-    if (selected !== device.value) return;
+    if (seq !== commandsGeneration || selectedChild !== child.value || selected !== device.value) return;
     latestCommands = rows;
     renderCommandHistoryTable(overviewHolder, rows.slice(-6));
     renderCommandHistoryTable(deviceCommandsListEl, rows);
@@ -1136,19 +1200,28 @@ async function refresh({includeDevices = true} = {}) {
 
 async function loadDeviceApps({requestRefresh = false} = {}) {
     if (!device.value) {
+        deviceAppsGeneration++;
         latestDeviceApps = [];
-        editor.setDeviceAppInventory({loaded: false, loading: false, apps: []});
+        editor.setDeviceAppInventory({loaded: false, loading: false, apps: [], error: ''});
+        if (latestRequests.length && !hasActiveRequestDraft(requestControlsEl)) renderRequestsInboxView();
         return;
     }
-    const id = device.value;
-    editor.setDeviceAppInventory({loading: true, loaded: true, apps: latestDeviceApps, online: deviceConnectionState(latestSelectedDevice).state === 'online'});
+    const selectedChild = child.value, id = device.value, seq = ++deviceAppsGeneration;
+    editor.setDeviceAppInventory({
+        loading: true,
+        loaded: true,
+        apps: requestRefresh ? latestDeviceApps : [],
+        online: deviceConnectionState(latestSelectedDevice).state === 'online',
+        error: '',
+    });
     try {
         if (requestRefresh) {
             await api.call(`devices/${encodeURIComponent(id)}/apps/refresh`, {}).catch(() => null);
             await new Promise(resolve => setTimeout(resolve, 1500));
+            if (seq !== deviceAppsGeneration || selectedChild !== child.value || id !== device.value) return;
         }
         const data = await api.call(`devices/${encodeURIComponent(id)}/apps`);
-        if (id !== device.value) return;
+        if (seq !== deviceAppsGeneration || selectedChild !== child.value || id !== device.value) return;
         latestDeviceApps = Array.isArray(data?.apps) ? data.apps : [];
         editor.setDeviceAppInventory({
             loading: false,
@@ -1158,8 +1231,11 @@ async function loadDeviceApps({requestRefresh = false} = {}) {
             apps: latestDeviceApps,
             error: '',
         });
+        if (latestRequests.length && !hasActiveRequestDraft(requestControlsEl)) {
+            renderRequestsInboxView();
+        }
     } catch (err) {
-        if (id !== device.value) return;
+        if (seq !== deviceAppsGeneration || selectedChild !== child.value || id !== device.value) return;
         editor.setDeviceAppInventory({
             loading: false,
             loaded: true,
@@ -1170,15 +1246,15 @@ async function loadDeviceApps({requestRefresh = false} = {}) {
 }
 
 async function loadPolicy() {
+    const selectedChild = child.value, id = device.value, seq = ++policyGeneration;
     editor.current = null;
     latestPolicyEnvelope = null;
-    if (device.value) {
-        const id = device.value, result = await api.call(devicePath() + '/policy');
-        if (id === device.value) {
-            latestPolicyEnvelope = result;
-            editor.load(result);
-            loadDeviceApps();
-        }
+    if (id) {
+        const result = await api.call(`devices/${encodeURIComponent(id)}/policy`);
+        if (seq !== policyGeneration || selectedChild !== child.value || id !== device.value) return;
+        latestPolicyEnvelope = result;
+        editor.load(result);
+        loadDeviceApps();
     }
     updatePolicySyncBadges();
 }
@@ -1186,13 +1262,14 @@ async function loadPolicy() {
 async function loadChild() {
     closeBindingView({restoreWorkspace: Boolean(api.csrf)});
     generation++; deviceGeneration++;
+    resetDeviceScopedState();
+    editor.setDetectedApps([]);
     isLoadingChild = Boolean(child.value);
     lastLoadError = '';
-    latestDevices = []; latestSelectedDevice = null; latestPolicyEnvelope = null;
-    latestReport = null; latestFilteredReport = null; latestAudit = []; latestRequests = []; latestCommands = [];
+    latestDevices = []; latestSelectedDevice = null;
+    latestReport = null; latestFilteredReport = null; latestAudit = []; latestRequests = [];
     lastTransparencySig = ''; lastPendingRequestKey = ''; lastHeartbeatKey = '';
     lastDevicesRenderKey = ''; lastFilteredReportError = '';
-    editor.current = null; editor.setDirty(false);
     if (requestControlsEl) requestControlsEl.replaceChildren();
     if (auditHistoryEl) auditHistoryEl.replaceChildren();
     if (enrollmentRecordsEl) enrollmentRecordsEl.replaceChildren();
@@ -1202,10 +1279,8 @@ async function loadChild() {
     if (reportDeviceFilterEl) { reportDeviceFilterEl.replaceChildren(node('option', 'Tất cả thiết bị của con', {value: ''})); reportDeviceFilterEl.value = ''; }
     if (reportStartEl) reportStartEl.value = '';
     syncCustomDateControls(false);
-    renderCommandHistoryTable(document.querySelector('#commands'), []);
-    renderCommandHistoryTable(deviceCommandsListEl, []);
     document.querySelectorAll('[data-command], #policy button, #exception button, #pair, #delete-child').forEach(button => {
-        if (button.id === 'policy-discard') return;
+        if (isPolicyNavigationButton(button)) return;
         button.disabled = !child.value;
     });
     updateConnectionBadge();
@@ -1250,32 +1325,15 @@ if (loginSubmit) loginSubmit.disabled = false;
 if (scriptWarning) scriptWarning.hidden = true;
 
 document.querySelector('#logout').onclick = () => run(async () => {
-    setSidebarOpen(false);
-    closeProfileModal();
-    closeAddAppModal();
-    closePinModal();
-    closeBindingView({restoreWorkspace: false});
     await api.logout();
-    cachedRemoteChildOrigin = '';
-    generation++; deviceGeneration++;
-    lastDevicesRenderKey = ''; lastTransparencySig = ''; lastFilteredReportError = '';
-    editor.current = null; editor.setDirty(false);
-    latestChildren = []; latestDevices = []; latestSelectedDevice = null; latestPolicyEnvelope = null;
-    workspace.hidden = true;
-    if (headerActions) headerActions.hidden = true;
-    if (authScreen) authScreen.hidden = false;
-    document.querySelector('#login').hidden = false;
-    for (const id of ['reports-view', 'request-controls', 'commands', 'device-commands-list', 'devices-list', 'enrollment-records', 'audit-history', 'schedule', 'schedule-mobile', 'app-rules', 'app-group-rules', 'domain-rules', 'category-rules', 'child', 'device', 'deletions', 'quota-cards', 'overview-chart-card', 'overview-apps-card', 'overview-requests-card']) {
-        document.querySelector('#' + id)?.replaceChildren();
-    }
-    device.value = ''; deviceStatus.textContent = '';
-    policyForm.reset();
-    document.querySelector('#pairing').textContent = '';
-    message('Đã đăng xuất an toàn.', 'info');
+    resetParentSessionWorkspace({statusMessage: 'Đã đăng xuất an toàn.', statusState: 'info'});
 });
 
 child.onchange = () => run(loadChild);
 device.onchange = () => run(async () => {
+    latestSelectedDevice = latestDevices.find(d => d.id === device.value) || null;
+    resetDeviceScopedState();
+    if (latestRequests.length && !hasActiveRequestDraft(requestControlsEl)) renderRequestsInboxView();
     await Promise.all([syncDevices({loadOnSelectionChange: false}), loadPolicy(), commands()]);
     renderAllOverviewAndReports();
 });
@@ -1403,7 +1461,10 @@ async function pollStatus() {
     } catch (err) {
         if (err?.status === 401 || isStaleSessionError(err)) {
             api.csrf = null;
-            message(err.message || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'error');
+            resetParentSessionWorkspace({
+                statusMessage: err.message || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+                statusState: 'error',
+            });
         }
     } finally { polling = false; }
 }

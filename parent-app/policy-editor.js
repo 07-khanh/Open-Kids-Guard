@@ -238,6 +238,8 @@ function appBadgeGlyph(processName) {
     return node('span', letter, {class: 'app-rule-icon', 'aria-hidden': 'true'});
 }
 
+export const PROCESS_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_. +()-]{0,122}\.exe$/i;
+
 export class PolicyEditor {
     constructor(form) {
         this.form = form;
@@ -1367,8 +1369,8 @@ export class PolicyEditor {
             if (!proc) {
                 return {ok: false, tab: 'apps-web', subtab: 'apps', message: 'Vui lòng nhập tên tiến trình (.exe) cho mọi quy tắc ứng dụng.'};
             }
-            if (!/^[A-Za-z0-9._-]+\.exe$/i.test(proc)) {
-                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Tên tiến trình "${proc}" phải kết thúc bằng .exe (ví dụ: minecraft.exe).`};
+            if (!PROCESS_NAME_RE.test(proc)) {
+                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Tên tiến trình "${proc}" phải kết thúc bằng .exe và không chứa đường dẫn (ví dụ: minecraft.exe).`};
             }
             if (!/^[a-fA-F0-9]{64}$/.test(rule.sha256.trim())) {
                 return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Mã SHA-256 của "${proc}" cần đủ 64 ký tự hợp lệ (0–9, a–f).`};
@@ -1380,11 +1382,11 @@ export class PolicyEditor {
         const seenGroups = new Set();
         for (const rule of this.groups.app_group?.() || []) {
             if (seenGroups.has(rule.group)) {
-                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Nhóm ứng dụng "${rule.group}" bị trùng lặp — chỉ giữ một quy tắc cho mỗi nhóm.`};
+                return {ok: false, tab: 'screen-time', message: `Nhóm ứng dụng "${rule.group}" bị trùng lặp — chỉ giữ một quy tắc cho mỗi nhóm.`};
             }
             seenGroups.add(rule.group);
             if (rule.daily_limit_seconds === null || !validLimitSec(rule.daily_limit_seconds)) {
-                return {ok: false, tab: 'apps-web', subtab: 'apps', message: `Giới hạn của nhóm "${rule.group}" phải từ 0 đến 1440 phút.`};
+                return {ok: false, tab: 'screen-time', message: `Giới hạn của nhóm "${rule.group}" phải từ 0 đến 1440 phút.`};
             }
         }
         const seenDomains = new Set();
@@ -1406,7 +1408,7 @@ export class PolicyEditor {
         }
         for (const rule of this.groups.category?.() || []) {
             if (!validLimitSec(rule.daily_limit_seconds)) {
-                return {ok: false, tab: 'apps-web', subtab: 'websites', message: `Giới hạn thời gian cho nhóm nội dung "${rule.category}" phải từ 0 đến 1440 phút.`};
+                return {ok: false, tab: 'apps-web', subtab: 'categories', message: `Giới hạn thời gian cho nhóm nội dung "${rule.category}" phải từ 0 đến 1440 phút.`};
             }
         }
         return {ok: true};

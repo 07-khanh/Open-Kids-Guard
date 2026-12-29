@@ -196,12 +196,6 @@ async function loadActiveV1Tracking() {
         await clearPersistedV1Session();
         return null;
     }
-    const evaluator = policyEval();
-    if (saved.policy && saved.policy.policy_version != null && evaluator?.isPolicyExpired(saved.policy, Date.now())) {
-        await clearPersistedV1Session();
-        await handleV1PolicyExpired(saved);
-        return null;
-    }
     if (typeof saved.token_expires_at === "number" && Date.now() >= saved.token_expires_at) {
         await disconnectV1("revoked_or_expired_token", saved.origin);
         return null;
@@ -221,6 +215,13 @@ async function loadActiveV1Tracking() {
     };
     await chrome.storage.session.set({ tracking: restored });
     await ensureV1Alarm();
+    const evaluator = policyEval();
+    if (restored.policy && restored.policy.policy_version != null && evaluator?.isPolicyExpired(restored.policy, Date.now())) {
+        // Keep the still-valid extension credential so the worker can automatically
+        // re-sync when the server returns, while clearing DNR rules immediately so
+        // expired policies are never enforced or misreported as active protection.
+        await handleV1PolicyExpired(restored);
+    }
     return restored;
 }
 
@@ -381,7 +382,11 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
             const headerVersion = response.headers?.get?.("x-mmt-policy-version") || null;
             const versionChanged = headerVersion != null && Number(headerVersion) !== tracking.policy?.policy_version;
             const hashChanged = headerHash != null && headerHash !== tracking.policyHash;
-            if (refresh || tracking.offline || !tracking.policy || versionChanged || hashChanged) {
+            const policyExpired = Boolean(
+                tracking.policy && tracking.policy.policy_version != null &&
+                policyEval()?.isPolicyExpired(tracking.policy, Date.now())
+            );
+            if (refresh || tracking.offline || !tracking.policy || policyExpired || versionChanged || hashChanged) {
                 await syncV1Policy(tracking, { sweepTabs: true, emitPulse: true });
             }
         }
@@ -390,6 +395,9 @@ async function emitV1Pulse(tracking, { checkSync = true, refresh = false } = {})
         offlineFailures = Math.min(offlineFailures + 1, 4);
         const backoffMs = Math.min(30_000, 5_000 * Math.pow(2, offlineFailures - 1));
         offlineRetryAfter = Date.now() + backoffMs;
+        if (tracking.policy && tracking.policy.policy_version != null && policyEval()?.isPolicyExpired(tracking.policy, Date.now())) {
+            await handleV1PolicyExpired(tracking);
+        }
         if (checkSync && !tracking.offline) {
             await syncV1Policy(tracking, { sweepTabs: false, emitPulse: false });
         }
@@ -405,7 +413,12 @@ async function syncV1Policy(tracking, { sweepTabs = true, emitPulse = true } = {
             await disconnectV1("revoked_or_expired_token", tracking.origin);
             return false;
         }
-        if (!response.ok) return false;
+        if (!response.ok) {
+            if (tracking.policy && tracking.policy.policy_version != null && evaluator?.isPolicyExpired(tracking.policy, Date.now())) {
+                await handleV1PolicyExpired(tracking);
+            }
+            return false;
+        }
         const snapshot = await response.json();
         tracking.policy = snapshot;
         tracking.policyHash = snapshot.policy_hash || response.headers?.get?.("x-mmt-policy-hash") || null;
@@ -636,6 +649,15 @@ async function reconcileV1OnWorkerWake() {
             const prevReason = latest.v1Status?.reason;
             if (prevState === "disconnected" && prevReason === "revoked_or_expired_token") {
                 await useAgentEnforcement("revoked_or_expired_token");
+            } else if (prevState === "expired") {
+                stopV1Keepalive();
+                await clearOwnedRulesAndLegacyRuleset();
+                await persistV1Status({
+                    ...latest.v1Status,
+                    state: "expired",
+                    reason: prevReason || "policy_expired",
+                    cached_page_protection: false,
+                });
             } else {
                 const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
                 const hadPriorSession = wasActive || Boolean(latest.everConnected && prevReason === "browser_restarted");
@@ -662,6 +684,16 @@ async function startup(source = "startup") {
         const prevReason = latest.v1Status?.reason;
         if (prevState === "disconnected" && prevReason === "revoked_or_expired_token") {
             return useAgentEnforcement("revoked_or_expired_token");
+        }
+        if (prevState === "expired") {
+            stopV1Keepalive();
+            await clearOwnedRulesAndLegacyRuleset();
+            return persistV1Status({
+                ...latest.v1Status,
+                state: "expired",
+                reason: prevReason || "policy_expired",
+                cached_page_protection: false,
+            });
         }
         const wasActive = prevState === "connected" || prevState === "offline_cached" || prevState === "awaiting_policy";
         if (source === "startup" && (wasActive || latest.everConnected)) {
@@ -1097,7 +1129,7 @@ async function getExtensionStatus() {
     if (stored.protocol === "v1" && stored.v1Status) {
         return {
             ...stored.v1Status,
-            state: "disconnected",
+            state: stored.v1Status.state === "expired" ? "expired" : "disconnected",
             last_origin: stored.v1Status.last_origin || managedOrigin || null,
             trusted_origin: trustedOrigin,
             managed_origin: Boolean(managedOrigin),

@@ -454,7 +454,9 @@ export function renderMyUsage(container, report, devices = []) {
         labelFn: r => r.subject,
         tone: 'amber',
         showShare: true,
-        emptyText: 'Chưa có dữ liệu trang web.',
+        emptyText: report?.has_browser_telemetry === false
+            ? 'Chưa có dữ liệu trang web (cần kết nối tiện ích trình duyệt).'
+            : 'Chưa có dữ liệu trang web.',
     }));
     container.append(webCard);
 

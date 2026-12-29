@@ -555,6 +555,13 @@ function clearChildViews() {
     for (const el of [heroContainer, scheduleContainer, updatesContainer, usageContainer, requestsHistoryContainer, rulesContainer]) {
         el?.replaceChildren();
     }
+    latestBlockedDomains = [];
+    latestBlockedApps = [];
+    if (appealDomainSuggestions) {
+        appealDomainSuggestions.replaceChildren();
+        appealDomainSuggestions.hidden = true;
+    }
+    if (appealAppSelect) appealAppSelect.replaceChildren();
     if (reqBadge) reqBadge.hidden = true;
 }
 
@@ -568,8 +575,12 @@ reauthButton?.addEventListener('click', () => {
     }
     api.csrf = null;
     child = null;
+    extensionConnected = false;
+    lastSig = '';
     generation++;
     clearChildViews();
+    if (extCard) extCard.hidden = true;
+    if (extGuideDrawer) extGuideDrawer.hidden = true;
     workspace.hidden = true;
     if (headerActions) headerActions.hidden = true;
     if (childNameBadge) childNameBadge.hidden = true;

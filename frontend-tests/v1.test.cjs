@@ -2293,6 +2293,221 @@ test('Phase 5A Step 2 (P5-P1-04 & P5-P2-07): honest site_limit/schedule inbox ac
     assert.equal(day19Cells[5], '—');
 });
 
+test('Phase 5A Step 3 (P5-P1-08 & P5-P2-06): ProcessName parity, error tab routing, overview request ordering, inventory isolation & state guards', async () => {
+    dom();
+    const {PolicyEditor, PROCESS_NAME_RE} = await moduleAt('parent-app/policy-editor.js');
+    const {renderOverview, renderActivityReports, renderUnifiedRequestsInbox} = await moduleAt('parent-app/parent-views.js');
+    const {renderMyUsage} = await moduleAt('child-app/child-views.js');
+
+    // 1. P5-P1-08: PROCESS_NAME_RE matches backend ProcessName contract (spaces, +, (), digits, _, -, .)
+    for (const validProc of ['Notepad++.exe', 'My App (x64).exe', 'Sublime Text.exe', '7zFM.exe', 'app_v1.2-beta.EXE', 'a.exe']) {
+        assert.equal(PROCESS_NAME_RE.test(validProc), true, `Expected valid process name: ${validProc}`);
+    }
+    for (const badProc of ['C:\\Program Files\\app.exe', '../evil.exe', 'dir/app.exe', '.hidden.exe', '-dash.exe', 'app.bat', `${'a'.repeat(124)}.exe`, '']) {
+        assert.equal(PROCESS_NAME_RE.test(badProc), false, `Expected invalid process name: ${badProc}`);
+    }
+
+    // PolicyEditor.validateBeforePublish accepts valid Windows .exe names (both manual & inventory) and rejects paths
+    const form = {elements: Object.fromEntries(['weekday', 'weekend', 'key_id', 'schools'].map(n => [n, {value: ''}]))};
+    const editor = new PolicyEditor(form);
+    const categories = ['education', 'entertainment', 'social', 'games', 'age_inappropriate', 'unclassified'];
+    const basePolicy = {
+        policy_id: 'old', parent_id: 'parent', child_id: 'child', device_id: 'device', policy_version: 1,
+        key_id: 'lab', timezone: 'Asia/Ho_Chi_Minh', daily_quotas: {weekday_seconds: 3600, weekend_seconds: 7200},
+        weekly_schedule: '1'.repeat(336),
+        app_rules: [
+            {process_name: 'Notepad++.exe', sha256: 'a'.repeat(64), action: 'allow', daily_limit_seconds: null},
+            {process_name: 'My App (x64).exe', sha256: 'b'.repeat(64), action: 'block', daily_limit_seconds: null},
+        ],
+        app_group_rules: [],
+        domain_rules: [],
+        category_rules: categories.map(category => ({category, action: 'allow', daily_limit_seconds: null})),
+        nt6_allowlist: {school_portals: ['moet.gov.vn'], hotline_domain: 'tongdai111.vn', os_emergency: true},
+        safesearch: [],
+    };
+    editor.load({published: true, policy: basePolicy});
+    assert.deepEqual(editor.validateBeforePublish(), {ok: true});
+
+    // Rejects path-like executable name
+    editor.load({
+        published: true,
+        policy: {
+            ...basePolicy,
+            app_rules: [{process_name: 'C:\\Windows\\notepad.exe', sha256: 'a'.repeat(64), action: 'block', daily_limit_seconds: null}],
+        },
+    });
+    const badPathRes = editor.validateBeforePublish();
+    assert.equal(badPathRes.ok, false);
+    assert.equal(badPathRes.tab, 'apps-web');
+    assert.equal(badPathRes.subtab, 'apps');
+
+    // 2. P5-P2-06: app_group validation routes to 'screen-time' and category validation routes to 'apps-web'/'categories'
+    editor.load({
+        published: true,
+        policy: {
+            ...basePolicy,
+            app_group_rules: [
+                {group: 'games', daily_limit_seconds: 1800},
+                {group: 'games', daily_limit_seconds: 3600},
+            ],
+        },
+    });
+    const dupGroupRes = editor.validateBeforePublish();
+    assert.equal(dupGroupRes.ok, false);
+    assert.equal(dupGroupRes.tab, 'screen-time');
+    assert.equal(dupGroupRes.subtab, undefined);
+
+    editor.load({
+        published: true,
+        policy: {
+            ...basePolicy,
+            category_rules: categories.map(category => ({
+                category,
+                action: 'allow',
+                daily_limit_seconds: category === 'games' ? 999999 : null,
+            })),
+        },
+    });
+    const badCatRes = editor.validateBeforePublish();
+    assert.equal(badCatRes.ok, false);
+    assert.equal(badCatRes.tab, 'apps-web');
+    assert.equal(badCatRes.subtab, 'categories');
+
+    // 3. P5-P2-06: Parent Overview renders pending requests NEWEST-FIRST (not reversed oldest-first)
+    const reqCard = new Element('div');
+    const quotaCards = new Element('div');
+    renderOverview({
+        onboardingEl: new Element('div'),
+        offlineBannerEl: new Element('div'),
+        activeContentEl: new Element('div'),
+        quickControlsEl: new Element('div'),
+        contextSubEl: new Element('div'),
+        quotaCardsEl: quotaCards,
+        policyPillEl: new Element('div'),
+        chartCardEl: new Element('div'),
+        appsCardEl: new Element('div'),
+        requestsCardEl: reqCard,
+        childrenCount: 1,
+        childName: 'An',
+        devices: [{id: 'd1', name: 'PC', last_seen: Date.now() / 1000}],
+        report: {days: 7, has_telemetry: true, has_browser_telemetry: false, blocked_attempts: 2, daily: [], top_apps: []},
+        requests: [
+            {request_id: 'r-newest', status: 'pending', reason: 'Yêu cầu mới nhất', created_at: 1700003000},
+            {request_id: 'r-mid', status: 'pending', reason: 'Yêu cầu ở giữa', created_at: 1700002000},
+            {request_id: 'r-old', status: 'pending', reason: 'Yêu cầu cũ hơn', created_at: 1700001000},
+            {request_id: 'r-oldest', status: 'pending', reason: 'Yêu cầu cũ nhất', created_at: 1700000000},
+        ],
+        selectedDevice: {id: 'd1', name: 'PC', last_seen: Date.now() / 1000},
+        policyEnvelope: {published: true, policy: basePolicy},
+    });
+    const walk = n => [n, ...(n.childNodes || []).flatMap(c => typeof c === 'string' ? [] : walk(c))];
+    const overviewTexts = walk(reqCard)
+        .filter(n => n.attributes?.class === 'compact-list-text')
+        .map(n => n.textContent);
+    assert.deepEqual(overviewTexts, ['Yêu cầu mới nhất', 'Yêu cầu ở giữa', 'Yêu cầu cũ hơn']);
+    assert.match(quotaCards.textContent, /Chưa có dữ liệu chặn từ trình duyệt/);
+
+    // 4. P5-P2-06: Inbox isolates deviceApps to matching selectedDeviceId (never leaks Device A's hash onto Device B's request)
+    const inboxOtherDev = new Element('div');
+    renderUnifiedRequestsInbox(inboxOtherDev, {
+        filter: 'pending',
+        selectedDeviceId: 'dev-A',
+        devices: [{id: 'dev-A', name: 'Máy A'}, {id: 'dev-B', name: 'Máy B'}],
+        deviceApps: [{process_name: 'game.exe', sha256: 'a'.repeat(64), display_name: 'Game A'}],
+        requests: [{
+            request_id: 'req-dev-b',
+            status: 'pending',
+            device_id: 'dev-B',
+            request_kind: 'app',
+            target_type: 'app',
+            app_process_name: 'game.exe',
+            reason: 'Mở game trên Máy B',
+            created_at: 1700004000,
+        }],
+        onSubmitReview: () => {},
+    });
+    assert.doesNotMatch(inboxOtherDev.textContent, /Đã xác minh · ID aaaaaaaa/);
+
+    const inboxSameDev = new Element('div');
+    renderUnifiedRequestsInbox(inboxSameDev, {
+        filter: 'pending',
+        selectedDeviceId: 'dev-A',
+        devices: [{id: 'dev-A', name: 'Máy A'}],
+        deviceApps: [{process_name: 'game.exe', sha256: 'a'.repeat(64), display_name: 'Game A'}],
+        requests: [{
+            request_id: 'req-dev-a',
+            status: 'pending',
+            device_id: 'dev-A',
+            request_kind: 'app',
+            target_type: 'app',
+            app_process_name: 'game.exe',
+            reason: 'Mở game trên Máy A',
+            created_at: 1700004000,
+        }],
+        onSubmitReview: () => {},
+    });
+    assert.match(inboxSameDev.textContent, /Đã xác minh · ID aaaaaaaa/);
+
+    // 5. Step 2 Web check: Top-10 user apps preserved alongside system apps & 0 vs unavailable browser telemetry
+    const mixedApps = [
+        ...Array.from({length: 10}, (_, i) => ({subject: `userapp${i + 1}.exe`, duration_sec: 1000 - i * 10})),
+        {subject: 'explorer.exe', duration_sec: 5000},
+        {subject: 'shellexperiencehost.exe', duration_sec: 4000},
+    ];
+    const appsReportEl = new Element('div');
+    renderActivityReports(appsReportEl, {
+        subtab: 'apps',
+        report: {days: 7, start: '2026-06-14', has_telemetry: true, has_browser_telemetry: true, daily: [], top_apps: mixedApps},
+    });
+    const primaryRankNames = walk(appsReportEl)
+        .filter(n => n.attributes?.class === 'rank-name')
+        .map(n => n.textContent);
+    assert.ok(primaryRankNames.includes('Userapp10'), '10th user app must remain visible');
+    assert.match(appsReportEl.textContent, /Ứng dụng hệ thống & nền \(2\)/);
+
+    const domainsUnavailableEl = new Element('div');
+    renderActivityReports(domainsUnavailableEl, {
+        subtab: 'domains',
+        report: {days: 7, start: '2026-06-14', has_telemetry: true, has_browser_telemetry: false, daily: [], top_domains: [], category_seconds: {}},
+    });
+    assert.match(domainsUnavailableEl.textContent, /cần bật tiện ích trình duyệt/);
+
+    const domainsZeroEl = new Element('div');
+    renderActivityReports(domainsZeroEl, {
+        subtab: 'domains',
+        report: {days: 7, start: '2026-06-14', has_telemetry: true, has_browser_telemetry: true, daily: [], top_domains: [], category_seconds: {}},
+    });
+    assert.match(domainsZeroEl.textContent, /Không có thời lượng duyệt web nào/);
+
+    const childUsageEl = new Element('div');
+    renderMyUsage(childUsageEl, {
+        days: 7,
+        has_telemetry: true,
+        has_browser_telemetry: false,
+        daily: [{day: '2026-06-20', overall_seconds: 600, has_telemetry: true}],
+        top_apps: mixedApps,
+        top_domains: [],
+    }, [{id: 'd1', last_seen: Date.now() / 1000}]);
+    assert.match(childUsageEl.textContent, /Userapp10/);
+    assert.match(childUsageEl.textContent, /cần kết nối tiện ích trình duyệt/);
+
+    // 6. P5-P2-06 script.js & child-app/v1.js state-management invariants
+    const parentScript = await fs.readFile(path.join(root, 'parent-app/script.js'), 'utf8');
+    assert.match(parentScript, /function isPolicyNavigationButton\(button\)/);
+    assert.match(parentScript, /button\.getAttribute\?\.\('role'\) === 'tab'/);
+    assert.match(parentScript, /Boolean\(button\.dataset\?\.scheduleMode\)/);
+    assert.match(parentScript, /let policyGeneration = 0;\s*let commandsGeneration = 0;\s*let deviceAppsGeneration = 0;/);
+    assert.match(parentScript, /function resetDeviceScopedState\(\)/);
+    assert.match(parentScript, /function resetParentSessionWorkspace\(/);
+    assert.match(parentScript, /seq !== deviceAppsGeneration \|\| selectedChild !== child\.value \|\| id !== device\.value/);
+    assert.match(parentScript, /seq !== policyGeneration \|\| selectedChild !== child\.value \|\| id !== device\.value/);
+    assert.match(parentScript, /seq !== commandsGeneration \|\| selectedChild !== child\.value \|\| selected !== device\.value/);
+    assert.match(parentScript, /if \(latestRequests\.length && !hasActiveRequestDraft\(requestControlsEl\)\) \{\s*renderRequestsInboxView\(\);/);
+
+    const childScript = await fs.readFile(path.join(root, 'child-app/v1.js'), 'utf8');
+    assert.match(childScript, /latestBlockedDomains = \[\];\s*latestBlockedApps = \[\];/);
+});
+
 
 
 

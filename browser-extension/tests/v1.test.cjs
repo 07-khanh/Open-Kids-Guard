@@ -60,6 +60,14 @@ function browser(userAgent = 'Chrome/100', initialPolicy = samplePolicy(), {init
         }),
         fetch: async (url, options) => {
             calls.push({url, options});
+            if (url.endsWith('/adult-rules.json')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: {get: () => null},
+                    json: async () => [],
+                };
+            }
             if (networkError) throw new Error('network down');
             const headers = new Map();
             if (currentPolicy?.policy_version != null) headers.set('x-mmt-policy-version', String(currentPolicy.policy_version));
@@ -1140,6 +1148,102 @@ test('P5-P1-03: policy_eval allows classified EDUCATION domains and NT6 exemptio
     assert.ok(unclassRule);
     assert.ok(eduAllow && eduAllow.priority > unclassRule.priority);
     assert.ok(subBlock && subBlock.priority > eduAllow.priority);
+});
+
+test('P5-P2-02: expired policy keeps valid credential for auto-resync, never claims active protection, and wipes revoked/expired credentials', async () => {
+    const shortLivedPolicy = samplePolicy({
+        server_host: '192.168.64.3',
+        policy_version: 1,
+        policy_hash: 'hash-v1',
+        expires_at: '2026-12-01T14:00:00Z', // expires in 2h while 12h credential stays valid until 2026-12-02T00:00:00Z
+    });
+    const app = browser('Chrome/100 Edg/100', shortLivedPolicy);
+    assert.equal((await app.connect('https://192.168.64.3:8008', '/child/', 43200)).connected, true);
+    assert.equal((await app.getStatus()).state, 'connected');
+    assert.equal((await app.getStatus()).cached_page_protection, true);
+    const savedLocal = structuredClone(app.local);
+
+    // 1. Policy expires (T+3h) while 12h credential is still valid AND server is OFFLINE across worker wake/startup:
+    //    MUST preserve v1Session token, clear DNR rules, report state="expired" (NEVER "disconnected" or "connected").
+    const offlineExpired = browser('Chrome/100 Edg/100', shortLivedPolicy, {initialLocal: savedLocal});
+    offlineExpired.setNetworkError(true);
+    offlineExpired.setNow('2026-12-01T15:00:00Z');
+    offlineExpired.handlers.startup();
+    await offlineExpired.settle();
+    const stOfflineExp = await offlineExpired.getStatus();
+    assert.equal(stOfflineExp.state, 'expired');
+    assert.equal(stOfflineExp.reason, 'policy_expired');
+    assert.equal(stOfflineExp.cached_page_protection, false);
+    assert.ok(offlineExpired.local.v1Session?.token, 'valid 12h credential must NOT be wiped just because cached policy expired');
+    assert(!offlineExpired.rules().some(r => r.id >= 10000), 'DNR rules must be cleared when policy expired');
+
+    // 2. Server comes back online STILL returning expired policy -> stays "expired", navigation_enforcing=false, keeps valid token.
+    offlineExpired.setNetworkError(false);
+    offlineExpired.advanceMs(35_000);
+    offlineExpired.handlers.alarm({name: 'mmt-web-usage'});
+    await offlineExpired.settle();
+    const stStillExp = await offlineExpired.getStatus();
+    assert.equal(stStillExp.state, 'expired');
+    assert.equal(stStillExp.cached_page_protection, false);
+    assert.ok(offlineExpired.local.v1Session?.token);
+    const expPulses = offlineExpired.calls.filter(c => c.url.endsWith('/api/v1/extension/pulse'));
+    assert.ok(expPulses.length > 0);
+    assert.equal(JSON.parse(expPulses.at(-1).options.body).navigation_enforcing, false);
+
+    // 3. Parent publishes a fresh unexpired policy v2 -> next alarm auto-resyncs to "connected" WITHOUT re-pairing.
+    offlineExpired.setPolicy(samplePolicy({
+        server_host: '192.168.64.3',
+        policy_version: 2,
+        policy_hash: 'hash-v2',
+        expires_at: '2026-12-08T15:00:00Z',
+    }));
+    offlineExpired.advanceMs(35_000);
+    offlineExpired.handlers.alarm({name: 'mmt-web-usage'});
+    await offlineExpired.settle();
+    const stRecovered = await offlineExpired.getStatus();
+    assert.equal(stRecovered.state, 'connected');
+    assert.equal(stRecovered.policy_version, 2);
+    assert.equal(stRecovered.cached_page_protection, true);
+    assert(offlineExpired.rules().some(r => r.condition?.requestDomains?.includes('example.com')));
+
+    // 4. Policy expired + credential REVOKED (HTTP 401) -> immediately wipes v1Session & DNR and marks disconnected.
+    const revokedExpired = browser('Chrome/100 Edg/100', shortLivedPolicy, {initialLocal: savedLocal});
+    revokedExpired.setNow('2026-12-01T15:00:00Z');
+    revokedExpired.status(401);
+    revokedExpired.handlers.startup();
+    await revokedExpired.settle();
+    const stRevoked = await revokedExpired.getStatus();
+    assert.equal(stRevoked.state, 'disconnected');
+    assert.equal(stRevoked.reason, 'revoked_or_expired_token');
+    assert.equal(revokedExpired.local.v1Session, undefined);
+    assert(!revokedExpired.rules().some(r => r.id >= 10000));
+
+    // 5. Policy expired + 12h credential ALSO expired (T+13h) on restart -> wipes v1Session without making network calls.
+    const bothExpired = browser('Chrome/100 Edg/100', shortLivedPolicy, {initialLocal: savedLocal});
+    bothExpired.setNow('2026-12-02T01:00:00Z');
+    bothExpired.handlers.startup();
+    await bothExpired.settle();
+    const stBoth = await bothExpired.getStatus();
+    assert.equal(stBoth.state, 'disconnected');
+    assert.equal(stBoth.reason, 'revoked_or_expired_token');
+    assert.equal(bothExpired.local.v1Session, undefined);
+    assert.equal(bothExpired.calls.filter(c => c.url.includes('/api/v1/')).length, 0);
+
+    // 6. Persisted expired v1Status without v1Session is preserved as "expired" (not overwritten to "disconnected").
+    const persistedExpiredOnly = browser('Chrome/100 Edg/100', shortLivedPolicy, {
+        initialLocal: {
+            protocol: 'v1',
+            everConnected: true,
+            trustedOrigin: 'https://192.168.64.3:8008',
+            v1Status: {state: 'expired', reason: 'policy_expired', last_origin: 'https://192.168.64.3:8008'},
+        },
+    });
+    persistedExpiredOnly.handlers.startup();
+    await persistedExpiredOnly.settle();
+    const stPreserved = await persistedExpiredOnly.getStatus();
+    assert.equal(stPreserved.state, 'expired');
+    assert.equal(stPreserved.reason, 'policy_expired');
+    assert.equal(stPreserved.cached_page_protection, false);
 });
 
 
